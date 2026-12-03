@@ -70,6 +70,10 @@ Rule mode: put every query file under `-q` and say what a window must contain (p
 gator-gc -q queries.faa pfam_subset.hmm -rule "PF00668 and (pigC or pigG) and not(PF00109)" -ro pigH -d my_database/ -o results
 ```
 
+Rules use antiSMASH-style syntax (`and`, `or`, `xor`, `not`, parentheses) plus `cds(...)`, a same-gene scope:
+`cds(LANC_like and not Pkinase)` needs one gene that has a LanC-like hit and no kinase hit
+(see [docs/usage.md](docs/usage.md)).
+
 `-n` checks a rule and its roles in seconds before you commit to a long run. Add `--resume` to long runs: if they stop, repeat
 the same command and they continue; later you can try another rule or option on the saved search without searching again.
 

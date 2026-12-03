@@ -107,6 +107,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "names/accessions, combined with\n"
                         "and, or, xor, not and parentheses (any case, may span lines), antiSMASH style, e.g.\n"
                         "  \"GTP_cyclohydroI and PTPS and (QueE or QueC) and not(dpdA1 or bTGT)\"\n"
+                        "cds(...) is the same-gene scope: true when ONE gene satisfies everything inside, e.g.\n"
+                        "  \"(LanB_N or LanB_C) and cds(LANC_like and not Pkinase) and not YcaO\"\n"
+                        "(a LanC gene with no kinase hit; a plain 'not Pkinase' would look at the whole window).\n"
                         "Rule mode only: give the query files with -q. Quote names containing spaces or parentheses.")
     c.add_argument("-ro", type=str, nargs="+", metavar="", required=False, dest="ro",
                    help="Rule mode only: optional queries (names as in -rule), space or comma separated, e.g.  -ro d e   or   -ro d,e\n"

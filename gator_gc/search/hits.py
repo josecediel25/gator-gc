@@ -73,7 +73,13 @@ class WindowFinder:
         if not run:
             return
         present = {h.query_protein for h in run}
-        ok = self.rule.evaluate(present)
+        genes = None
+        if self.rule.has_cds:                    # cds(...): names grouped by gene
+            by_gene: Dict[str, Set[str]] = {}
+            for h in run:
+                by_gene.setdefault(h.locus, set()).add(h.query_protein)
+            genes = list(by_gene.values())
+        ok = self.rule.evaluate(present, genes)
         if ok and self.rule.is_conjunction:      # classic mode: each required feature on its own gene
             ok = len({h.locus for h in run}) >= len(self.rule.terms)
         if ok:

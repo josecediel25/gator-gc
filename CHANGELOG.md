@@ -7,7 +7,7 @@ See [docs/migrating-from-1.x.md](docs/migrating-from-1.x.md) for the full list.
 
 ### Added
 - `.gatordb` SQLite genome index replaces `.domtblout` + FASTA: GenBank files are parsed once.
-- Rule mode: `-q FILES -rule "A and (B or C)"`, optional queries with `-ro`; HMM profiles (pyhmmer) as queries, Pfam-size libraries.
+- Rule mode: `-q FILES -rule "A and (B or C)"`, optional queries with `-ro`, antiSMASH-style `cds(...)` same-gene scope; HMM profiles (pyhmmer) as queries, Pfam-size libraries.
 - `--resume` for `gator-gc` (stage checkpoints, change rule/options without searching again, `--force`) and `pre-gator-gc`.
 - `pre-gator-gc --update` / `--merge-shards`: add genomes without rebuilding the DIAMOND database.
 - Compressed genomes (`.gz`, `.xz`) read on the fly.

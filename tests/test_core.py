@@ -36,6 +36,55 @@ def test_fastadb_roundtrip():
         assert txt.count(">") == 2 and ">3|0" in txt and ">3|1" in txt and ">2|" not in txt
 
 
+def test_cds_scope_requires_one_gene_to_satisfy_the_whole_expression():
+    from gator_gc.core.exceptions import NoValidWindowsError
+    rule = Rule.parse("(LanB_N or LanB_C) and cds(LANC_like and not Pkinase) and not YcaO")
+    assert rule.has_cds and Rule.parse(str(rule)).node == rule.node          # printed form re-parses to the same rule
+    assert str(rule) == "(LanB_N or LanB_C) and cds(LANC_like and not(Pkinase)) and not(YcaO)"
+
+    def hit(name, locus, start):
+        return Hit(name, "req", False, False, start, start + 100, f"{locus}|_|g.gbk", "g.gbk|-|c1")
+
+    def windows(*hits):
+        return WindowFinder(10_000, rule).find({"g.gbk|-|c1": list(hits)}) if hits else []
+
+    # LanC on its own gene, kinase on another gene: the cds() condition holds
+    assert len(windows(hit("LanB_N", "g1", 0), hit("LANC_like", "g2", 200), hit("Pkinase", "g3", 400))) == 1
+    # kinase fused into the LanC gene (same locus): LanKC-like, rejected although both names are in the window
+    try:
+        windows(hit("LanB_N", "g1", 0), hit("LANC_like", "g2", 200), hit("Pkinase", "g2", 200))
+        assert False
+    except NoValidWindowsError:
+        pass
+    # two LanC genes, only one fused to a kinase: the clean one is enough
+    assert len(windows(hit("LanB_C", "g1", 0), hit("LANC_like", "g2", 200), hit("Pkinase", "g2", 200),
+                       hit("LANC_like", "g3", 400))) == 1
+    # YcaO outside cds() still looks at the whole window
+    try:
+        windows(hit("LanB_N", "g1", 0), hit("LANC_like", "g2", 200), hit("YcaO", "g4", 600))
+        assert False
+    except NoValidWindowsError:
+        pass
+
+
+def test_cds_syntax_rules():
+    from gator_gc.search.rules import RuleSyntaxError, rule_names
+    assert rule_names("CDS(a and b) or c") == {"a", "b", "c"}                 # cds is a keyword, not a name
+    assert Rule.parse("cds and b").terms == {"cds", "b"}                       # ...unless it is not followed by "("
+    assert not Rule.parse("a and b").has_cds
+    for bad in ("cds(a and cds(b))", "cds(a", "cds()"):
+        try:
+            Rule.parse(bad); assert False, bad
+        except RuleSyntaxError:
+            pass
+    try:
+        Rule.parse("cds(a)").evaluate({"a"}); assert False                    # per-gene data is required
+    except ValueError:
+        pass
+    r = Rule.parse("cds(a and b) xor c")
+    assert r.evaluate({"a", "b"}, [{"a", "b"}]) and not r.evaluate({"a", "b"}, [{"a"}, {"b"}])
+
+
 def test_window_finder():
     mk = lambda p, s, e: Hit(p, "req", False, False, s, e, f"{p}{s}|_|g.gbk", "g.gbk|-|c1")
     hits = {"g.gbk|-|c1": [mk("a", 0, 100), mk("b", 200, 300), mk("a", 900_000, 900_100)]}
@@ -2049,7 +2098,17 @@ def test_ctrl_c_stops_worker_pools_quickly_and_workers_ignore_sigint():
     time.sleep(0.3)
     assert all(p.is_alive() for p in procs)                       # workers ignore it: no traceback, no stuck lock
     t0 = time.time(); close_pool(pool, failed=True)
-    assert time.time() - t0 < 5 and not any(p.is_alive() for p in procs)
+    elapsed = time.time() - t0
+    def gone(p):                                                  # is_alive() can say True for a child that the pool's own manager
+        deadline = time.time() + 5                                # thread has already reaped (ECHILD race): ask the OS instead
+        while time.time() < deadline:
+            try:
+                os.kill(p.pid, 0)
+            except ProcessLookupError:
+                return True
+            time.sleep(0.02)
+        return not p.is_alive()
+    assert elapsed < 5 and all(gone(p) for p in procs)
     ok = make_pool(2); assert ok.submit(pow, 2, 5).result() == 32; close_pool(ok, failed=False)
 
 

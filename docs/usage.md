@@ -18,6 +18,16 @@ gator-gc -q pfam_subset.hmm queries.faa extras.hmm -d db/ -o out/ \
   parentheses when you mean something else.
 * A term is **true** for a window when the window holds at least one hit for it. Hits of all rule terms are clustered
   (gap `-rd`) and every cluster is tested against the rule. `not x` rejects clusters where `x` lies within `-rd` of the other hits.
+* **`cds( ... )` — same-gene scope** (as in antiSMASH). `cds(a and not b)` is true when **one single gene** has a hit for
+  `a` and none for `b`; a plain `not b` would instead look at the whole window. Example, class I lanthipeptides: a LanB
+  plus a LanC that is not a kinase-fused LanKC/LanL, and no YcaO (thiopeptides):
+
+  ```
+  (Lant_dehydr_N or Lant_dehydr_C) and cds(LANC_like and not Pkinase) and not YcaO
+  ```
+
+  Inside `cds()` every operator works; `cds()` cannot be nested. Names must still be searchable (`-rh`/`-q`) so each
+  gene's hits are known. A query called `cds` remains a plain name unless a `(` follows it.
 * The rule is printed back normalized (lowercase operators, `not(...)`, minimal parentheses) in the log and in
   `run_parameters.txt`; a printed rule parses to the same rule.
 * **No `-rule`** (simple mode): every `-rq` query must be present (AND), including the "one gene per required query" check,
