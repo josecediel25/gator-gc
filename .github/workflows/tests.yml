@@ -1,13 +1,14 @@
 name: tests
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
 
 jobs:
   test:
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
