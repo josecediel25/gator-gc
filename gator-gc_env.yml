@@ -1,17 +1,18 @@
 name: gator-gc
 channels:
   - conda-forge
-  - defaults
   - bioconda
 dependencies:
-  - python=3.9.16
-  - pandas=1.5.0
-  - numpy=1.24.2
-  - seaborn=0.12.2
-  - matplotlib=3.8.0
-  - scipy=1.10.1
-  - pygenomeviz=0.4.4
-  - biopython=1.81
-  - pip=23.0
-  - HMMER
+  - python=3.11              # pygenomeviz >= 1.0 needs Python >= 3.10
+  - pandas>=2.0
+  - numpy>=1.24
+  - scipy>=1.10
+  - seaborn>=0.12
+  - matplotlib>=3.8
+  - biopython>=1.81
+  - pyhmmer>=0.10
   - diamond
+  - python-isal              # optional: faster .gz GenBank reading
+  - pip
+  - pip:
+      - "pygenomeviz>=1.0"

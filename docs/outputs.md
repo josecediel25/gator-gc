@@ -1,0 +1,69 @@
+# Outputs, figures and run reports
+
+What a run writes, how to read it, and how to keep figures manageable on big data.
+
+## Hit statistics in `gator_hits.tsv`
+Every hit row now carries three more columns (before `window`):
+
+| column | protein (DIAMOND) hits | HMM hits | NRPS/PKS-class hits |
+|---|---|---|---|
+| `identity_pct` | % identity of the best alignment | NA | NA |
+| `query_cover_pct` | % of the query covered by that alignment | % of the profile covered by the best reported domain | NA |
+| `evalue` | DIAMOND E-value of that alignment | full-sequence E-value (pyhmmer) | NA |
+
+When a query aligns to the same protein in several pieces, the alignment with the highest bit score is reported. HMM hits are
+cached with their statistics (cache format v2: caches from earlier versions are ignored and rebuilt automatically).
+
+## Figures at scale
+
+- `--max-neighbors N` (default 0 = all): a neighborhood figure shows the focal window plus its N best-scoring
+  neighbors; the score tables still list every window. Set N to limit it.
+  Every unique window gets its own neighborhood figure containing ALL unique windows: best GFS first, windows that
+  share no alignable gene with the focal (GFS 0) last.
+- `--max-heatmap N` (default 0 = never skip): the clustered heatmap is skipped above N unique windows.
+- Conservation and neighborhood figures are written only as interactive HTML (`*.html`: pan/zoom, tooltips, features
+  table, copy FASTA); there is no SVG for them (export from the HTML). The clustered heatmap is still an SVG.
+
+## Log and run-parameter files
+
+Each run writes two files into its output directory.
+
+| tool | process log | parameters + results |
+|---|---|---|
+| `gator-gc` | `gator_gc.log` | `run_parameters.txt` |
+| `pre-gator-gc` | `pre_gator_gc.log` | `pre_gator_gc_parameters.txt` |
+
+**Log** - the full process, always at DEBUG level regardless of `-v` (the console still shows INFO, or DEBUG with `-v`).
+Messages logged before the output directory exists (genome discovery, startup) are buffered and replayed first, in order.
+Errors that stop a run are in the log too.
+
+**Parameters file** - written as soon as the window rule is resolved (so it exists even if no window matches), and
+completed at the end (or on failure) with a results section:
+* exact command line, start/finish time, working directory, versions (gator-gc, python, DIAMOND, pyhmmer, Biopython, numpy, ...)
+* window definition: rule as given and as evaluated (with precedence), `-rd`, `-we`, and the number of database hits per rule term
+* every query feature: protein or HMM, role given, whether it is used in the rule, length, NRPS/PKS class, database hits
+* input files with a SHA-256 prefix (queries, HMM files), HMM profile names and accessions, threshold type and E-value, hit cache location
+* DIAMOND settings (`-qc -idt -us -bs -k`), modular-domain E-value, threads
+* database: paths, sizes and the build metadata stored in the index (genome count, CDS count, build date, settings)
+* output switches (`-nc -nn -ng --keep-tmp -v`)
+* results: status (`completed` or `FAILED - reason`), windows found, genomes with windows, unique windows after deduplication,
+  per-stage timing table
+
+`pre-gator-gc` records its inputs and settings, the number of genomes indexed, any genomes skipped (with names), CDS and
+NRPS/PKS protein counts, output file sizes and stage timings.
+
+Report writing never stops a run: if a report cannot be written, you get a warning.
+
+## How conservation is calculated
+For every unique window, each of its loci gets two conservation values (both in `gator_conservation_tables/*_percentages.csv`,
+with the number of windows they are based on):
+
+* **unique windows:** the share of the *unique* windows that contain a homolog of the locus (each distinct window counts once);
+* **all windows, weighted:** the same, but each unique window counts once for every window it represents (the groups in
+  `unq_comp.tsv`), i.e. the share of *all* windows, assuming windows removed as duplicates have their representative's content.
+
+Only windows that share at least one locus with the window are compared. The values do not depend on the order of the
+deduplication rounds, and are identical with every `--dedup-*` option. The figures show the weighted value by default
+(`-cp unique` switches to the other; one setting for both the conservation and the neighborhood figures); the colour bar says which one is shown.
+Neither measure corrects for how closely related the genomes are: the deduplication groups windows by gene content, not by taxonomy.
+

@@ -1,0 +1,75 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gator-gc"
+dynamic = ["version"]                      # single source: gator_gc/__init__.py
+description = "GATOR-GC: Genomic Assessment Tool for Orthologous Regions and Gene Clusters"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "license.txt" }        # AGPL-3.0
+authors = [
+    { name = "José D. D. Cediel-Becerra", email = "jcedielbecerra@gmail.com" },
+    { name = "Marc G. Chevrette" },
+]
+keywords = ["biosynthetic gene clusters", "BGC", "genome mining", "comparative genomics", "natural products", "bioinformatics"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: GNU Affero General Public License v3",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+dependencies = [
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "scipy>=1.10",
+    "matplotlib>=3.8",
+    "seaborn>=0.12",
+    "biopython>=1.81",
+    "pygenomeviz>=1.0",
+    "pyhmmer>=0.10",
+]
+
+[project.optional-dependencies]
+fast-gzip = ["isal"]                       # faster reading of .gz GenBank files
+test = ["pytest>=7"]
+dev = ["pytest>=7", "ruff>=0.5", "build"]
+
+[project.urls]
+Homepage = "https://github.com/chevrettelab/gator-gc"
+Paper = "https://doi.org/10.1093/nar/gkaf606"
+Issues = "https://github.com/chevrettelab/gator-gc/issues"
+Changelog = "https://github.com/chevrettelab/gator-gc/blob/main/CHANGELOG.md"
+
+[project.scripts]
+gator-gc = "gator_gc.cli:main"
+pre-gator-gc = "gator_gc.pre_cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "gator_gc.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["gator_gc*"]
+
+[tool.setuptools.package-data]
+"gator_gc.flat" = ["modular_domains.hmmdb"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 140
+target-version = "py310"
+extend-exclude = ["build", "example"]
+
+[tool.ruff.lint]
+select = ["F", "E9", "B006", "B008"]       # real errors only: undefined names, unused imports, syntax, mutable defaults

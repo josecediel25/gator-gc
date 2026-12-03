@@ -1,0 +1,217 @@
+"""Boolean window rules, e.g.  ``PF00668 AND (kr_domain XOR NOT query1)``.
+
+antiSMASH-style syntax, e.g.   GTP_cyclohydroI and PTPS and (QueE or QueC) and not(dpdA1 or bTGT)
+(may span several lines).  Grammar (precedence high -> low):   not  >  and  >  xor  >  or      (parentheses override)
+Names are protein headers from -rq/-op or HMM names/accessions from -rh/-oh. Quote names that
+contain spaces or parentheses:  "my protein (1)".  Operators are case-insensitive words; ``not(x)`` and ``not x`` are the same.
+
+A term is TRUE for a window when the window contains at least one hit for it.
+``a XOR b XOR c`` is parity (left-fold), i.e. true when an odd number of them are present.
+"""
+from __future__ import annotations
+
+import difflib
+import re
+from typing import Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
+
+from ..core.exceptions import GatorError
+
+
+class RuleSyntaxError(GatorError):
+    """The window rule could not be parsed or refers to an unknown name."""
+
+
+_OPS = {"AND", "OR", "XOR", "NOT"}
+_TOKEN = re.compile(r'\s*(?:(?P<lp>\()|(?P<rp>\))|"(?P<q>[^"]*)"|(?P<w>[^\s()"]+))')
+
+def rule_names(text: str) -> Set[str]:
+    """Every name/identifier written in a rule (operators and parentheses excluded)."""
+    return {value for kind, value in _tokenize(text) if kind == "NAME"}
+
+
+Node = tuple  # ("T", name) | ("NOT", n) | ("AND"|"OR"|"XOR", a, b)
+
+
+def _tokenize(text: str) -> List[Tuple[str, str]]:
+    text, pos, out = text.strip(), 0, []
+    while pos < len(text):
+        m = _TOKEN.match(text, pos)
+        if not m or m.end() == pos:
+            raise RuleSyntaxError(f"Cannot parse rule near: {text[pos:pos + 20]!r}")
+        pos = m.end()
+        if m.group("lp"):
+            out.append(("LP", "("))
+        elif m.group("rp"):
+            out.append(("RP", ")"))
+        elif m.group("q") is not None:
+            out.append(("NAME", m.group("q")))
+        else:
+            w = m.group("w")
+            out.append((w.upper(), w) if w.upper() in _OPS else ("NAME", w))
+    return out
+
+
+class _Parser:
+    def __init__(self, tokens, resolve) -> None:
+        self.t, self.i, self.resolve = tokens, 0, resolve
+
+    def _peek(self) -> Optional[str]:
+        return self.t[self.i][0] if self.i < len(self.t) else None
+
+    def _take(self) -> Tuple[str, str]:
+        tok = self.t[self.i]
+        self.i += 1
+        return tok
+
+    def parse(self) -> Node:
+        if not self.t:
+            raise RuleSyntaxError("Empty rule")
+        node = self._or()
+        if self._peek() is not None:
+            raise RuleSyntaxError(f"Unexpected '{self.t[self.i][1]}': expected AND / OR / XOR or end of rule")
+        return node
+
+    def _binary(self, op: str, nxt):
+        node = nxt()
+        while self._peek() == op:
+            self._take()
+            node = (op, node, nxt())
+        return node
+
+    def _or(self): return self._binary("OR", self._xor)
+    def _xor(self): return self._binary("XOR", self._and)
+    def _and(self): return self._binary("AND", self._not)
+
+    def _not(self):
+        if self._peek() == "NOT":
+            self._take()
+            return ("NOT", self._not())
+        return self._atom()
+
+    def _atom(self):
+        kind = self._peek()
+        if kind == "LP":
+            self._take()
+            node = self._or()
+            if self._peek() != "RP":
+                raise RuleSyntaxError("Missing closing parenthesis")
+            self._take()
+            return node
+        if kind == "NAME":
+            return ("T", self.resolve(self._take()[1]))
+        raise RuleSyntaxError("Rule ends unexpectedly" if kind is None else f"Expected a name or '(' but found '{self.t[self.i][1]}'")
+
+
+def _eval(n: Node, present: Set[str]) -> bool:
+    k = n[0]
+    if k == "T":
+        return n[1] in present
+    if k == "NOT":
+        return not _eval(n[1], present)
+    a = _eval(n[1], present)
+    if k == "AND":
+        return a and _eval(n[2], present)
+    if k == "OR":
+        return a or _eval(n[2], present)
+    return a != _eval(n[2], present)          # XOR
+
+
+def _terms(n: Node) -> Set[str]:
+    return {n[1]} if n[0] == "T" else set().union(*(_terms(c) for c in n[1:]))
+
+
+def _is_conjunction(n: Node) -> bool:
+    return n[0] == "T" or (n[0] == "AND" and _is_conjunction(n[1]) and _is_conjunction(n[2]))
+
+
+_NEEDS_QUOTES = re.compile(r'[\s()"]')
+
+
+def _name(name: str) -> str:
+    """Quote names that would not survive re-parsing (spaces, parentheses, operator words)."""
+    return f'"{name}"' if not name or _NEEDS_QUOTES.search(name) or name.upper() in _OPS else name
+
+
+def _flatten(n: Node, op: str) -> List[Node]:
+    return _flatten(n[1], op) + _flatten(n[2], op) if n[0] == op else [n]
+
+
+def _render_parts(n: Node):
+    """(operator word, rendered operands) for a binary chain, else None."""
+    kind = n[0]
+    if kind in ("T", "NOT"):
+        return None
+    parts = _flatten(n, kind)
+    return kind.lower(), [_render(p) if p[0] in ("T", "NOT") else f"({_render(p)})" for p in parts]
+
+
+def _render(n: Node) -> str:
+    """antiSMASH-style text: lowercase ``and`` / ``or`` / ``xor`` and ``not(...)``. A chain of one operator is written flat
+    (``a and b and c``; the operators are associative); parentheses appear only around a sub-expression that uses a
+    different operator. The result re-parses to the same rule."""
+    if n[0] == "T":
+        return _name(n[1])
+    if n[0] == "NOT":
+        return f"not({_render(n[1])})"
+    op, parts = _render_parts(n)
+    return f" {op} ".join(parts)
+
+
+class Rule:
+    """A parsed window rule."""
+
+    def __init__(self, node: Node) -> None:
+        self.node = node
+        self.terms: FrozenSet[str] = frozenset(_terms(node))
+        self.is_conjunction = _is_conjunction(node)   # plain AND of terms (the classic behaviour)
+
+    @classmethod
+    def parse(cls, text: str, known: Optional[Dict[str, str]] = None) -> "Rule":
+        """``known`` maps every accepted spelling (name, accession, ...) to the canonical name."""
+        def resolve(word: str) -> str:
+            if known is None:
+                return word
+            if word in known:
+                return known[word]
+            hint = difflib.get_close_matches(word, list(known), n=3)
+            raise RuleSyntaxError(f"Unknown name '{word}' in rule." + (f" Did you mean: {', '.join(hint)}?" if hint else ""))
+        return cls(_Parser(_tokenize(text), resolve).parse())
+
+    @classmethod
+    def all_of(cls, names: Iterable[str]) -> "Rule":
+        names = list(names)
+        if not names:
+            raise RuleSyntaxError("No required queries: provide -rq / -rh or a -rule")
+        node: Node = ("T", names[0])
+        for n in names[1:]:
+            node = ("AND", node, ("T", n))
+        return cls(node)
+
+    def evaluate(self, present: Set[str]) -> bool:
+        return _eval(self.node, present)
+
+    def pretty(self, width: int = 100, indent: str = "    ") -> str:
+        """Same text as ``str(rule)``, wrapped after operators so no line exceeds ``width`` where possible
+        (continuation lines start with ``indent``), like antiSMASH rule files::
+
+            GTP_cyclohydroI and PTPS and (QueE or QueC) and
+                not(dpdA1 or bTGT)
+        """
+        flat = str(self)
+        chain = _render_parts(self.node)
+        if len(flat) <= width or chain is None:
+            return flat
+        op, parts = chain
+        lines, cur = [], parts[0]
+        for part in parts[1:]:
+            candidate = f"{cur} {op} {part}"
+            if len(candidate) > width:
+                lines.append(f"{cur} {op}")
+                cur = indent + part
+            else:
+                cur = candidate
+        lines.append(cur)
+        return "\n".join(lines)
+
+    def __str__(self) -> str:
+        return _render(self.node)

@@ -1,0 +1,428 @@
+"""pyhmmer searches: custom required/optional HMMs, NRPS/PKS classification, and a hit cache.
+
+pyhmmer runs in-process and multithreaded: no hmmsearch subprocess, no domtblout text file.
+Everything here imports pyhmmer lazily, so the rest of the package works without it.
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+
+from ..core.config import MODULE_TYPE
+from ..core.log import Progress
+from ..core.exceptions import GatorError, UnknownDomainError
+
+log = logging.getLogger(__name__)
+
+MIN_BLOCK_RESIDUES = 250_000        # smallest block worth a thread
+CHUNK_RESIDUES = 32_000_000       # residues per target block; at most (threads + 1) blocks are in memory at once
+_CUT = {"ga": ("gathering_available", "gathering"),
+        "tc": ("trusted_available", "trusted"),
+        "nc": ("noise_available", "noise")}
+
+
+def pyhmmer_available() -> bool:
+    try:
+        import pyhmmer  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _s(x) -> str:
+    return x.decode() if isinstance(x, (bytes, bytearray)) else str(x)
+
+
+def count_records(fasta: str) -> int:
+    with open(fasta, "rb") as fh:
+        return sum(1 for line in fh if line.startswith(b">"))
+
+
+def file_digest(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+# ------------------------------------------------------------------ HMM library
+class HmmLibrary:
+    """Profiles from one or more HMM files (multi-model Pfam-style files are fine).
+
+    ``aliases`` lets rules use the NAME, the accession (PF00668.25) or the version-less accession (PF00668).
+    """
+
+    def __init__(self) -> None:
+        self.hmms: Dict[str, object] = {}
+        self.source: Dict[str, str] = {}
+        self.aliases: Dict[str, str] = {}
+        self.accession: Dict[str, str] = {}
+
+    def add_file(self, path: str, with_aliases: bool = True, wanted: Optional[Set[str]] = None) -> None:
+        """Load the profiles of an HMM file. With ``wanted`` (the names written in -rule) only profiles whose name,
+        accession or version-less accession is in it are kept: a 25,000-profile Pfam file used with a 3-term rule then
+        costs 3 profiles of memory and search time, not 25,000."""
+        import pyhmmer
+        if not os.path.isfile(path):
+            raise GatorError(f"HMM file not found: {path}")
+        n = scanned = 0
+        with pyhmmer.plan7.HMMFile(path) as hf:
+            for hmm in hf:
+                scanned += 1
+                name = _s(hmm.name)
+                if wanted is not None:
+                    acc_ = _s(hmm.accession) if getattr(hmm, "accession", None) else ""
+                    if not ({name, acc_, acc_.split(".")[0]} & wanted):
+                        continue
+                if name in self.hmms:
+                    raise GatorError(f"Duplicate HMM name '{name}' ({self.source[name]} and {path})")
+                self.hmms[name], self.source[name] = hmm, path
+                acc = _s(hmm.accession) if getattr(hmm, "accession", None) else None
+                self.accession[name] = acc or ""
+                if with_aliases:
+                    for alias in {name, acc, acc.split(".")[0] if acc else None} - {None}:
+                        if self.aliases.setdefault(alias, name) != name:
+                            raise GatorError(f"HMM identifier '{alias}' is ambiguous ({self.aliases[alias]} vs {name})")
+                n += 1
+        if scanned == 0 or (n == 0 and wanted is None):
+            raise GatorError(f"No HMM profiles found in {path}")
+        if wanted is None:
+            log.info("Loaded %d HMM profile(s) from %s", n, path)
+        else:
+            log.info("Loaded %d of %d HMM profile(s) from %s (only those named in -rule)", n, scanned, path)
+
+
+# ------------------------------------------------------------------ core search
+def _threshold_groups(hmms: List, evalue: float, cutoff: str) -> List[Tuple[dict, List]]:
+    if cutoff == "evalue":
+        return [({"_evalue": evalue}, list(hmms))]      # handled by the reproducible two-phase E-value logic below
+    avail, option = _CUT[cutoff]
+    with_cut = [h for h in hmms if getattr(h.cutoffs, avail)()]
+    without = [h for h in hmms if h not in with_cut]
+    if without:
+        log.warning("%d HMM(s) have no %s cutoff; using E-value %g for them (e.g. %s)",
+                    len(without), cutoff.upper(), evalue, _s(without[0].name))
+    groups = []
+    if with_cut:
+        groups.append(({"bit_cutoffs": option}, with_cut))
+    if without:
+        groups.append(({"_evalue": evalue}, without))
+    return groups
+
+
+def _query_name(top) -> str:
+    q = getattr(top, "query", None)
+    return _s(q.name) if q is not None else _s(top.query_name)
+
+
+def _hmm_stats(hit) -> Tuple[float, float]:
+    """(full-sequence E-value, % of the profile covered by the best reported domain; NaN if unavailable)."""
+    cover = float("nan")
+    try:
+        best = max((d for d in hit.domains if d.reported), key=lambda d: d.score)
+        aln = best.alignment
+        cover = round(100.0 * (aln.hmm_to - aln.hmm_from + 1) / aln.hmm_length, 2)
+    except (AttributeError, ValueError, ZeroDivisionError, TypeError):
+        pass
+    return float(hit.evalue), cover
+
+
+_COUNT, _RAW = "\0count", "\0raw"     # markers of the intermediate records of the E-value threshold (see _resolve)
+
+
+def _domain_cover(d) -> float:
+    try:
+        aln = d.alignment
+        return round(100.0 * (aln.hmm_to - aln.hmm_from + 1) / aln.hmm_length, 2)
+    except (AttributeError, ZeroDivisionError, TypeError):
+        return float("nan")
+
+
+def _search_block(groups, block, total: int) -> list:
+    """Search every profile group against one block of target sequences (single-threaded; the C code releases the GIL).
+
+    Bit-score-cutoff groups return final rows ``(profile, protein, full-sequence E-value, % of profile covered)``.
+    E-value groups return intermediate records, because HMMER's conditional domain E-value (what ``-he``/``-e`` filter on)
+    is p-value x domZ, where domZ = the number of reported sequences in the WHOLE search. That count is not known inside
+    one block, so using the per-block count would make results depend on how the database was cut. Instead a block returns
+    its reported-sequence count and, for each reported sequence, its domains' p-values (independent E-value / Z); the
+    filter is applied by :func:`_resolve` once all blocks are done. Sequences that cannot pass (even with the smallest
+    possible domZ, the block's own count) are dropped here to keep memory small."""
+    import pyhmmer
+
+    found: list = []
+    for opts, group in groups:
+        evalue = opts.get("_evalue")
+        run_opts = {k: v for k, v in opts.items() if k != "_evalue"}
+        for top in pyhmmer.hmmsearch(group, block, cpus=1, Z=total, **run_opts):
+            name = _query_name(top)
+            if evalue is None:
+                found.extend((name, _s(hit.name), *_hmm_stats(hit)) for hit in top if any(d.reported for d in hit.domains))
+                continue
+            reported = [h for h in top if getattr(h, "reported", True)]
+            found.append((_COUNT, name, len(reported)))
+            for hit in reported:
+                doms = tuple((d.i_evalue / total, float(d.score), _domain_cover(d)) for d in hit.domains)
+                keep = tuple(x for x in doms if x[0] * len(reported) <= evalue)       # lower bound of the final c-Evalue
+                if keep:
+                    found.append((_RAW, name, _s(hit.name), float(hit.evalue), keep))
+    return found
+
+
+def _resolve(items: Iterable, evalue: float) -> Iterator[Tuple[str, str, float, float]]:
+    """Final hits from the block outputs: domZ of a profile = its reported sequences summed over all blocks, so the
+    conditional domain E-value (p x domZ) - and with it the hit list - is the same for any block size or thread count."""
+    counts: Dict[str, int] = defaultdict(int)
+    raw: list = []
+    for item in items:
+        if item[0] == _COUNT:
+            counts[item[1]] += item[2]
+        elif item[0] == _RAW:
+            raw.append(item)
+        else:
+            yield item
+    for _, name, protein, seq_evalue, doms in raw:
+        passing = [(score, cover) for p, score, cover in doms if p * counts[name] <= evalue]
+        if passing:
+            yield name, protein, seq_evalue, max(passing, key=lambda t: t[0])[1]
+
+
+def _search_parallel(groups, blocks: Iterable[Callable], total: int, cpus: int) -> Iterator[Tuple[str, str, float, float]]:
+    """Run ``blocks`` (zero-argument callables returning a digital block) on ``cpus`` threads.
+
+    Parallelism is over blocks of targets, so all cores stay busy even with a single profile. Only cpus + 1
+    blocks are in flight, which bounds memory; results come back in block order (deterministic).
+    """
+    workers = max(1, cpus)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending: deque = deque()
+        for make in blocks:
+            pending.append(pool.submit(lambda m=make: _search_block(groups, m(), total)))
+            if len(pending) > workers:
+                yield from pending.popleft().result()
+        while pending:
+            yield from pending.popleft().result()
+
+
+def _block_size(total_residues: float, workers: int) -> int:
+    """Residues per target block. Parallelism is over blocks, so a small database must still be cut into about four
+    blocks per thread (never below MIN_BLOCK_RESIDUES): with one big block only a single core would search."""
+    share = total_residues / (max(1, workers) * 4)
+    return int(min(CHUNK_RESIDUES, max(share, min(MIN_BLOCK_RESIDUES, CHUNK_RESIDUES))))
+
+
+def _fasta_blocks(fasta: str, residues: int = CHUNK_RESIDUES) -> Iterator[Callable]:
+    from pyhmmer.easel import Alphabet, SequenceFile
+
+    with SequenceFile(fasta, digital=True, alphabet=Alphabet.amino()) as sf:
+        while True:
+            block = sf.read_block(residues=residues)
+            if len(block) == 0:
+                return
+            yield lambda b=block: b
+
+
+def _digital_block(records: List[Tuple[int, str]]):
+    from pyhmmer.easel import Alphabet, DigitalSequenceBlock, TextSequence
+
+    abc = Alphabet.amino()
+    return DigitalSequenceBlock(abc, [TextSequence(name=str(i).encode(), sequence=s).digitize(abc) for i, s in records])
+
+
+def _db_blocks(proteins: Iterable[Tuple[int, str]], residues: int = CHUNK_RESIDUES, on_block=None) -> Iterator[Callable]:
+    """Group streamed (id, sequence) pairs into blocks of about ``residues``; digitizing happens in the worker threads.
+    ``on_block(n_proteins)`` is called as each block is handed to the search (progress reporting)."""
+    batch: List[Tuple[int, str]] = []
+    n = 0
+    for pid, seq in proteins:
+        batch.append((pid, seq))
+        n += len(seq)
+        if n >= residues:
+            if on_block:
+                on_block(len(batch))
+            yield lambda b=batch: _digital_block(b)
+            batch, n = [], 0
+    if batch:
+        if on_block:
+            on_block(len(batch))
+        yield lambda b=batch: _digital_block(b)
+
+
+def iter_hits(hmms: List, fasta: str, evalue: float, cutoff: str, cpus: int) -> Iterator[Tuple[str, str]]:
+    """Yield (hmm name, protein id) for every protein of ``fasta`` with at least one reported domain.
+
+    Z is fixed to the total record count, so sequence E-values match a single hmmsearch run (domain
+    i-Evalues can differ marginally on multi-block runs).
+    """
+    total = count_records(fasta)
+    if total == 0 or not hmms:
+        return
+    size = _block_size(os.path.getsize(fasta), cpus)             # file size ~ residues (headers are short)
+    for name, protein, *_ in _resolve(_search_parallel(_threshold_groups(hmms, evalue, cutoff), _fasta_blocks(fasta, size),
+                                                       total, cpus), evalue):
+        yield name, protein
+
+
+def iter_hits_db(hmms: List, db, evalue: float, cutoff: str, cpus: int,
+                 label: str = "HMM search") -> Iterator[Tuple[str, str, float, float]]:
+    """Same as :func:`iter_hits` but the proteins are streamed straight from the .gatordb (no temporary FASTA, no text
+    parsing, no extra pass to count records: Z comes from the database metadata). Yields
+    (profile name, protein id, full-sequence E-value, % of the profile covered)."""
+    total = db.protein_count()
+    residues = db.residue_count() or total * 350                 # builds without the residue total: ~350 aa per protein
+    yield from iter_hits_proteins(hmms, db.iter_proteins(), total, residues, evalue, cutoff, cpus, label)
+
+
+def iter_hits_proteins(hmms: List, proteins: Iterable[Tuple[int, str]], total: int, residues: int, evalue: float, cutoff: str,
+                       cpus: int, label: str = "HMM search") -> Iterator[Tuple[str, str, float, float]]:
+    """Search streamed (id, sequence) pairs; ``total``/``residues`` are their count and residue total (Z and block size)."""
+    if total == 0 or not hmms:
+        return
+    with Progress(label, total, "proteins") as bar:
+        blocks = _db_blocks(proteins, _block_size(residues, cpus), bar.update)
+        results = list(_resolve(_search_parallel(_threshold_groups(hmms, evalue, cutoff), blocks, total, cpus), evalue))
+    yield from results
+
+
+def classify_modular(fasta: str, hmmdb: str, evalue: float, cpus: int) -> Dict[str, Set[str]]:
+    """NRPS/PKS domains of the given proteins, searched with pyhmmer."""
+    lib = HmmLibrary()
+    lib.add_file(hmmdb, with_aliases=False)
+    out: Dict[str, Set[str]] = defaultdict(set)
+    for name, protein in iter_hits(list(lib.hmms.values()), fasta, evalue, "evalue", cpus):
+        module = MODULE_TYPE.get(name)
+        if module is None:
+            raise UnknownDomainError(f"Unknown HMM '{name}' (protein {protein}); add it to MODULE_TYPE")
+        out[protein].add(module)
+    return out
+
+
+def classify_modular_proteins(proteins: Iterable[Tuple[int, str]], total: int, residues: int, hmmdb: str, evalue: float,
+                              cpus: int) -> Dict[str, Set[str]]:
+    """Like :func:`classify_modular` for proteins streamed from the database (no FASTA file)."""
+    lib = HmmLibrary()
+    lib.add_file(hmmdb, with_aliases=False)
+    out: Dict[str, Set[str]] = defaultdict(set)
+    for name, protein, *_ in iter_hits_proteins(list(lib.hmms.values()), proteins, total, residues, evalue, "evalue", cpus,
+                                                 "NRPS/PKS domain search"):
+        module = MODULE_TYPE.get(name)
+        if module is None:
+            raise UnknownDomainError(f"Unknown HMM '{name}' (protein {protein}); add it to MODULE_TYPE")
+        out[protein].add(module)
+    return out
+
+
+# ------------------------------------------------------------------ cache
+class HmmHitCache:
+    """One TSV per HMM file: ``hmm_name, protein_id, evalue, profile_cover_pct``. Key = HMM file content + thresholds +
+    database stamp (+ format version), so editing an HMM file, changing -he, or rebuilding the database triggers a
+    fresh search."""
+
+    VERSION = "v3"              # v3: reproducible domain E-value (domZ over the whole search)
+
+    def __init__(self, directory: str) -> None:
+        self.dir = directory
+
+    @classmethod
+    def key(cls, hmm_file: str, cutoff: str, evalue: float, db_stamp: str, names=()) -> str:
+        """``names``: the profiles searched from this file (a rule can select a subset of a big file)."""
+        h = hashlib.sha256(file_digest(hmm_file).encode())
+        h.update(f"|{cutoff}|{evalue:g}|{db_stamp}|{cls.VERSION}|{','.join(sorted(names))}".encode())
+        return h.hexdigest()[:24]
+
+    def _path(self, key: str) -> str:
+        return os.path.join(self.dir, f"hmmhits_{key}.tsv")
+
+    def load(self, key: str) -> Optional[Dict[str, Dict[str, Tuple[float, float]]]]:
+        path = self._path(key)
+        if not os.path.exists(path):
+            return None
+        hits: Dict[str, Dict[str, Tuple[float, float]]] = defaultdict(dict)
+        with open(path) as fh:
+            for line in fh:
+                if not line.startswith("#"):
+                    name, protein, evalue, cover = line.rstrip("\n").split("\t")
+                    hits[name][protein] = (float(evalue), float(cover))
+        return dict(hits)
+
+    def save(self, key: str, hits: Dict[str, Dict[str, Tuple[float, float]]]) -> None:
+        os.makedirs(self.dir, exist_ok=True)
+        tmp = self._path(key) + ".part"
+        with open(tmp, "w") as fh:
+            fh.write("#hmm\tprotein\tevalue\tprofile_cover_pct\n")
+            for name in sorted(hits):
+                for protein in sorted(hits[name]):
+                    evalue, cover = hits[name][protein]
+                    fh.write(f"{name}\t{protein}\t{evalue:.6g}\t{cover:.2f}\n")
+        os.replace(tmp, self._path(key))
+
+
+def stamp(path: str) -> str:
+    st = os.stat(path)
+    return f"{st.st_size}-{int(st.st_mtime)}"
+
+
+# ------------------------------------------------------------------ orchestration
+class CustomHmmSearch:
+    """Search the user's HMM files against the whole genome collection, using the cache when possible.
+
+    Cache miss: all uncached HMM files are searched in ONE pass over the proteins, streamed from the .gatordb
+    (no temporary FASTA). Hits are cached in ``<db_dir>/hmm_cache`` (or ``<output>/hmm_cache`` if that is read-only),
+    keyed by HMM-file content + E-value + database stamp.
+    """
+
+    CUTOFF = "evalue"                   # profiles are filtered with the domain E-value -he
+
+    def __init__(self, cfg) -> None:
+        self.cfg = cfg
+
+    def _cache_dir(self) -> str:
+        wanted = os.path.join(self.cfg.db_dir, "hmm_cache")
+        try:
+            os.makedirs(wanted, exist_ok=True)
+            if os.access(wanted, os.W_OK):
+                return wanted
+        except OSError:
+            pass
+        fallback = os.path.join(self.cfg.output_dir, "hmm_cache")
+        log.warning("Cache directory %s is not writable; using %s", wanted, fallback)
+        return fallback
+
+    def run(self, library: HmmLibrary, files: List[str], dmnd_db: str, db) -> Dict[str, Dict[str, Tuple[float, float]]]:
+        """Return {hmm name: {genome protein id: (E-value, % of profile covered)}}; HMMs without hits are absent."""
+        cfg = self.cfg
+        db_stamp = stamp(dmnd_db)
+        if db is not None:                           # --update adds proteins without touching the main .dmnd
+            meta = db.meta()
+            db_stamp += f"-{meta.get('n_cds', '')}-{meta.get('updated', '')}"
+        cache = HmmHitCache(self._cache_dir())
+        result: Dict[str, Dict[str, Tuple[float, float]]] = {}
+        todo: List[Tuple[str, str]] = []
+        for f in dict.fromkeys(files):
+            key = cache.key(f, self.CUTOFF, cfg.hmm_evalue, db_stamp, [n for n, src in library.source.items() if src == f])
+            cached = cache.load(key)
+            if cached is None:
+                todo.append((f, key))
+            else:
+                log.info("Custom HMM hits for %s loaded from cache", os.path.basename(f))
+                result.update(cached)
+        if not todo:
+            return result
+
+        todo_files = {f for f, _ in todo}
+        names = [n for n, src in library.source.items() if src in todo_files]
+        log.info("Searching %d custom HMM profile(s) with pyhmmer (E-value %g, %d threads)", len(names), cfg.hmm_evalue, cfg.threads)
+        hits: Dict[str, Dict[str, Tuple[float, float]]] = defaultdict(dict)
+        profiles = [library.hmms[n] for n in names]
+        for name, protein, evalue, cover in iter_hits_db(profiles, db, cfg.hmm_evalue, self.CUTOFF, cfg.threads):
+            hits[name][protein] = (evalue, cover)
+        for f, key in todo:
+            per_file = {n: hits[n] for n in names if library.source[n] == f and n in hits}
+            cache.save(key, per_file)
+            result.update(per_file)
+        return result

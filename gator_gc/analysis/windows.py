@@ -1,0 +1,214 @@
+"""Build gator windows from the SQLite index (no GenBank parsing), optionally writing window .gbff files.
+
+Per window: one range query gives the CDS (coordinates, product, translation); proteins stream into the
+all-vs-all database; ``CDSMeta`` records feed deduplication and figures. Window .gbff output (the only
+step that still needs the original files) parses just the one contig record, located by its byte offset.
+"""
+from __future__ import annotations
+
+import io
+import logging
+import multiprocessing
+import os
+import sys
+from collections import deque
+from collections import defaultdict
+from dataclasses import dataclass
+from itertools import groupby
+from typing import Dict, List, Optional, Tuple
+
+from ..core.config import EDGE_THRESHOLD, FIELD_SEP, GENOME_SEP, KB, WINDOW_EXT, GatorConfig
+from ..core.config import genome_id as genome_id_of
+from ..core.exceptions import GenomeProcessingError
+from ..core.procs import close_pool, make_pool
+from ..data.fileio import FastaDBWriter, list_genomes
+from ..data.gatordb import ContigRow, GatorDB
+from ..data.genomefile import RecordReader
+from ..core.log import Progress
+from ..core.models import CDSMeta, Hit, WindowInfo, WindowSet
+
+log = logging.getLogger(__name__)
+
+Annotation = Tuple[Optional[str], bool, bool, Optional[str]]     # gator_query, nrps, pks, hit
+
+
+@dataclass
+class WindowSpec:
+    number: int
+    min_start: int
+    max_end: int
+    annotations: Dict[str, Annotation]       # composed locus -> gator_* values
+
+
+class WindowBuilder:
+    def __init__(self, cfg: GatorConfig, db: GatorDB, req_hits: Dict[str, List[Hit]],
+                 opt_hits: Dict[str, List[Hit]], proteome: FastaDBWriter) -> None:
+        self.cfg, self.db, self.proteome = cfg, db, proteome
+        self.ext_bp = int(cfg.window_extension_kb * KB)
+        # req first, then opt: an opt hit overrides a req hit on the same CDS
+        self._hit_index = [self._index(req_hits), self._index(opt_hits)]
+
+    @staticmethod
+    def _index(hits_by_contig: Dict[str, List[Hit]]) -> Dict[str, Dict[str, List[Hit]]]:
+        out: Dict[str, Dict[str, List[Hit]]] = {}
+        for contig_id, hits in hits_by_contig.items():
+            per_locus: Dict[str, List[Hit]] = defaultdict(list)
+            for h in hits:
+                per_locus[h.locus].append(h)
+            out[contig_id] = per_locus
+        return out
+
+    def _annotate(self, contig_id: str, locus: str) -> Annotation:
+        query, nrps, pks = None, False, False
+        names: List[str] = []                       # a protein hit by several queries/HMMs lists all of them
+        for index in self._hit_index:
+            for h in index.get(contig_id, {}).get(locus, ()):
+                query = h.query_type
+                nrps, pks = nrps or h.is_nrps, pks or h.is_pks
+                if not h.is_nrps and not h.is_pks and h.query_protein not in names:
+                    names.append(h.query_protein)
+        return query, nrps, pks, ", ".join(names) if names and not (nrps or pks) else None
+
+    # ------------------------------------------------------------------ public
+    def build(self, final_windows: List[List[Hit]]) -> WindowSet:
+        os.makedirs(self.cfg.genbanks_dir, exist_ok=True)
+        jobs = []
+        for hits in final_windows:
+            genome_id, contig = hits[0].genome_contig_id.split(FIELD_SEP)
+            jobs.append((genome_id, contig, hits))
+        jobs.sort(key=lambda j: (j[0], j[1], min(h.start_position for h in j[2])))   # deterministic numbering
+
+        result, number = WindowSet(), 0
+        writer = None if self.cfg.no_genbanks else GenbankWindowWriter(self.cfg, self.db)
+        workers = self.cfg.threads if writer is not None and self.cfg.threads > 1 else 0
+        ctx = multiprocessing.get_context("fork") if sys.platform == "linux" else None
+        pool = make_pool(workers, ctx) if workers else None
+        pending: deque = deque()                     # (future, windows) of genomes being written by the workers
+        bar = Progress("Building windows", len(jobs), "windows")
+        done = 0
+        try:
+            for genome_id, genome_group in groupby(jobs, key=lambda j: j[0]):
+                to_write = []
+                for contig, group in groupby(genome_group, key=lambda j: j[1]):
+                    ctg = self.db.contig(genome_id, contig)
+                    if ctg is None:
+                        raise GenomeProcessingError(
+                            f"Contig '{contig}' of genome '{genome_id}' is not in the database index; "
+                            "were the hits and the index built from the same genomes?")
+                    specs = []
+                    for _, _, hits in group:
+                        number += 1
+                        specs.append(self._build_one(number, genome_id, contig, ctg, hits, result))
+                    to_write.append((contig, ctg, specs))
+                n_windows = sum(len(specs) for _, _, specs in to_write)
+                if pool is not None and to_write:             # genomes are independent: write them in parallel
+                    pending.append((pool.submit(writer.write_genome, genome_id, to_write, writer._path(genome_id)), n_windows))
+                    while len(pending) > 2 * workers:         # bounded queue: memory stays small
+                        done += self._finished(pending)
+                        bar.set(done)
+                else:
+                    if writer:
+                        writer.write_genome(genome_id, to_write)      # window numbers are fixed above; writing order is free
+                    done += n_windows
+                    bar.set(done)
+            while pending:
+                done += self._finished(pending)
+                bar.set(done)
+        finally:
+            if pool is not None:
+                close_pool(pool, failed=sys.exc_info()[0] is not None)
+            bar.close(summary=sys.exc_info()[0] is None)
+        return result
+
+    @staticmethod
+    def _finished(pending: deque) -> int:
+        future, n = pending.popleft()
+        future.result()                              # re-raises a worker's error (e.g. a changed genome file)
+        return n
+
+    # ------------------------------------------------------------------ internals
+    def _build_one(self, number: int, genome_id: str, contig: str, ctg: ContigRow,
+                   hits: List[Hit], result: WindowSet) -> WindowSpec:
+        min_start = max(0, min(h.start_position for h in hits) - self.ext_bp)
+        max_end = min(max(h.end_position for h in hits) + self.ext_bp, ctg.length)
+        name = f"window_{number}--{os.path.splitext(genome_id)[0]}{WINDOW_EXT}"
+        contig_id = hits[0].genome_contig_id
+        suffix = f"{GENOME_SEP}{genome_id}"
+
+        cds_list: List[CDSMeta] = []
+        annotations: Dict[str, Annotation] = {}
+        for row in self.db.cds_in_range(ctg.id, min_start, max_end):
+            locus = row.locus_tag + suffix
+            ann = annotations[locus] = self._annotate(contig_id, locus)
+            cds_list.append(CDSMeta(
+                row.start - min_start, row.end - min_start, row.strand, locus, row.product or "no_annotation",
+                ann[0], ann[1], ann[2], ann[3],
+                row.start <= EDGE_THRESHOLD or row.end >= ctg.length - EDGE_THRESHOLD, row.id))
+            if row.translation:
+                self.proteome.write(name, f"{number}|{row.id}", row.translation)
+            result.locus_to_window[locus] = number
+
+        result.info[name] = WindowInfo(name, max_end - min_start, cds_list)
+        log.debug("Processed window %d (%s: %d CDS)", number, name, len(cds_list))
+        return WindowSpec(number, min_start, max_end, annotations)
+
+
+class GenbankWindowWriter:
+    """Writes ``window_N--<genome id>`` GenBank slices. Per genome the file is opened once and its contig records
+    are read in ascending offset order (one sequential pass, also for .gz/.xz); only contigs that carry a window are
+    parsed, one record at a time."""
+
+    def __init__(self, cfg: GatorConfig, db: GatorDB) -> None:
+        self.cfg, self.db = cfg, db
+        self.relocated = {genome_id_of(p): p for p in list_genomes(cfg.genomes)} if cfg.genomes else {}
+
+    def _path(self, gid: str) -> str:
+        info = self.db.genome(gid)
+        if info is None:
+            raise GenomeProcessingError(f"Genome '{gid}' is not in the database index")
+        path, size = info
+        relocated = gid in self.relocated
+        path = self.relocated.get(gid, path)
+        if not os.path.isfile(path):
+            raise GenomeProcessingError(f"GenBank file not found: {path}. If the genomes moved, pass their "
+                                        "location with -g, or skip window GenBank files with -ng.")
+        if not relocated and os.path.getsize(path) != size:       # relocated copies may be (de)compressed: record check below
+            raise GenomeProcessingError(f"{path} changed since it was indexed (size differs); rebuild the database.")
+        return path
+
+    def __getstate__(self) -> dict:
+        state = self.__dict__.copy()
+        state["db"] = None                           # an open SQLite connection cannot be sent to a worker process
+        return state
+
+    def write_genome(self, gid: str, items: List[Tuple[str, ContigRow, List[WindowSpec]]], path: Optional[str] = None) -> None:
+        """``path`` (resolved in the parent with :meth:`_path`) lets a worker process write without the database."""
+        from Bio import SeqIO                       # lazy: only needed for .gbff output
+
+        path = path or self._path(gid)
+        with RecordReader(path) as reader:
+            for contig, ctg, specs in sorted(items, key=lambda it: it[1].byte_offset):
+                self._write_contig(SeqIO, path, gid, contig, reader.read(ctg.byte_offset, ctg.nbytes), specs)
+
+    def _write_contig(self, SeqIO, path: str, gid: str, contig: str, text: str, specs: List[WindowSpec]) -> None:
+        rec = SeqIO.read(io.StringIO(text), "genbank")
+        if rec.id != contig:
+            raise GenomeProcessingError(f"Index mismatch in {path}: expected contig {contig}, found {rec.id}. Rebuild the database.")
+        for feat in rec.features:
+            if feat.type == "CDS":
+                feat.qualifiers["contig_edge"] = (int(feat.location.start) <= EDGE_THRESHOLD
+                                                  or int(feat.location.end) >= len(rec) - EDGE_THRESHOLD)
+        suffix = f"{GENOME_SEP}{gid}"
+        for spec in specs:
+            window = rec[spec.min_start:spec.max_end]
+            for feature in window.features:
+                if feature.type != "CDS":
+                    continue
+                q = feature.qualifiers = {k: (list(v) if isinstance(v, list) else v) for k, v in feature.qualifiers.items()}
+                for key in ("locus_tag", "protein_id"):
+                    if q.get(key):
+                        q[key] = [q[key][0] + suffix] + q[key][1:]
+                locus = (q.get("locus_tag") or [""])[0] or (q.get("protein_id") or [""])[0]
+                query, nrps, pks, hit = spec.annotations.get(locus, (None, False, False, None))
+                q.update(gator_query=query, gator_nrps=nrps, gator_pks=pks, gator_hit=hit, gator_window=spec.number)
+            SeqIO.write(window, os.path.join(self.cfg.genbanks_dir, f"window_{spec.number}--{gid}"), "genbank")

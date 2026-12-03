@@ -1,0 +1,508 @@
+"""GatorPipeline: orchestrates the stages. Each stage is a public method with its inputs/outputs
+stored on ``self``, so you can run them one at a time in a Python session when troubleshooting."""
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+import sys
+from typing import Dict, List, Optional, Set
+
+from .checkpoint import output_fingerprint, SEARCH, WINDOWS, FULL, Checkpoints, run_fingerprint, search_fingerprint, windows_fingerprint
+from ..core.config import KB, GatorConfig
+from .dedup import DedupResult, Deduplicator
+from ..core.exceptions import GatorError
+from ..data.fileio import FastaDB, FastaDBWriter, create_directory, find_databases, remove_files
+from ..data.gatordb import GatorDB
+from ..search.modular import modular_domain_hits
+from ..search.hits import WindowFinder, group_hits_by_contig
+from ..search.hmm_search import CustomHmmSearch, HmmLibrary, pyhmmer_available
+from ..core.log import Progress, StageTimer, attach_log_file
+from ..output.report import safe_write, gator_parameters_text, gator_results_text
+from ..core.models import Hit, WindowSet
+from ..search.overlaps import Overlap, QueryOverlapChecker
+from ..search.queries import QuerySet
+from ..search.rules import Rule, rule_names
+from ..output.tables import TableWriter
+from ..search.tools import Diamond, check_binaries
+
+log = logging.getLogger(__name__)
+
+
+def _tree_size(path: str) -> int:
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
+def _human_size(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024:
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+class GatorPipeline:
+    def __init__(self, cfg: GatorConfig) -> None:
+        self.cfg = cfg
+        self.timer = StageTimer()
+        self.tables = TableWriter(cfg)
+        self.queries = QuerySet()
+        self.dmnd_db = ""
+        self.db: Optional[GatorDB] = None
+        self.library: Optional[HmmLibrary] = None
+        self.hmm_roles: Dict[str, str] = {}
+        self.overlaps: List[Overlap] = []
+        self.rule: Optional[Rule] = None
+        self.req_hits: Dict[str, List[Hit]] = {}
+        self.opt_hits: Dict[str, List[Hit]] = {}
+        self.final_windows: List[List[Hit]] = []
+        self.windows: Optional[WindowSet] = None
+        self.proteome: Optional[FastaDB] = None
+        self.dedup: Optional[DedupResult] = None
+        self._nothing_to_do = False
+        self._output_fp: Optional[str] = None
+
+    # ------------------------------------------------------------------ whole run
+    def run(self) -> None:
+        if not pyhmmer_available():
+            raise GatorError("pyhmmer is required (HMM searches run in-process): pip install 'pyhmmer>=0.10'")
+        if not (self.cfg.dry_run and self.cfg.query_overlap == "off"):      # a dry run with no overlap check runs no program
+            check_binaries(("diamond",))
+        with self.timer.stage("prepare"):
+            self.prepare()
+        ok = False
+        try:
+            self._run_stages()
+            ok = True
+        finally:
+            if self.db:
+                self.db.close()
+            if not ok:
+                self._report_stop()
+            if self._nothing_to_do:
+                pass                                              # a finished identical run: leave every saved file as it is
+            elif self.cfg.resume and not ok:
+                log.info("Repeat the same command to continue from the last checkpoint (%s).", self.cfg.checkpoint_dir)
+            elif ok and self.cfg.resume and self.proteome is not None:
+                self._trim_tmp(keep=self.proteome.path)          # keep only the windows' protein FASTA for later re-runs
+                log.info("Kept for re-runs (--resume): %s in %s and %s in %s. Delete both to free the space.",
+                         _human_size(_tree_size(self.cfg.checkpoint_dir)), self.cfg.checkpoint_dir,
+                         _human_size(_tree_size(self.cfg.tmp_dir)), self.cfg.tmp_dir)
+            elif not self.cfg.keep_tmp:
+                shutil.rmtree(self.cfg.tmp_dir, ignore_errors=True)
+
+    def _report_stop(self) -> None:
+        """One line saying where an unfinished run stopped and what is already done (never raises)."""
+        try:
+            done = []
+            if self.req_hits or self.opt_hits:
+                done.append("%d query(ies) with hits (%d genome hits)" % (
+                    len(self.req_hits) + len(self.opt_hits),
+                    sum(len(v) for v in self.req_hits.values()) + sum(len(v) for v in self.opt_hits.values())))
+            if self.final_windows:
+                done.append("%d candidate window(s) found" % len(self.final_windows))
+            if self.windows is not None:
+                done.append("windows built")
+            if self.dedup is not None:
+                done.append("deduplication finished")
+            saved = getattr(self, "_saved", None)
+            log.info("Run stopped during '%s' (stage %d of %d). Finished so far: %s. Last checkpoint: %s.",
+                     getattr(self, "_stage", "start-up"), getattr(self, "_stage_no", 0), getattr(self, "_stage_total", 0),
+                     "; ".join(done) or "nothing yet", saved or ("none" if self.cfg.resume else "not saved (run without --resume)"))
+        except Exception:
+            pass
+
+    def _run_stages(self) -> None:
+        stages = (("classify queries", self.classify_queries),
+                  ("load HMM profiles", self.load_hmms),
+                  ("check query overlaps", self.check_query_overlaps),
+                  ("search genome database", self.search_genome_database),
+                  ("custom HMM search", self.search_custom_hmms),
+                  ("find windows", self.find_windows),
+                  ("build windows", self.build_windows),
+                  ("deduplicate", self.deduplicate),
+                  ("write scores", self.write_scores),
+                  ("figures", self.make_figures))
+        if self.cfg.dry_run:                         # everything up to and including the overlap check, then report
+            stages = stages[:3] + (("resolve rule (dry run)", self.dry_run_report),)
+        ck, first = self._open_checkpoints(stages)
+        if self._nothing_to_do:
+            return
+        try:
+            for i, (name, stage) in enumerate(stages):
+                if i < first:
+                    continue
+                self._stage, self._stage_no, self._stage_total = name, i + 1, len(stages)
+                with self.timer.stage(name):
+                    stage()
+                if ck is not None and name in self.CHECKPOINT_STAGES:
+                    self._saved = name
+                    kind = SEARCH if name in self.SEARCH_STAGES else WINDOWS if name in self.WINDOWS_STAGES else FULL
+                    ck.save(i, name, {a: getattr(self, a) for a in self.CHECKPOINT_STATE}, kind,
+                            {"known": sorted(self._known_names())} if kind == SEARCH and self.cfg.rule else None)
+        except Exception as e:                      # the parameters file records how the run ended, then the CLI reports it
+            self.write_results(f"FAILED - {type(e).__name__}: {e}")
+            raise
+        self.write_results("dry run completed - genome search not run" if self.cfg.dry_run else "completed")
+        if ck is not None and self._output_fp and not self.cfg.dry_run:
+            ck.mark_done(self._output_fp)
+
+    # ------------------------------------------------------------------ resume
+    CHECKPOINT_STAGES = ("search genome database", "custom HMM search", "build windows", "deduplicate")
+    SEARCH_STAGES = ("search genome database", "custom HMM search")      # valid for any later-stage option change
+    WINDOWS_STAGES = ("build windows",)                                  # valid for any deduplication/figure option change
+    CHECKPOINT_STATE = ("queries", "hmm_roles", "rule", "req_hits", "opt_hits", "final_windows", "windows", "proteome", "dedup")
+
+    def _open_checkpoints(self, stages):
+        """(Checkpoints or None, index of the first stage to run). With --resume the latest valid checkpoint is loaded."""
+        cfg = self.cfg
+        if not cfg.resume or cfg.dry_run:
+            return None, 0
+        from ..search.hmm_search import stamp
+
+        meta = self.db.meta()
+        db_stamp = "-".join([stamp(self.dmnd_db)] + [str(meta.get(k, "")) for k in ("n_cds", "created", "updated")])
+        ck = Checkpoints(cfg.checkpoint_dir, run_fingerprint(cfg, db_stamp), search_fingerprint(cfg, db_stamp),
+                         windows_fingerprint(cfg, db_stamp))
+        level = ck.claim(self._wipe_downstream)
+        self._output_fp = output_fingerprint(cfg, db_stamp)
+        finished = ck.done_at(self._output_fp)
+        if finished and not cfg.force and os.path.isdir(cfg.scores_dir) and os.path.isdir(cfg.concatenated_dir):
+            log.info("Nothing to do: this run already finished (%s) with exactly these options. Results are in %s. "
+                     "Change an option to recompute what depends on it, or add --force to redo the scores and figures.",
+                     finished, cfg.output_dir)
+            self._nothing_to_do = True
+            return ck, len(stages)
+        ck.clear_done()
+        if level == "dedup":
+            log.info("Deduplication options changed since the saved run: its windows are reused, "
+                     "everything after them is recomputed")
+        elif level == "search":
+            log.info("Window/scoring/figure options changed since the saved run: its genome and HMM searches are reused, "
+                     "everything after them is recomputed")
+        latest = ck.latest()
+        if latest is None:
+            return ck, 0
+        index, name, saved, kind = latest
+        if kind == SEARCH and cfg.rule:
+            missing = sorted(self._wanted_names() - set(ck.meta(index).get("known", ())))
+            if missing:                                  # the new rule needs queries the saved search never ran
+                log.info("The rule names %s, which the saved search did not cover: searching again", ", ".join(missing))
+                self._wipe_downstream()
+                ck.clear()
+                ck.claim()
+                return ck, 0
+        self.load_hmms()                              # profiles are cheap to reload; the pickled queries replace the fresh ones
+        state = ck.load(index)
+        proteome = state.get("proteome")
+        if proteome is not None and not os.path.exists(proteome.path):
+            log.warning("Checkpoint found, but its working files (%s) are gone; starting from the beginning.", proteome.path)
+            ck.clear()
+            return ck, 0
+        if name == "deduplicate":
+            self._wipe_figures()                      # scores and figures are written again: no stale files from other options
+        if kind == SEARCH:
+            state.pop("rule", None)                   # the rule may have changed: it is resolved again below
+        for attr, value in state.items():
+            setattr(self, attr, value)
+        if kind == SEARCH:
+            self.rule = None
+            if cfg.rule:
+                self._keep_rule_queries(self.resolve_rule().terms | self._optional_names())
+            self.resolve_roles()
+        log.info("Resuming: checkpoint after '%s' (saved %s) restored; skipping %d finished stage(s)", name, saved, index + 1)
+        if self.rule is not None:
+            self.write_parameters()
+        return ck, index + 1
+
+    def _trim_tmp(self, keep: str) -> None:
+        tmp = self.cfg.tmp_dir
+        for name in os.listdir(tmp) if os.path.isdir(tmp) else ():
+            path = os.path.join(tmp, name)
+            if os.path.abspath(path) != os.path.abspath(keep):
+                shutil.rmtree(path, ignore_errors=True) if os.path.isdir(path) else os.remove(path)
+
+    def _keep_rule_queries(self, terms) -> None:
+        """A rule naming fewer queries than the saved search covered: drop the rest (their hits too), as if only the
+        named ones had been searched."""
+        terms = set(terms)
+        before = len(self.queries.proteins)
+        self.queries.proteins = {n: p for n, p in self.queries.proteins.items() if n in terms}
+        self.hmm_roles = {n: r for n, r in self.hmm_roles.items() if n in terms}
+        for attr in ("req_hits", "opt_hits"):
+            kept = {}
+            for contig, hits in getattr(self, attr).items():
+                hits = [h for h in hits if h.query_protein in terms]
+                if hits:
+                    kept[contig] = hits
+            setattr(self, attr, kept)
+        log.info("Rule names %d of the %d queries in the saved search; the others are dropped", len(self.queries.proteins), before)
+
+    def _wipe_figures(self) -> None:
+        cfg = self.cfg
+        for d in (cfg.concatenated_dir, cfg.conservation_plots_dir, cfg.conservation_tables_dir, cfg.neighborhood_plots_dir):
+            shutil.rmtree(d, ignore_errors=True)
+
+    def _wipe_downstream(self, level: str = "search") -> None:
+        """Remove what a previous run wrote in the stages that will run again, keeping the checkpoints and the log, so old
+        and new results never mix. level "dedup": only deduplication, scores and figures (windows are kept);
+        "search": everything after the searches."""
+        cfg, out = self.cfg, self.cfg.output_dir
+        if level == "dedup":
+            for d in (cfg.pa_dir, cfg.scores_dir, cfg.concatenated_dir, cfg.conservation_plots_dir, cfg.conservation_tables_dir,
+                      cfg.neighborhood_plots_dir, cfg.dedup_dir):
+                shutil.rmtree(d, ignore_errors=True)
+            if os.path.isdir(cfg.tmp_dir):
+                for name in os.listdir(cfg.tmp_dir):             # leave the windows' protein FASTA (the dedup input)
+                    if not name.startswith("allvall_proteins"):
+                        path = os.path.join(cfg.tmp_dir, name)
+                        shutil.rmtree(path, ignore_errors=True) if os.path.isdir(path) else os.remove(path)
+            return
+        keep = {os.path.basename(cfg.checkpoint_dir), os.path.basename(cfg.log_file)}
+        for name in os.listdir(out):
+            if name not in keep:
+                path = os.path.join(out, name)
+                shutil.rmtree(path, ignore_errors=True) if os.path.isdir(path) else os.remove(path)
+        os.makedirs(cfg.tmp_dir, exist_ok=True)
+
+    # ------------------------------------------------------------------ stages
+    def prepare(self) -> None:
+        out = self.cfg.output_dir
+        if self.cfg.resume and os.path.isdir(out) and os.listdir(out) and not os.path.isdir(self.cfg.checkpoint_dir):
+            raise GatorError(f"{out} already has results but no resume checkpoint (a finished run, or one started without "
+                             "--resume), so it cannot be continued. Use a new -o, or delete the directory.")
+        create_directory(out, exist_ok=self.cfg.resume)
+        if self.cfg.resume:
+            os.makedirs(self.cfg.checkpoint_dir, exist_ok=True)      # marks the directory as resumable from the first moment
+        attach_log_file(self.cfg.log_file)          # from here on everything is also written to <out>/gator_gc.log
+        os.makedirs(self.cfg.tmp_dir, exist_ok=True)
+        self.dmnd_db, gatordb = find_databases(self.cfg.db_dir)
+        self.db = GatorDB(gatordb)
+        log.info("Database: %s genomes, %s CDS (built %s)", *(self.db.meta().get(k, "?") for k in ("n_genomes", "n_cds", "created")))
+
+    def classify_queries(self) -> None:
+        """Load query proteins and flag NRPS/PKS ones against the modular-domain HMMs."""
+        cfg, q = self.cfg, self.queries
+        for path in cfg.required_faa:
+            q.add_fasta(path, "req")
+        for path in cfg.optional_faa:
+            q.add_fasta(path, "opt")
+        if cfg.rule:                                 # -q is lazy by design: the rule says which queries matter
+            loaded = len(q.proteins)
+            dropped = q.keep_only(self._wanted_names())
+            log.info("Rule mode: %d of %d query protein(s) are named in -rule or -ro; the other %d are ignored (not searched, "
+                     "not scored)", loaded - dropped, loaded, dropped)
+        if not q.proteins:
+            log.info("No query proteins given (HMM-only run); skipping NRPS/PKS classification")
+            return
+        merged = os.path.join(cfg.tmp_dir, "all_merged_queries.faa")
+        q.write_fasta(merged)
+        log.info("Classifying %d query proteins (NRPS/PKS domains)", len(q.proteins))
+        q.classify_modular(modular_domain_hits(merged, cfg.evalue, cfg.threads, cfg.tmp_dir))
+
+    def search_genome_database(self) -> None:
+        """Collect genome hits: HMM-based for NRPS/PKS queries, DIAMOND for the other query proteins."""
+        cfg, q = self.cfg, self.queries
+        if q.has_modular():                       # tiny SQL table instead of parsing a huge domtblout
+            q.assign_modular_hits(*self.db.modular_ids())
+
+        nonmodular = os.path.join(cfg.tmp_dir, "non_modular_queries.faa")
+        if q.write_fasta(nonmodular, nonmodular_only=True) == 0:
+            log.info("No non-modular query proteins. Skipping DIAMOND step.")
+            return
+        out = os.path.join(cfg.tmp_dir, "dmnd_out.tsv")
+        shards = [self.dmnd_db] + [os.path.join(cfg.db_dir, f) for f in self.db.shards()]
+        missing = [s for s in shards if not os.path.exists(s)]
+        if missing:
+            raise GatorError(f"DIAMOND database file(s) listed in the index are missing: {', '.join(missing)}")
+        dbsize = self.db.residue_count() if len(shards) > 1 else None
+        if len(shards) > 1:
+            log.info("Searching %d DIAMOND databases (main + %d delta)%s", len(shards), len(shards) - 1,
+                     f"; --dbsize {dbsize}" if dbsize else "; total size unknown, E-values of delta hits are computed per shard")
+        diamond = Diamond(cfg.threads, cfg.block_size, cfg.max_targets)
+        parts = []
+        bar = Progress("DIAMOND search", 100 * len(shards), "% of the search")
+        try:
+            for i, shard in enumerate(shards):
+                part = out if len(shards) == 1 else os.path.join(cfg.tmp_dir, f"dmnd_out_{i}.tsv")
+                log.info("Running DIAMOND: %s vs %s", nonmodular, shard)
+
+                def on_step(block, done, total, i=i):
+                    bar.label = "DIAMOND search" if block == 1 else f"DIAMOND (query block {block})"
+                    frac = done / total if total else 0.0
+                    bar.set(100 * i + int(100 * (frac if block == 1 else min(frac, 0.99))))   # the number of query blocks is unknown: later blocks never pass the shard's share
+
+                diamond.blastp(nonmodular, shard, part, cfg.query_cover, cfg.identity, cfg.ultra_sensitive,
+                               columns=q.DIAMOND_COLUMNS, dbsize=dbsize, on_step=on_step)
+                bar.set(100 * (i + 1))
+                parts.append(part)
+        finally:
+            bar.close(summary=sys.exc_info()[0] is None)
+        if len(parts) > 1:                           # protein ids are unique across shards: simple concatenation
+            with open(out, "wb") as dst:
+                for part in parts:
+                    with open(part, "rb") as src:
+                        shutil.copyfileobj(src, dst)
+                    os.remove(part)
+        q.add_diamond_hits(out)
+
+    def load_hmms(self) -> None:
+        """Read the HMM profile files given to -rq / -op (idempotent) and register each profile as a query feature
+        (hits are filled in by the genome search later). Doing this early lets the rule and roles be resolved up front."""
+        cfg = self.cfg
+        if self.library is not None or not (cfg.required_hmms or cfg.optional_hmms):
+            return
+        lib = HmmLibrary()
+        wanted = self._wanted_names() if cfg.rule else None        # rule mode: load only the profiles the rule (or -ro) names
+        for files, role in ((cfg.required_hmms, "req"), (cfg.optional_hmms, "opt")):
+            for f in files:
+                before = set(lib.hmms)
+                lib.add_file(f, wanted=wanted)
+                self.hmm_roles.update({n: role for n in set(lib.hmms) - before})
+        self.library = lib
+        for name in lib.hmms:
+            self.queries.add_hmm(name, self.hmm_roles[name], source=os.path.basename(lib.source[name]))
+
+    def check_query_overlaps(self) -> None:
+        """Warn (or stop, -qo error) about queries that will hit the same genes, before the long genome search."""
+        cfg = self.cfg
+        merged = os.path.join(cfg.tmp_dir, "all_merged_queries.faa")
+        if cfg.query_overlap == "off" or not os.path.exists(merged):
+            return
+        checker = QueryOverlapChecker(cfg, self.queries, self.library, self.hmm_roles)
+        self.overlaps = checker.run(merged)
+        checker.report(self.overlaps)
+        if self.overlaps:
+            checker.write(self.overlaps)
+            if cfg.query_overlap == "error":
+                raise GatorError(f"{len(self.overlaps)} overlapping query pair(s); see {cfg.overlaps_file}. "
+                                 "Remove or re-role the redundant queries, or use -qo warn to continue anyway.")
+
+    def search_custom_hmms(self) -> None:
+        """Search the HMM profiles in the genome collection; their hits complete the query features."""
+        cfg = self.cfg
+        if not (cfg.required_hmms or cfg.optional_hmms):
+            return
+        self.load_hmms()
+        lib, role = self.library, self.hmm_roles
+        hits = CustomHmmSearch(cfg).run(lib, cfg.required_hmms + cfg.optional_hmms, self.dmnd_db, db=self.db)
+        for name in lib.hmms:
+            self.queries.set_hmm_hits(name, hits.get(name, {}))
+            log.info("HMM %s (%s): %d genome hits", name, role[name], len(hits.get(name, ())))
+
+    def resolve_rule(self) -> Rule:
+        """-rule if given, else AND of every required protein/HMM (the classic behaviour)."""
+        q, cfg = self.queries, self.cfg
+        if not cfg.rule:
+            return Rule.all_of(p.header for p in q.of_type("req"))
+        rule = Rule.parse(cfg.rule, self._known_names())
+        both = rule.terms & self._optional_names()
+        if both:
+            raise GatorError(f"{', '.join(sorted(both))} named in both -rule and -ro: a query is either part of the rule or optional")
+        return rule
+
+    def _wanted_names(self) -> Set[str]:
+        """Names (as written) of everything rule mode searches: the rule's names plus the -ro ones."""
+        return rule_names(self.cfg.rule) | set(self.cfg.rule_optional)
+
+    def _optional_names(self) -> Set[str]:
+        """Canonical names of the -ro queries (error for unknown names or names already in the rule)."""
+        import difflib
+
+        known = self._known_names()
+        out: Set[str] = set()
+        for word in self.cfg.rule_optional:
+            if word not in known:
+                hint = difflib.get_close_matches(word, list(known), n=3)
+                raise GatorError(f"Unknown name '{word}' in -ro." + (f" Did you mean: {', '.join(hint)}?" if hint else ""))
+            out.add(known[word])
+        return out
+
+    def _known_names(self) -> Dict[str, str]:
+        """Every name a rule may use -> the query it stands for."""
+        q = self.queries
+        known = {name: name for name in q.proteins}
+        known.update(q.aliases())                    # first word of a FASTA header, e.g. 'pigC' for '>pigC prodigiosin synthase'
+        if self.library:
+            known.update({a: n for a, n in self.library.aliases.items() if n in q.proteins})
+        return known
+
+    def resolve_roles(self) -> None:
+        """Resolve -rule (or the default AND of required queries), fix every feature's role and print the table."""
+        if self.rule is not None:
+            return
+        self.rule = self.resolve_rule()
+        log.info("Window rule: %s", self.rule.pretty(width=100, indent="    "))
+        self.queries.apply_rule(set(self.rule.terms))
+        rule_mode = bool(self.cfg.rule)
+        log.info("Query features and roles:\n%s", "\n".join(self.queries.roles_lines(rule_mode)))
+
+    def dry_run_report(self) -> None:
+        """-n: everything is resolved and written to the log / run_parameters.txt; the genome search is skipped."""
+        self.resolve_roles()
+        self.write_parameters()
+        log.info("Dry run: queries, rule and roles are resolved (see run_parameters.txt); the genome search was not run.")
+
+    def find_windows(self) -> None:
+        self.resolve_roles()
+        self.write_parameters()                     # early: the file exists even if no window matches the rule
+        for name in sorted(self.rule.terms):
+            log.info("  %-30s %d genome hits", name, len(self.queries.proteins[name].hits))
+        self.req_hits, _ = group_hits_by_contig(self.queries, "req", self.db)
+        self.opt_hits, _ = group_hits_by_contig(self.queries, "opt", self.db)
+        self.final_windows = WindowFinder(self.cfg.required_distance_kb * KB, self.rule).find(self.req_hits)
+
+    def write_parameters(self) -> None:
+        safe_write(self.cfg.params_file, lambda: gator_parameters_text(self), "w")
+
+    def write_results(self, status: str) -> None:
+        if not os.path.exists(self.cfg.params_file):
+            safe_write(self.cfg.params_file, lambda: gator_parameters_text(self, partial=True), "w")
+        safe_write(self.cfg.params_file, lambda: gator_results_text(self, status), "a")
+
+    def build_windows(self) -> None:
+        from ..analysis.windows import WindowBuilder
+
+        writer = FastaDBWriter(os.path.join(self.cfg.tmp_dir, "allvall_proteins.faa"))
+        try:
+            self.windows = WindowBuilder(self.cfg, self.db, self.req_hits, self.opt_hits, writer) \
+                .build(self.final_windows)
+        finally:
+            self.proteome = writer.close()
+        all_hits = [h for d in (self.req_hits, self.opt_hits) for lst in d.values() for h in lst]
+        self.tables.write_hits(all_hits, self.windows.locus_to_window)
+
+    def deduplicate(self) -> None:
+        remove_files([self.cfg.dedup_gfs])           # the rounds append to this file: never start from a partial one
+        req_opt = {h.locus for d in (self.req_hits, self.opt_hits) for lst in d.values() for h in lst}
+        self.dedup = Deduplicator(self.cfg, self.windows, self.proteome, req_opt, self.tables).run()
+
+    def write_scores(self) -> None:
+        self.tables.write_concatenated(self.dedup.unique_windows)
+        log.info("Concatenated focal scores written to %s", self.cfg.concatenated_dir)
+        self.tables.write_conservation(self.dedup)
+
+    def make_figures(self) -> None:
+        from ..output.plotting import FigureMaker    # imported lazily: heavy plotting stack
+
+        cfg, d = self.cfg, self.dedup
+        several = len(self.final_windows) != 1 and len(d.unique_windows) != 1
+        ranked = scores = None
+        if several and not cfg.no_neighborhood_figs:
+            ranked, scores = self.tables.read_concatenated()
+            everyone = sorted(w for w in d.unique_windows if w in self.windows.info)
+            for focal in everyone:           # every figure shows ALL unique windows; those sharing nothing with the focal go last
+                got = ranked.get(focal, [focal])
+                seen = set(got)
+                ranked[focal] = got + [w for w in everyone if w not in seen]
+                scores.setdefault(focal, {}).update({w: 0.0 for w in everyone if w not in seen})
+        fm = FigureMaker(cfg, self.windows, d.conservation, d.links, d.hits, ranked, scores, db_path=self.db.path)
+        fm.render_all(d.unique_windows, heatmap=several, conservation=not cfg.no_conservation_figs,
+                      neighborhoods=several and not cfg.no_neighborhood_figs)

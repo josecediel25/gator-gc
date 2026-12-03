@@ -1,0 +1,30 @@
+# Changelog
+
+## 2.0.0
+
+Faster, smaller and easier to run; same method. **Databases built with 1.x must be rebuilt** with `pre-gator-gc`.
+See [docs/migrating-from-1.x.md](docs/migrating-from-1.x.md) for the full list.
+
+### Added
+- `.gatordb` SQLite genome index replaces `.domtblout` + FASTA: GenBank files are parsed once.
+- Rule mode: `-q FILES -rule "A and (B or C)"`, optional queries with `-ro`; HMM profiles (pyhmmer) as queries, Pfam-size libraries.
+- `--resume` for `gator-gc` (stage checkpoints, change rule/options without searching again, `--force`) and `pre-gator-gc`.
+- `pre-gator-gc --update` / `--merge-shards`: add genomes without rebuilding the DIAMOND database.
+- Compressed genomes (`.gz`, `.xz`) read on the fly.
+- Query overlap check (`-qo`), `-n/--dry-run`, `--doctor`, `--version`.
+- Deduplication options `--dedup-batch`, `--dedup-exact`, `--dedup-method all-vs-all`.
+- Interactive HTML conservation/neighborhood figures; unique and weighted conservation tables; hit statistics in `gator_hits.tsv`.
+- Progress bars with ETA (also on resume); the log file always records why a run ended; `run_parameters.txt` reports.
+- Install with `pip` only (DIAMOND found via `PATH` or `GATOR_GC_DIAMOND`).
+
+### Changed
+- Package split into `core/`, `data/`, `search/`, `analysis/`, `output/`, `workflow/`; `pyproject.toml` replaces `setup.py` and `bin/`.
+- Scoring vectorised; deduplication far fewer DIAMOND calls; compact integer protein ids; trimmed DIAMOND output columns.
+- Spliced (`join`) CDS with a translation are now in the protein database (`--skip-compound` restores the old behaviour).
+
+### Fixed
+- Minus-strand translation reverse-complemented twice; list reprs in figure labels; non-deterministic window numbering;
+  `gather_focal_hits` returning `None`; temp files left in the output directory (full list in the migration page).
+
+## 1.0.0
+Initial release (NAR 2025).

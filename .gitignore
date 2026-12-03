@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# GATOR-GC runs: never commit databases or results
+*.gatordb
+*.dmnd
+*.domtblout
+*.faa
+checkpoint/
+**/tmp/
+hmm_cache/
+example/results/*.domtbl
+example/results/dmnd_out_*
+example/*_gator_databases/
+!example/proteins/*.faa

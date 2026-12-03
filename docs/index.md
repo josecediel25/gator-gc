@@ -1,0 +1,14 @@
+# GATOR-GC documentation
+
+| Page | What is in it |
+|---|---|
+| [Installation](installation.md) | pip-only, conda, DIAMOND, `--doctor` |
+| [Queries and rules](usage.md) | `-rq/-op`, `-q/-rule/-ro`, HMM libraries, the rule language |
+| [The genome database](database.md) | `pre-gator-gc`, `.gatordb`, compressed genomes, `--update`, resuming a build |
+| [Outputs](outputs.md) | tables, figures, conservation, run reports |
+| [Deduplication](deduplication.md) | speed options and what they change |
+| [HMM searches](hmm-search.md) | performance, reproducible E-values |
+| [Query overlap check](query-overlap.md) | queries that hit the same genes |
+| [Resuming and re-running](resume.md) | `--resume`, trying other rules without searching again, reading the log |
+| [Migrating from 1.x](migrating-from-1.x.md) | what changed, what is faster, bugs fixed |
+| [Development](development.md) | code layout, tests, releasing |

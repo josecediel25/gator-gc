@@ -1,0 +1,232 @@
+"""Query features: protein sequences (-rq/-op) and HMM profiles (-rh/-oh), NRPS/PKS classification, hits."""
+from __future__ import annotations
+
+import logging
+import os
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Dict, Iterable, Iterator, List, Set, Tuple
+
+from ..core.config import NRPS, PKS
+from ..core.exceptions import GatorError
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class QueryProtein:
+    """A named query feature. kind='protein' has a sequence; kind='hmm' only has precomputed hits."""
+
+    header: str
+    query_type: str                      # 'req' | 'opt'
+    seq: str = ""
+    kind: str = "protein"
+    is_nrps: bool = False
+    is_pks: bool = False
+    hits: Set[int] = field(default_factory=set)   # integer CDS ids (primary key of the .gatordb cds table)
+    # per-hit statistics: CDS id -> (identity %, query/profile cover %, E-value, bit score); None = not applicable
+    stats: Dict[int, tuple] = field(default_factory=dict)
+    alias: str = ""                      # first word of the FASTA header (usable in -rule when unambiguous)
+    source: str = ""                     # file the feature came from (base name)
+    given_type: str = field(default="", init=False)   # role as given on the command line (the window rule may change query_type)
+
+    def __post_init__(self) -> None:
+        self.given_type = self.query_type
+
+
+def sniff_query_file(path: str) -> str:
+    """'fasta' (starts with '>') or 'hmm' (HMMER3 profile file, starts with 'HMMER'); anything else is an error."""
+    try:
+        with open(path, "rb") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line:
+                    continue
+                if line.startswith(b">"):
+                    return "fasta"
+                if line.startswith(b"HMMER"):
+                    return "hmm"
+                raise GatorError(f"{path}: not recognised as a query file. Expected protein FASTA (first line starts "
+                                 "with '>') or a HMMER3 profile file (first line starts with 'HMMER3').")
+    except FileNotFoundError as e:
+        raise GatorError(f"Query file not found: {path}") from e
+    raise GatorError(f"Query file is empty: {path}")
+
+
+def split_query_files(paths: Iterable[str]) -> Tuple[List[str], List[str]]:
+    """Sort -rq / -op files by content: (protein FASTA files, HMM profile files)."""
+    fasta, hmm = [], []
+    for path in paths:
+        (fasta if sniff_query_file(path) == "fasta" else hmm).append(path)
+    return fasta, hmm
+
+
+class QuerySet:
+    """All query features by name (replaces the nested ``protein_dict``)."""
+
+    def __init__(self) -> None:
+        self.proteins: Dict[str, QueryProtein] = {}
+
+    # ---- loading ----
+    def add_fasta(self, path: str, query_type: str) -> None:
+        source = os.path.basename(path)
+        try:
+            with open(path) as fh:
+                header, chunks = None, []
+                for line in fh:
+                    line = line.rstrip("\n")
+                    if line.startswith(">"):
+                        self._store(header, chunks, query_type, source)
+                        header, chunks = line[1:], []
+                    else:
+                        chunks.append(line)
+                self._store(header, chunks, query_type, source)
+        except FileNotFoundError as e:
+            raise GatorError(f"Query file not found: {path}") from e
+
+    def _store(self, header, chunks, query_type, source="") -> None:
+        if header is None:
+            return
+        raw = header.strip()
+        name = raw.replace(" ", "_")                      # full header with '_' keeps every output name as before
+        first = raw.split()[0] if raw else ""
+        protein = self.proteins.setdefault(name, QueryProtein(name, query_type, source=source,
+                                                              alias=first if first != name else ""))
+        protein.seq = "".join(chunks)
+
+    def aliases(self) -> Dict[str, str]:
+        """Short names usable in -rule: the first word of a FASTA header, when it is unique and not itself a name."""
+        counts = Counter(p.alias for p in self.proteins.values() if p.alias)
+        return {p.alias: n for n, p in self.proteins.items()
+                if p.alias and counts[p.alias] == 1 and p.alias not in self.proteins}
+
+    def keep_only(self, wanted: Set[str]) -> int:
+        """Rule mode: drop the loaded proteins the rule does not name (by full name or unique first-word alias).
+        Returns how many were dropped. HMM queries are handled when the profiles are loaded."""
+        alias_of = {n: a for a, n in self.aliases().items()}
+        drop = [n for n, p in self.proteins.items()
+                if p.kind == "protein" and n not in wanted and alias_of.get(n) not in wanted]
+        for n in drop:
+            del self.proteins[n]
+        return len(drop)
+
+    def add_hmm(self, name: str, query_type: str, subjects: Iterable = (), source: str = "") -> None:
+        if name in self.proteins:
+            raise GatorError(f"'{name}' is both a query protein and an HMM name; rename one of them")
+        self.proteins[name] = QueryProtein(name, query_type, kind="hmm", source=source)
+        self.set_hmm_hits(name, subjects)
+
+    def set_hmm_hits(self, name: str, subjects) -> None:
+        """``subjects``: database ids, or a mapping id -> (full-sequence E-value, % of the profile covered)."""
+        p = self.proteins[name]
+        try:
+            p.hits = {int(s) for s in subjects}
+            p.stats = {}
+            if isinstance(subjects, Mapping):
+                for s, (evalue, cover) in subjects.items():
+                    p.stats[int(s)] = (None, None if cover != cover else cover, evalue, None)   # NaN cover -> None
+        except ValueError as e:
+            raise GatorError("HMM hits must be integer database ids from the current pre-gator-gc database.") from e
+
+    def roles_lines(self, rule_mode: bool = False) -> List[str]:
+        """Table of every query feature and the role it ended up with (after -rule / -rq / -op are resolved)."""
+        lines = [f"  {'name':<30}{'source':<26}{'kind':<9}role"]
+        for name, p in self.proteins.items():
+            role = "required" if p.query_type == "req" else "optional"
+            if rule_mode:
+                role += " (in -rule)" if p.query_type == "req" else " (-ro)"
+            elif p.given_type != p.query_type:
+                role += " (by -rule)" if p.query_type == "req" else " (not in -rule)"
+            lines.append(f"  {name[:29]:<30}{p.source[:25]:<26}{p.kind:<9}{role}")
+        return lines
+
+    def of_type(self, query_type: str) -> Iterator[QueryProtein]:
+        return (p for p in self.proteins.values() if p.query_type == query_type)
+
+    def sequences(self) -> Iterator[QueryProtein]:
+        return (p for p in self.proteins.values() if p.kind == "protein")
+
+    def apply_rule(self, terms: Set[str]) -> None:
+        """Features used by the window rule become 'req' (they define windows); all others 'opt'."""
+        for name, p in self.proteins.items():
+            role = "req" if name in terms else "opt"
+            if p.query_type == "req" and role == "opt":
+                log.warning("'%s' was given as required but is not used in the window rule; treating it as optional", name)
+            p.query_type = role
+
+    def write_fasta(self, path: str, nonmodular_only: bool = False) -> int:
+        n = 0
+        with open(path, "w") as fh:
+            for p in self.sequences():
+                if nonmodular_only and (p.is_nrps or p.is_pks):
+                    continue
+                fh.write(f">{p.header}\n{p.seq}\n")
+                n += 1
+        return n
+
+    # ---- modular (NRPS / PKS) handling ----
+    def classify_modular(self, domain_hits: Dict[str, Set[str]]) -> None:
+        """Mark queries that contain a full NRPS (C+A) and/or PKS (KS+AT) module set."""
+        if not domain_hits:
+            log.debug("No query protein has modular-domain hits")
+        for name, domains in domain_hits.items():
+            protein = self.proteins.get(name)
+            if protein is None:
+                log.warning("HMM search reported unknown query protein %s", name)
+                continue
+            protein.is_nrps = NRPS <= domains
+            protein.is_pks = PKS <= domains
+            if protein.is_nrps:
+                log.debug("Query %s marked as NRPS", name)
+            if protein.is_pks:
+                log.debug("Query %s marked as PKS", name)
+
+    def has_modular(self) -> bool:
+        return any(p.is_nrps or p.is_pks for p in self.proteins.values())
+
+    def assign_modular_hits(self, nrps: Set[int], pks: Set[int]) -> None:
+        """Modular queries hit every database protein of the same modular class (hybrid/NRPS/PKS)."""
+        hybrid = nrps & pks
+        for q in self.proteins.values():
+            if q.is_nrps and q.is_pks:
+                q.hits |= hybrid
+            elif q.is_nrps:
+                q.hits |= nrps
+            elif q.is_pks:
+                q.hits |= pks
+
+    # ---- DIAMOND hits for non-modular queries ----
+    DIAMOND_COLUMNS = ("qseqid", "sseqid", "pident", "qcovhsp", "evalue", "bitscore")
+
+    def add_diamond_hits(self, dmnd_file: str) -> int:
+        """Read a table with :attr:`DIAMOND_COLUMNS` (a plain two-column table also works, without statistics).
+        Per (query, subject) the alignment with the highest bit score gives identity, cover and E-value."""
+        n = 0
+        with open(dmnd_file) as fh:
+            for line in fh:
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) < 2:
+                    continue
+                protein = self.proteins.get(parts[0])
+                if protein is None:
+                    log.warning("DIAMOND reported unknown query %s", parts[0])
+                    continue
+                try:
+                    sid = int(parts[1])
+                except ValueError as e:
+                    raise GatorError(f"Unexpected DIAMOND subject id '{parts[1]}': was this database built by an older "
+                                     "pre-gator-gc? Rebuild it with the current version.") from e
+                protein.hits.add(sid)
+                if len(parts) >= 6:
+                    try:
+                        row = (float(parts[2]), float(parts[3]), float(parts[4]), float(parts[5]))
+                    except ValueError:
+                        row = None
+                    old = protein.stats.get(sid)
+                    if row is not None and (old is None or row[3] > old[3]):
+                        protein.stats[sid] = row
+                n += 1
+        if n == 0:
+            log.warning("DIAMOND found no hits in %s (try lower -qc/-idt or -us)", dmnd_file)
+        return n

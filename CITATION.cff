@@ -1,0 +1,31 @@
+cff-version: 1.2.0
+message: "If you use GATOR-GC, please cite the paper below."
+title: "GATOR-GC: Genomic Assessment Tool for Orthologous Regions and Gene Clusters"
+type: software
+license: AGPL-3.0-only
+repository-code: "https://github.com/chevrettelab/gator-gc"
+authors:
+  - family-names: Cediel-Becerra
+    given-names: José D. D.
+    email: jcedielbecerra@gmail.com
+  - family-names: Chevrette
+    given-names: Marc G.
+preferred-citation:
+  type: article
+  title: "Targeted genome mining with GATOR-GC maps the evolutionary landscape of biosynthetic diversity"
+  journal: "Nucleic Acids Research"
+  year: 2025
+  doi: 10.1093/nar/gkaf606
+  authors:
+    - family-names: Cediel-Becerra
+      given-names: José D. D.
+    - family-names: Cumsille
+      given-names: Andrés
+    - family-names: Guerra
+      given-names: Sebastian
+    - family-names: Ding
+      given-names: Yousong
+    - family-names: de Crécy-Lagard
+      given-names: Valérie
+    - family-names: Chevrette
+      given-names: Marc G.
