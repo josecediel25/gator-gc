@@ -1443,28 +1443,7 @@ def _fake_pre_env():
                 from gator_gc.core.exceptions import ExternalToolError
                 raise ExternalToolError("no stdin\nsecond line")
             open(db, "w").write("".join(f">{i}\n{s}\n" for i, s in proteins)); made.append(os.path.basename(db)); return db
-    def fake_index_genome(task):
-        """Stand-in for the Biopython-based indexer (Biopython is not installed in the test sandbox): parses the GBK fixture."""
-        import re
-        from gator_gc.data.indexing import ContigIndex, IndexedGenome, iter_genbank_records
-        path, name = task[0], task[1]
-        out = IndexedGenome(name, os.path.abspath(path), os.stat(path).st_size)
-        for offset, nbytes, text in iter_genbank_records(path):
-            rid = re.search(r"^VERSION\s+(\S+)", text, re.M).group(1)
-            length = int(re.search(r"^LOCUS\s+\S+\s+(\d+)", text, re.M).group(1))
-            cds = []
-            for m in re.finditer(r"^     CDS\s+(complement\()?<?(\d+)\.\.>?(\d+)\)?\n((?:                     .*\n)+)", text, re.M):
-                body = m.group(4)
-                tag = re.search(r'/(?:locus_tag|protein_id)="([^"]+)"', body)
-                seq = re.search(r'/translation="([^"]+)"', body)
-                if tag and seq:
-                    prod = re.search(r'/product="([^"]*)"', body)
-                    cds.append((int(m.group(2)) - 1, int(m.group(3)), -1 if m.group(1) else 1, tag.group(1),
-                                prod.group(1) if prod else None, re.sub(r"\s", "", seq.group(1))))
-            out.contigs.append(ContigIndex(rid, length, offset, nbytes, cds))
-        return out
-    fake_index_genome.__qualname__ = "fake_index_genome"           # reachable by name, so worker processes can unpickle it
-    globals()["fake_index_genome"] = fake_index_genome
+    from fakes import fake_index_genome
     saved = (pp.Diamond, pp.check_binaries, pp.pyhmmer_available, pp.modular_protein_hits, pp.modular_domains_hmmdb, pp.index_genome)
     pp.index_genome = fake_index_genome
     pp.Diamond, pp.check_binaries, pp.pyhmmer_available = FakeDiamond, lambda *a: None, lambda: True
@@ -2061,7 +2040,10 @@ def test_ctrl_c_stops_worker_pools_quickly_and_workers_ignore_sigint():
     from gator_gc.core.procs import close_pool, make_pool
     pool = make_pool(2)
     futs = [pool.submit(time.sleep, 30) for _ in range(6)]
-    time.sleep(0.5)
+    deadline = time.time() + 30                                   # "spawn" (macOS) starts workers slowly: wait until both run a task
+    while sum(f.running() for f in futs) < 2 and time.time() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.2)
     procs = list(pool._processes.values())
     for p in procs: os.kill(p.pid, signal.SIGINT)                 # what a terminal Ctrl-C does to the whole process group
     time.sleep(0.3)
