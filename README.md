@@ -1,18 +1,15 @@
-# GATOR-GC: Genomic Assessment Tool for Orthologous Regions and Gene Clusters
-<img src="images/gator_gc_logo.jpg">
-
+# GATOR-GC
 [![tests](https://github.com/josecediel25/gator-gc/actions/workflows/tests.yml/badge.svg?branch=v2)](https://github.com/josecediel25/gator-gc/actions/workflows/tests.yml)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)](pyproject.toml)
 [![Paper](https://img.shields.io/badge/paper-NAR%202025-blue)](https://doi.org/10.1093/nar/gkaf606)
-[![DOI](https://img.shields.io/badge/doi-10.1093%2Fnar%2Fgkaf606-blue)](https://doi.org/10.1093/nar/gkaf606)
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue)](license.txt)
 
 ## Overview
 <img src="images/gator_gc_alogorithm.png">
 
-GATOR-GC is a user-friendly algorithm designed for targeted exploration of BGC and genomic islands diversity. It focuses on key biosynthetic enzymes and offers flexibility in defining the taxonomic scope of the analysis. Unlike methods relying on arbitrary cutoffs, GATOR-GC establishes BGC boundaries based on evolutionary principles and implements an enzyme-aware scoring system for assessing BGC-BGC distances, moving beyond a binary presence-absence framework. This approach enhances the tool's capability to identify and prioritize novelty, effectively mapping biosynthetic diversity into distinct groups.
+GATOR-GC is a user-friendly algorithm designed for targeted exploration of gene clusters.
 
-Paper: [Targeted genome mining with GATOR-GC maps the evolutionary landscape of biosynthetic diversity](https://doi.org/10.1093/nar/gkaf606) (Nucleic Acids Research, 2025). Originally developed in the Chevrette Lab, University of Florida.
+Paper: [Targeted genome mining with GATOR-GC maps the evolutionary landscape of biosynthetic diversity](https://doi.org/10.1093/nar/gkaf606) (Nucleic Acids Research, 2025). Originally developed by Jose Cediel-Becerra in the Chevrette Lab, University of Florida. Mantained/refactored by Jose Cediel-Becerra
 
 > **Version 2.0** keeps the method and rebuilds the engine: genomes are indexed once, searches and deduplication make far fewer
 > passes over the data, long runs can be resumed, and window rules can combine proteins and HMM profiles with
@@ -33,15 +30,6 @@ Paper: [Targeted genome mining with GATOR-GC maps the evolutionary landscape of 
 
 ## Installation
 
-You need Python >= 3.10 and [DIAMOND](https://github.com/bbuchfink/diamond). Everything else installs with pip.
-
-**With pip (no conda):**
-```bash
-pip install "git+https://github.com/chevrettelab/gator-gc.git"     # or: git clone ... && pip install .
-sudo apt install diamond-aligner                                    # or download DIAMOND and put it on PATH
-gator-gc --doctor                                                   # checks everything and tells you what is missing
-```
-
 **With conda / mamba:**
 ```bash
 git clone https://github.com/chevrettelab/gator-gc.git && cd gator-gc/
@@ -49,7 +37,6 @@ conda env create -f gator-gc_env.yml        # or: mamba env create -f gator-gc_e
 conda activate gator-gc
 pip install .
 ```
-More options (pipx, DIAMOND outside `PATH`, development install): [docs/installation.md](docs/installation.md).
 
 ## Quick start
 
@@ -115,28 +102,6 @@ Version 2 writes the conservation and neighborhood figures as interactive HTML (
 
 Open the real files from `example/results/gator_conservation_plots/` and `example/results/gator_neighborhoods_plots/` in a browser.
 
-## Main options
-
-Full help: `gator-gc -h`, `pre-gator-gc -h`.
-
-| Option | Meaning |
-|---|---|
-| `-rq`, `-op` | simple mode: required / optional queries (FASTA and/or HMM files) |
-| `-q`, `-rule`, `-ro` | rule mode: all query files, the Boolean rule, optional queries |
-| `-d`, `-o` | database directory from `pre-gator-gc`; results directory |
-| `-rd`, `-we` | maximum distance between required genes (kb); window extension (kb, default 10) |
-| `-qc`, `-idt`, `-us` | DIAMOND query cover (70), identity (35), ultra-sensitive search |
-| `-he` | E-value for custom HMM profiles |
-| `-t` | threads (default: all) |
-| `--dedup-batch`, `--dedup-exact`, `--dedup-method` | deduplication speed options |
-| `-cp unique\|weighted` | conservation shown in the figures |
-| `-nc`, `-nn`, `-ng` | skip conservation figures / neighborhood figures / window GenBank files |
-| `--max-neighbors`, `--max-heatmap` | keep figures readable on large datasets |
-| `-n` | dry run: check queries, rule and roles, then stop |
-| `--resume`, `--force` | continue a stopped run; redo outputs of a finished one |
-| `pre-gator-gc --update`, `--merge-shards` | add genomes without rebuilding; fold the extra DIAMOND databases back |
-| `--doctor`, `--version` | installation check; version |
-
 ## Documentation
 
 [Installation](docs/installation.md) · [Queries and rules](docs/usage.md) · [Genome database](docs/database.md) · [Outputs](docs/outputs.md) ·
@@ -160,6 +125,3 @@ If you use GATOR-GC, please cite: Cediel-Becerra JDD, Cumsille A, Guerra S, Ding
 
 José Cediel-Becerra and Marc Chevrette. Please open an issue for problems, or write to José at jcedielbecerra@gmail.com.
 
-## License
-
-[GNU AGPL-3.0](license.txt)
