@@ -15,6 +15,10 @@ What a run writes, how to read it, and how to keep figures manageable on big dat
 | `gator_neighborhoods_plots/` | for each focal window, all windows ordered by score (most similar first), flipped to the focal orientation, with homology links (interactive HTML) |
 | `gator_gc.log`, `run_parameters.txt` | the full process log and the record of the run |
 
+<img src="../example/results/concatenated_scores/clustermap_gfs.svg">
+
+Heatmap of the focal scores (`concatenated_scores/clustermap_gfs.svg`). Genes in the figures are coloured by role: required (purple), optional (orange), other (green); red edges mark contig edges; transparency shows conservation among windows.
+
 ## Hit statistics in `gator_hits.tsv`
 Every hit row now carries three more columns (before `window`):
 

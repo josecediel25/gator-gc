@@ -13,7 +13,7 @@ Built for gene clusters of any kind (biosynthetic, defence, metabolic) across th
 
 *Interactive result: hover a gene for its annotation; zoom, filter and follow homology links.*
 
-Paper: [Targeted genome mining with GATOR-GC maps the evolutionary landscape of biosynthetic diversity](https://doi.org/10.1093/nar/gkaf606) (Nucleic Acids Research, 2025). Developed by José Cediel-Becerra (Chevrette Lab, University of Florida).
+Paper: [Targeted genome mining with GATOR-GC maps the evolutionary landscape of biosynthetic diversity](https://doi.org/10.1093/nar/gkaf606) (Nucleic Acids Research, 2025). Originally developed by José Cediel-Becerra in the Chevrette Lab, University of Florida. Refactored and maintained by José Cediel-Becerra.
 
 <details><summary>How it works</summary>
 
@@ -82,11 +82,7 @@ gator-gc -rq example/proteins/req.faa -op example/proteins/opt.faa -d output_nam
 ```
 
 Six putative regions containing the required genes (pigC, pigG and pigI) are found, within the default maximum distance of 86 kb between them (`-rd`) and extended by 10 kb (`-we`).
-Every output file is described in [docs/outputs.md](docs/outputs.md). The heatmap of focal scores:
-
-<img src="example/results/concatenated_scores/clustermap_gfs.svg">
-
-Genes are coloured by role: required (purple), optional (orange), other (green); red edges mark contig edges; transparency shows conservation among windows. The HTML figures are in `example/results/gator_conservation_plots/` and `example/results/gator_neighborhoods_plots/`: open them in a browser.
+Every output file is described in [docs/outputs.md](docs/outputs.md), with the heatmap of focal scores. The HTML figures are in `example/results/gator_conservation_plots/` and `example/results/gator_neighborhoods_plots/`: open them in a browser.
 
 ## Documentation
 
