@@ -1,0 +1,45 @@
+2026-12-04 10:54:38,778 | DEBUG   | Created directory results
+2026-12-04 10:54:38,778 | DEBUG   | Databases: ['output_name_gator_databases/output_name_gator_databases.dmnd', 'output_name_gator_databases/output_name_gator_databases.gatordb']
+2026-12-04 10:54:38,779 | INFO    | Database: 10 genomes, 50621 CDS (built 2026-12-04 10:54:17)
+2026-12-04 10:54:38,780 | INFO    | Classifying 6 query proteins (NRPS/PKS domains)
+2026-12-04 10:54:38,806 | INFO    | Loaded 13 HMM profile(s) from /home/jcb/miniconda3/envs/gator-gc2/lib/python3.11/site-packages/gator_gc/flat/modular_domains.hmmdb
+2026-12-04 10:54:38,851 | DEBUG   | Running: /home/jcb/miniconda3/envs/gator-gc2/bin/diamond makedb --in results/tmp/all_merged_queries.faa --db results/tmp/query_overlap.dmnd --quiet --threads 4
+2026-12-04 10:54:38,920 | DEBUG   | Running: /home/jcb/miniconda3/envs/gator-gc2/bin/diamond blastp -q results/tmp/all_merged_queries.faa -d results/tmp/query_overlap.dmnd -o results/tmp/query_overlap.tsv --quiet --threads 4 -k 7 -b 2 --outfmt 6 qseqid sseqid pident qcovhsp scovhsp bitscore --query-cover 70 --id 35
+2026-12-04 10:54:38,961 | INFO    | Query overlap check: no overlapping query pairs found
+2026-12-04 10:54:38,961 | INFO    | Running DIAMOND: results/tmp/non_modular_queries.faa vs output_name_gator_databases/output_name_gator_databases.dmnd
+2026-12-04 10:54:38,961 | DEBUG   | Running: /home/jcb/miniconda3/envs/gator-gc2/bin/diamond blastp -q results/tmp/non_modular_queries.faa -d output_name_gator_databases/output_name_gator_databases.dmnd -o results/tmp/dmnd_out.tsv --threads 4 -k 100000000000000007629769841091887003294964970946560 -b 2 --outfmt 6 qseqid sseqid pident qcovhsp evalue bitscore --query-cover 70 --id 35
+2026-12-04 10:54:39,921 | INFO    | DIAMOND search: 100/100 % of the search in 1.0 s
+2026-12-04 10:54:39,921 | INFO    | Window rule: pigC and pigG and pigI
+2026-12-04 10:54:39,922 | INFO    | Query features and roles:
+  name                          source                    kind     role
+  pigC                          req.faa                   protein  required
+  pigG                          req.faa                   protein  required
+  pigI                          req.faa                   protein  required
+  pigE                          opt.faa                   protein  optional
+  pigL                          opt.faa                   protein  optional
+  pigM                          opt.faa                   protein  optional
+2026-12-04 10:54:39,932 | INFO    |   pigC                           6 genome hits
+2026-12-04 10:54:39,932 | INFO    |   pigG                           6 genome hits
+2026-12-04 10:54:39,933 | INFO    |   pigI                           6 genome hits
+2026-12-04 10:54:39,933 | DEBUG   | Grouped 3 'req' proteins into 6 contigs
+2026-12-04 10:54:39,933 | DEBUG   | Grouped 3 'opt' proteins into 3 contigs
+2026-12-04 10:54:39,933 | INFO    | Number of windows found: 6
+2026-12-04 10:54:39,937 | DEBUG   | Processed window 1 (window_1--GCF_008124915.1_ASM812491v1_genomic.gbff: 27 CDS)
+2026-12-04 10:54:39,948 | DEBUG   | Processed window 2 (window_2--GCF_008931305.1_ASM893130v1_genomic.gbff: 27 CDS)
+2026-12-04 10:54:39,949 | DEBUG   | Processed window 3 (window_3--GCF_017298755.1_ASM1729875v1_genomic.gbff: 25 CDS)
+2026-12-04 10:54:39,950 | DEBUG   | Processed window 4 (window_4--genomic.gbff: 25 CDS)
+2026-12-04 10:54:39,950 | DEBUG   | Processed window 5 (window_5--genomic2.gbff: 19 CDS)
+2026-12-04 10:54:39,951 | DEBUG   | Processed window 6 (window_6--genomic3.gbff: 23 CDS)
+2026-12-04 10:54:40,667 | INFO    | Building windows: 6/6 windows in 0.7 s
+2026-12-04 10:54:40,669 | DEBUG   | Wrote results/windows_genbanks/gator_hits.tsv
+2026-12-04 10:54:40,669 | DEBUG   | Running: /home/jcb/miniconda3/envs/gator-gc2/bin/diamond makedb --in results/tmp/allvall_proteins.faa --db results/tmp/allvall.dmnd --quiet --threads 4
+2026-12-04 10:54:40,713 | DEBUG   | Running: /home/jcb/miniconda3/envs/gator-gc2/bin/diamond blastp -q results/tmp/focal_batch_1.faa -d results/tmp/allvall.dmnd -o results/tmp/focal_batch_1.tsv --quiet --threads 4 -k 100000000000000007629769841091887003294964970946560 -b 2 --outfmt 6 qseqid sseqid qstart qend sstart send bitscore pident --query-cover 70 --id 35
+2026-12-04 10:54:40,887 | INFO    | Deduplication: 6/6 windows resolved in 0.2 s
+2026-12-04 10:54:40,887 | INFO    | Unique gator windows after deduplication: 5
+2026-12-04 10:54:40,887 | DEBUG   | Running: /home/jcb/miniconda3/envs/gator-gc2/bin/diamond makedb --in results/tmp/final_unique.faa --db results/tmp/final_unique.dmnd --quiet --threads 4
+2026-12-04 10:54:40,928 | DEBUG   | Running: /home/jcb/miniconda3/envs/gator-gc2/bin/diamond blastp -q results/tmp/final_unique.faa -d results/tmp/final_unique.dmnd -o results/tmp/final_unique.tsv --quiet --threads 4 -k 100000000000000007629769841091887003294964970946560 -b 2 --outfmt 6 qseqid sseqid --query-cover 70 --id 35
+2026-12-04 10:54:41,106 | INFO    | Concatenated focal scores written to results/concatenated_scores
+2026-12-04 10:54:42,269 | INFO    | Clustered heatmap saved to results/concatenated_scores/clustermap_gfs.svg
+2026-12-04 10:54:42,926 | INFO    | Figures: 11/11 figures in 0.8 s
+2026-12-04 10:54:42,926 | INFO    | Gator figures generated
+2026-12-04 10:54:42,927 | INFO    | Execution time: 4.31 seconds

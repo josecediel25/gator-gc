@@ -1,4 +1,5 @@
 name: tests
+# Linux only: this is the badge. macOS runs separately (macos.yml) because GitHub's macOS runners are often unavailable.
 on:
   push:
     branches: ["**"]
@@ -6,11 +7,11 @@ on:
 
 jobs:
   test:
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         python: ["3.10", "3.12"]
     steps:
       - uses: actions/checkout@v5

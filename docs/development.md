@@ -68,3 +68,8 @@ The `example/` folder is the integration test: run it with `example/run_example.
 
 Checkpoints pickle internal objects and are keyed to a hash of the package's source, so a new release never resumes a run
 started by an older one (it starts over and says so).
+
+## README GIF and macOS CI
+
+`tools/record_hover_gif.py` records the hover GIF of a result figure (`python tools/record_hover_gif.py <figure>.html -o images/hover_demo.gif`, needs `playwright` and `pillow`).
+`tests.yml` (Linux, the badge) runs on every push; `macos.yml` runs on tags, weekly and by hand, because GitHub's macOS runners are often unavailable.

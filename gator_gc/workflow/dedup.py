@@ -1,21 +1,8 @@
-"""Window deduplication: greedy rounds, biggest window first, scored with the Gator Focal Score.
+"""Window deduplication: greedy rounds, biggest window first, scored with the Gator Focal Score (GFS).
 
-One round = take the largest remaining window as the *focal* representative, align it against the current database,
-score every window against it, and drop windows whose GFS is exactly 1.0 (identical gene content). Duplicates leave the
-database, so later rounds compare against fewer windows.
-
-Speed-ups that keep the result identical to running one focal window at a time against an always-shrinking database
-(``masked`` below = hits to already-removed windows are ignored):
-
-* batches: ``--dedup-batch K`` focal windows share one DIAMOND call (members already resolved by an earlier member of
-  the batch are skipped, exactly as in the one-at-a-time order);
-* the DIAMOND database is rebuilt only after a quarter of it has been removed; hits to removed windows are masked.
-
-Optional (change the per-focal tables, not the unique windows / ``unq_comp.tsv``):
-
-* ``--dedup-exact``: windows with the same protein sequences are collapsed before any alignment;
-* ``--dedup-method all-vs-all``: one DIAMOND run for the whole collection, then the greedy rounds run in memory.
-"""
+A round takes the largest remaining window as the focal one, scores every window against it and drops those with GFS 1.0.
+The speed-ups (batches, lazy database rebuild, --dedup-exact, --dedup-method all-vs-all) never change which windows are
+kept in the default mode: it equals one focal window at a time against an always-shrinking database (docs/deduplication.md)."""
 from __future__ import annotations
 
 import logging

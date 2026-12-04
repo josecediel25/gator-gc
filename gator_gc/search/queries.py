@@ -1,4 +1,4 @@
-"""Query features: protein sequences (-rq/-op) and HMM profiles (-rh/-oh), NRPS/PKS classification, hits."""
+"""Query features: protein sequences (-rq/-op) and HMM profiles (HMM files in -rq/-op/-q), NRPS/PKS classification, hits."""
 from __future__ import annotations
 
 import logging

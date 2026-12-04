@@ -1,18 +1,7 @@
-"""``gator-gc --resume``: stage checkpoints so a crashed or interrupted run continues instead of starting over.
+"""``gator-gc --resume``: stage checkpoints in ``<output>/checkpoint/`` so an interrupted run continues.
 
-After each expensive stage (genome DIAMOND search, custom HMM search, window building, deduplication) the state the
-later stages need is pickled to ``<output>/checkpoint/``. Re-running the SAME command with ``--resume`` loads the latest
-checkpoint and skips everything up to it. A checkpoint is only used when a fingerprint of everything that influences the
-results matches (parameters, query/HMM file contents, database), so changing an option or a query never resumes stale work.
-
-Two kinds of checkpoint exist. The two SEARCH checkpoints (genome DIAMOND search, custom HMM search) depend only on the
-queries, the database and the search thresholds, so they stay valid when you change ``-rule`` (keeping the same names),
-``-rd``, ``-we``, the deduplication options or the figure options: re-running with ``--resume`` reuses the saved search and
-redoes only windows, scoring and figures. The later (window / deduplication) checkpoints need the full fingerprint.
-A WINDOWS checkpoint (after window building) also survives changes to the deduplication options, and the last (FULL)
-checkpoint after deduplication survives changes to the figure options. A successful ``--resume`` run keeps all three,
-so a tweak restarts at the earliest stage it affects. Without ``--resume`` nothing is kept.
-"""
+A checkpoint is used only when a fingerprint of everything that influences the results matches, so stale work is never
+reused. SEARCH, WINDOWS and FULL checkpoints survive different option changes (docs/resume.md)."""
 from __future__ import annotations
 
 import dataclasses

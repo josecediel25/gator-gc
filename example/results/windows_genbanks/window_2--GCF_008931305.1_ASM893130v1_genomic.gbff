@@ -1,32 +1,30 @@
-LOCUS       NZ_VNID01000007        36565 bp    DNA              UNK 01-JAN-1980
-DEFINITION  Streptomyces coelicolor A3(2) strain ICSSB 1010 Ga0316158_107, whole
-            genome shotgun sequence.
-ACCESSION   NZ_VNID01000007
-VERSION     NZ_VNID01000007.1
+LOCUS       NZ_CP042324            36565 bp    DNA              UNK 01-JAN-1980
+DEFINITION  Streptomyces coelicolor A3(2) strain CFB_NBC_0001 chromosome,
+            complete genome.
+ACCESSION   NZ_CP042324
+VERSION     NZ_CP042324.1
 KEYWORDS    .
 SOURCE      .
   ORGANISM  .
             .
 FEATURES             Location/Qualifiers
      gene            960..2135
-                     /gene="redW"
-                     /locus_tag="FHV98_RS16370"
-                     /old_locus_tag="FHV98_107138"
+                     /locus_tag="FQ762_RS30430"
+                     /old_locus_tag="FQ762_30405"
      CDS             960..2135
-                     /gene="redW"
-                     /locus_tag="FHV98_RS16370|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30430|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107138"
-                     /EC_number="1.3.8.14"
+                     /old_locus_tag="FQ762_30405"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_003973142.1"
+                     /GO_function="GO:0016627 - oxidoreductase activity, acting
+                     on the CH-CH group of donors [Evidence IEA]"
                      /note="Derived by automated computational analysis using
                      gene prediction method: Protein Homology."
                      /codon_start=1
                      /transl_table=11
-                     /product="L-prolyl-[peptidyl-carrier protein] dehydrogenase
-                     RedW"
-                     /protein_id="WP_003973142.1|_|GCF_008124915.1_ASM812491v1_g
+                     /product="acyl-CoA dehydrogenase family protein"
+                     /protein_id="WP_003973142.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MNFDFDAGFDTETRELRDMVVRFARRELDSSGRFDDAEDFRRRWL
                      LAGKQGLTGTTVPGEYGGSGLDAVSAAATMEALGYGCADTGFAFSVAAHLFAAVMPIVE
@@ -42,12 +40,12 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            2161..2481
-                     /locus_tag="FHV98_RS16375"
-                     /old_locus_tag="FHV98_107139"
+                     /locus_tag="FQ762_RS30435"
+                     /old_locus_tag="FQ762_30410"
      CDS             2161..2481
-                     /locus_tag="FHV98_RS16375|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30435|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107139"
+                     /old_locus_tag="FQ762_30410"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_011030510.1"
                      /note="Derived by automated computational analysis using
@@ -55,7 +53,7 @@ FEATURES             Location/Qualifiers
                      /codon_start=1
                      /transl_table=11
                      /product="RedY protein"
-                     /protein_id="WP_011030510.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_011030510.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MDVIIHRIRLHDGVDPARFEAWVRDVDYATCPRLPSVRAFAVHRV
                      STEQDAPFHYFESISVTGPDEFSRDMKTEAFRDLVTVFDTMATVVEEMSGELLEPGYQA
@@ -67,25 +65,20 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            complement(2553..3206)
-                     /locus_tag="FHV98_RS16380"
-                     /old_locus_tag="FHV98_107140"
+                     /locus_tag="FQ762_RS30440"
+                     /old_locus_tag="FQ762_30415"
      CDS             complement(2553..3206)
-                     /locus_tag="FHV98_RS16380|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30440|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107140"
+                     /old_locus_tag="FQ762_30415"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_003973140.1"
-                     /GO_function="GO:0003677 - DNA binding [Evidence IEA]"
-                     /GO_process="GO:0000160 - phosphorelay signal transduction
-                     system [Evidence IEA]"
-                     /GO_process="GO:0006355 - regulation of DNA-templated
-                     transcription [Evidence IEA]"
                      /note="Derived by automated computational analysis using
                      gene prediction method: Protein Homology."
                      /codon_start=1
                      /transl_table=11
                      /product="response regulator transcription factor"
-                     /protein_id="WP_003973140.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_003973140.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MTTRVLVCCDRVILGEGIRALLERHDMKVQVETTQRGSLATAAET
                      GPDILVGVAPLFTMDSIDKLTELARLGKTLLLTKPENTHRAFEALRVGVRAVLSAETSV
@@ -98,12 +91,12 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            complement(3470..4657)
-                     /locus_tag="FHV98_RS16385"
-                     /old_locus_tag="FHV98_107141"
+                     /locus_tag="FQ762_RS30445"
+                     /old_locus_tag="FQ762_30420"
      CDS             complement(3470..4657)
-                     /locus_tag="FHV98_RS16385|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30445|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107141"
+                     /old_locus_tag="FQ762_30420"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_011030511.1"
                      /note="Derived by automated computational analysis using
@@ -111,7 +104,7 @@ FEATURES             Location/Qualifiers
                      /codon_start=1
                      /transl_table=11
                      /product="RedV protein"
-                     /protein_id="WP_011030511.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_011030511.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MTTRRTDHMAAAVSTFAQALETAAGTAALSPSSHNCQPWGLGRAT
                      STTARRSAADLTGADADEYLVLALDRERELTALAAHAVEMEVSCGVYWRILLRTLAAQG
@@ -127,21 +120,25 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            complement(4770..5636)
-                     /locus_tag="FHV98_RS16390"
-                     /old_locus_tag="FHV98_107142"
+                     /locus_tag="FQ762_RS30450"
+                     /old_locus_tag="FQ762_30425"
      CDS             complement(4770..5636)
-                     /locus_tag="FHV98_RS16390|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30450|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107142"
+                     /old_locus_tag="FQ762_30425"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_003973138.1"
+                     /GO_function="GO:0000287 - magnesium ion binding [Evidence
+                     IEA]"
+                     /GO_function="GO:0008897 - holo-[acyl-carrier-protein]
+                     synthase activity [Evidence IEA]"
                      /note="Derived by automated computational analysis using
                      gene prediction method: Protein Homology."
                      /codon_start=1
                      /transl_table=11
                      /product="4'-phosphopantetheinyl transferase superfamily
                      protein"
-                     /protein_id="WP_161270249.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_161270249.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MSRVDTTAVRPAPGPRPGPVHGAERGSVREAVSLTDQVVLDASRP
                      LWITHLRPDPRRLTLAVVSIARLRERGPHGLAALRARYLTAAETEQAATLRAPRRRLEW
@@ -156,12 +153,12 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            complement(5623..6513)
-                     /locus_tag="FHV98_RS16395"
-                     /old_locus_tag="FHV98_107143"
+                     /locus_tag="FQ762_RS30455"
+                     /old_locus_tag="FQ762_30430"
      CDS             complement(5623..6513)
-                     /locus_tag="FHV98_RS16395|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30455|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107143"
+                     /old_locus_tag="FQ762_30430"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_003973137.1"
                      /note="Derived by automated computational analysis using
@@ -169,7 +166,7 @@ FEATURES             Location/Qualifiers
                      /codon_start=1
                      /transl_table=11
                      /product="DUF6206 family protein"
-                     /protein_id="WP_003973137.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_003973137.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MTFSIPADALDALEDEVVRALRTTDDRALTILGYGEVTLVLRLET
                      DAGTFACKRLPVFPSRERLDRHSALVDDYVTRLDKGGVAVAETRMWHRRLPGGRAVAYC
@@ -184,12 +181,12 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            complement(6521..6961)
-                     /locus_tag="FHV98_RS16400"
-                     /old_locus_tag="FHV98_107144"
+                     /locus_tag="FQ762_RS30460"
+                     /old_locus_tag="FQ762_30435"
      CDS             complement(6521..6961)
-                     /locus_tag="FHV98_RS16400|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30460|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107144"
+                     /old_locus_tag="FQ762_30435"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_003973136.1"
                      /note="Derived by automated computational analysis using
@@ -197,7 +194,7 @@ FEATURES             Location/Qualifiers
                      /codon_start=1
                      /transl_table=11
                      /product="DUF6041 domain-containing protein"
-                     /protein_id="WP_003973136.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_003973136.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MTGRNLILQRVVGALYILAGIGKFFPQLESVEGRLDDASEANDGT
                      VISGPVDWLDRHPTGVMWFVAVAMVAAGLALLWNRRGLVIAALYGQLLMLVLFVVILVS
@@ -209,26 +206,21 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            complement(7100..8323)
-                     /locus_tag="FHV98_RS16405"
-                     /old_locus_tag="FHV98_107145"
+                     /locus_tag="FQ762_RS30465"
+                     /old_locus_tag="FQ762_30440"
      CDS             complement(7100..8323)
-                     /locus_tag="FHV98_RS16405|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30465|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107145"
-                     /EC_number="2.3.1.-"
+                     /old_locus_tag="FQ762_30440"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_003973135.1"
-                     /GO_function="GO:0004315 - 3-oxoacyl-[acyl-carrier-protein]
-                     synthase activity [Evidence IEA]"
-                     /GO_process="GO:0006633 - fatty acid biosynthetic process
-                     [Evidence IEA]"
                      /note="Derived by automated computational analysis using
                      gene prediction method: Protein Homology."
                      /codon_start=1
                      /transl_table=11
                      /product="beta-ketoacyl-[acyl-carrier-protein] synthase
                      family protein"
-                     /protein_id="WP_011030513.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_011030513.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MTDPSLAVTGLGLVTAAGMGVDATWEGVLRGRSAGARDERLAGLP
                      VDIACAVPGLQPARHVDRRSVLIHDRFVQLAIVAAREAVADAGLDPLTWDGARVGVVVG
@@ -245,12 +237,12 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            complement(8320..8565)
-                     /locus_tag="FHV98_RS16410"
-                     /old_locus_tag="FHV98_107146"
+                     /locus_tag="FQ762_RS30470"
+                     /old_locus_tag="FQ762_30445"
      CDS             complement(8320..8565)
-                     /locus_tag="FHV98_RS16410|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30470|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107146"
+                     /old_locus_tag="FQ762_30445"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_003973134.1"
                      /note="Derived by automated computational analysis using
@@ -258,7 +250,7 @@ FEATURES             Location/Qualifiers
                      /codon_start=1
                      /transl_table=11
                      /product="phosphopantetheine-binding protein"
-                     /protein_id="WP_003973134.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_003973134.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MSTTYDKLVDLLVDGFAVDRAAIRPDVTFEELEMDSLFLVELLLV
                      IQSEFGVKISDDAAVPTDTIAHAVALVDNEIAATAS"
@@ -269,30 +261,20 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            8934..9941
-                     /locus_tag="FHV98_RS16415"
-                     /old_locus_tag="FHV98_107147"
+                     /locus_tag="FQ762_RS30475"
+                     /old_locus_tag="FQ762_30450"
      CDS             8934..9941
-                     /locus_tag="FHV98_RS16415|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30475|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107147"
-                     /EC_number="2.3.1.180"
+                     /old_locus_tag="FQ762_30450"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_003973133.1"
-                     /GO_function="GO:0004315 - 3-oxoacyl-[acyl-carrier-protein]
-                     synthase activity [Evidence IEA]"
-                     /GO_function="GO:0016746 - acyltransferase activity
-                     [Evidence IEA]"
-                     /GO_function="GO:0033818 -
-                     beta-ketoacyl-acyl-carrier-protein synthase III activity
-                     [Evidence IEA]"
-                     /GO_process="GO:0006633 - fatty acid biosynthetic process
-                     [Evidence IEA]"
                      /note="Derived by automated computational analysis using
                      gene prediction method: Protein Homology."
                      /codon_start=1
                      /transl_table=11
-                     /product="beta-ketoacyl-ACP synthase III"
-                     /protein_id="WP_011030514.1|_|GCF_008124915.1_ASM812491v1_g
+                     /product="ketoacyl-ACP synthase III"
+                     /protein_id="WP_011030514.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MTRASVLTGLGSCLPSRCVTNAELERTMDTSDEWIRARTGIAQRY
                      VAEEGTLTSDLAVGAAERALKSARLTPDEIDAVIVATTTPDRPCPATAPTVAARLGTGP
@@ -307,24 +289,20 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            10001..10264
-                     /locus_tag="FHV98_RS16420"
-                     /old_locus_tag="FHV98_107148"
+                     /locus_tag="FQ762_RS30480"
+                     /old_locus_tag="FQ762_30455"
      CDS             10001..10264
-                     /locus_tag="FHV98_RS16420|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30480|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107148"
+                     /old_locus_tag="FQ762_30455"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_003973132.1"
-                     /GO_function="GO:0000036 - acyl carrier activity [Evidence
-                     IEA]"
-                     /GO_process="GO:0006633 - fatty acid biosynthetic process
-                     [Evidence IEA]"
                      /note="Derived by automated computational analysis using
                      gene prediction method: Protein Homology."
                      /codon_start=1
                      /transl_table=11
                      /product="acyl carrier protein"
-                     /protein_id="WP_003973132.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_003973132.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MTPRKLITDYIADAWMGGDAEGLEPDTPIAELNIIDSAAIFDLVH
                      YLQGEFRVTVPLPEVTLQNFRSVNAICALVDRLRQNEGGTAA"
@@ -335,12 +313,12 @@ FEATURES             Location/Qualifiers
                      /gator_hit="pigG"
                      /gator_window=2
      gene            10261..12183
-                     /locus_tag="FHV98_RS16425"
-                     /old_locus_tag="FHV98_107149"
+                     /locus_tag="FQ762_RS30485"
+                     /old_locus_tag="FQ762_30460"
      CDS             10261..12183
-                     /locus_tag="FHV98_RS16425|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30485|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107149"
+                     /old_locus_tag="FQ762_30460"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_011030515.1"
                      /GO_function="GO:0030170 - pyridoxal phosphate binding
@@ -353,7 +331,7 @@ FEATURES             Location/Qualifiers
                      /transl_table=11
                      /product="aminotransferase class I/II-fold pyridoxal
                      phosphate-dependent enzyme"
-                     /protein_id="WP_011030515.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_011030515.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MTDSVDALPDTARIRERVVHVIAARTLYDESHLRPESHFEADLGI
                      DSVIMESVLVSVREHFGLSAALPAGPTTIGELVDAVGAALAGTGDDRPAPAAGPLPAVP
@@ -374,24 +352,20 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            12297..13895
-                     /gene="redM"
-                     /locus_tag="FHV98_RS16430"
-                     /old_locus_tag="FHV98_107150"
+                     /locus_tag="FQ762_RS30490"
+                     /old_locus_tag="FQ762_30465"
      CDS             12297..13895
-                     /gene="redM"
-                     /locus_tag="FHV98_RS16430|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30490|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107150"
-                     /EC_number="6.2.1.53"
+                     /old_locus_tag="FQ762_30465"
                      /inference="COORDINATES: similar to AA
-                     sequence:RefSeq:WP_011030516.1"
+                     sequence:RefSeq:WP_003973130.1"
                      /note="Derived by automated computational analysis using
                      gene prediction method: Protein Homology."
                      /codon_start=1
                      /transl_table=11
-                     /product="L-proline--[L-prolyl-carrier protein] ligase
-                     RedM"
-                     /protein_id="WP_011030516.1|_|GCF_008124915.1_ASM812491v1_g
+                     /product="D-alanine--poly(phosphoribitol) ligase"
+                     /protein_id="WP_011030516.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MSAATPSVIRLPRDTSAQHAARPAFVGSDPLTYGEFTARVEAVAA
                      RLLSLGTRTGDRIAVWMDKQPRYAEAIVAALEAGCAYVPLDGGQPVSRVRTILADAEPV
@@ -410,20 +384,25 @@ FEATURES             Location/Qualifiers
                      /gator_hit="pigI"
                      /gator_window=2
      gene            13923..20789
-                     /locus_tag="FHV98_RS16435"
-                     /old_locus_tag="FHV98_107151"
+                     /locus_tag="FQ762_RS30495"
+                     /old_locus_tag="FQ762_30470"
      CDS             13923..20789
-                     /locus_tag="FHV98_RS16435|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30495|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107151"
+                     /old_locus_tag="FQ762_30470"
                      /inference="COORDINATES: similar to AA
-                     sequence:RefSeq:WP_006142411.1"
+                     sequence:RefSeq:WP_011030517.1"
+                     /GO_function="GO:0030170 - pyridoxal phosphate binding
+                     [Evidence IEA]"
+                     /GO_process="GO:0009058 - biosynthetic process [Evidence
+                     IEA]"
                      /note="Derived by automated computational analysis using
                      gene prediction method: Protein Homology."
                      /codon_start=1
                      /transl_table=11
-                     /product="type I polyketide synthase"
-                     /protein_id="WP_262377246.1|_|GCF_008124915.1_ASM812491v1_g
+                     /product="aminotransferase class I/II-fold pyridoxal
+                     phosphate-dependent enzyme"
+                     /protein_id="WP_272954127.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MSHGPTDPLHEHWQGPEPETVTALLRHRAEHTPDALAHRFLTDTD
                      GTSVAWTYRELDLHAREVATHLRHAGVGQGPVLLLHPPGLDYLAAFFGCLYAGAVAVPA
@@ -456,7 +435,7 @@ FEATURES             Location/Qualifiers
                      DEHPPARVPLPHTPFERRTYRFQAPTPDQEGDPMPSQPTVPGTAPTGPAGEVSRTVLDT
                      VARVCGFPVADLPVHARLGLELGFDSLMRTDLQRRLTDRFPQRMHTLQDLPEDPTVQDI
                      IGRLAAGDDRDGDPAGGAHTARPALAGTGPAAPPAHPAAVPAAPPVPAPQYAPYGAFPA
-                     PPHGYAVAAPVPQPGVPYPYPYGYPPHGAPGYAYYVPQPYPPQAFPPPAPPSPLQAAPA
+                     PPHGYAVAAPVPQPGVPYPYPYGYPPHGAPGYAYYVPQPYPPQAFPPPAPPPPLQAAPA
                      PVPAAAPAPVPDPVPAPAAPVRQERAFEDWAEYAELQGRLRQTRTSGSNPYGRTHEGFN
                      SALATVDGTKVVNFAAFNYLALSHHPRVRQAAKDAVDRYGTSASATPLLFGETPLHHEL
                      EAEIARFIGTEAAIVFAGGHATNVATVGHLFGPEDLVVHDAWIHDSTVRGCILSGARRR
@@ -472,12 +451,12 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            20793..21836
-                     /locus_tag="FHV98_RS16440"
-                     /old_locus_tag="FHV98_107152"
+                     /locus_tag="FQ762_RS30500"
+                     /old_locus_tag="FQ762_30475"
      CDS             20793..21836
-                     /locus_tag="FHV98_RS16440|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30500|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107152"
+                     /old_locus_tag="FQ762_30475"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_007445101.1"
                      /GO_function="GO:0003824 - catalytic activity [Evidence
@@ -488,7 +467,7 @@ FEATURES             Location/Qualifiers
                      /transl_table=11
                      /product="NAD-dependent epimerase/dehydratase family
                      protein"
-                     /protein_id="WP_003973127.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_003973127.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MSSLSQDSPSAAAPDILVTGASGFIGGHLVHRLAERGHRVRVLAR
                      STSDRAAFAGAAAQVTVGDLGDTDSLRRATTGIRHVYNCAGLSADWGPWDRFRAVNVDG
@@ -504,12 +483,12 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            21823..22665
-                     /locus_tag="FHV98_RS16445"
-                     /old_locus_tag="FHV98_107153"
+                     /locus_tag="FQ762_RS30505"
+                     /old_locus_tag="FQ762_30480"
      CDS             21823..22665
-                     /locus_tag="FHV98_RS16445|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30505|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107153"
+                     /old_locus_tag="FQ762_30480"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_003973126.1"
                      /note="Derived by automated computational analysis using
@@ -517,7 +496,7 @@ FEATURES             Location/Qualifiers
                      /codon_start=1
                      /transl_table=11
                      /product="alpha/beta fold hydrolase"
-                     /protein_id="WP_003973126.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_003973126.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MSPADLLSQRSAWFPRPVAAPAAEPPDPAAAPLRLVCFPYAGGTV
                      SAFRGWQERLGDEVAVVPVQLPGRGLRLRERPYDTMEPLAEAVADALEEHRLTHDYALF
@@ -531,25 +510,20 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            22653..23741
-                     /locus_tag="FHV98_RS16450"
-                     /old_locus_tag="FHV98_107154"
+                     /locus_tag="FQ762_RS30510"
+                     /old_locus_tag="FQ762_30485"
      CDS             22653..23741
-                     /locus_tag="FHV98_RS16450|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30510|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107154"
-                     /EC_number="2.1.1.-"
+                     /old_locus_tag="FQ762_30485"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_007445103.1"
-                     /GO_function="GO:0008168 - methyltransferase activity
-                     [Evidence IEA]"
-                     /GO_function="GO:1904047 - S-adenosyl-L-methionine binding
-                     [Evidence IEA]"
                      /note="Derived by automated computational analysis using
                      gene prediction method: Protein Homology."
                      /codon_start=1
                      /transl_table=11
                      /product="class I SAM-dependent methyltransferase"
-                     /protein_id="WP_003973125.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_003973125.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MDILSLAKSVGSRVEAPLTDLRTVTKVLGNPHMPLLLALSKGFVE
                      PVYRAAFLASAASSGVLAALAVRPCDLESLAERLDIDDEDLPRLKEWLDMGIRLGDLGK
@@ -565,12 +539,12 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            23764..26565
-                     /locus_tag="FHV98_RS16455"
-                     /old_locus_tag="FHV98_107155"
+                     /locus_tag="FQ762_RS30515"
+                     /old_locus_tag="FQ762_30490"
      CDS             23764..26565
-                     /locus_tag="FHV98_RS16455|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30515|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107155"
+                     /old_locus_tag="FQ762_30490"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_003973124.1"
                      /GO_function="GO:0005524 - ATP binding [Evidence IEA]"
@@ -581,7 +555,7 @@ FEATURES             Location/Qualifiers
                      /codon_start=1
                      /transl_table=11
                      /product="PEP/pyruvate-binding domain-containing protein"
-                     /protein_id="WP_011030518.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_011030518.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MDTHVSDTTTPAGAGEGPAGPVTDPAGHAACVVTLGAGGPTGGHR
                      GELGGKGTRLAELSAAGLPVPPAFCLTTALFDAYLRETGIAAEAAGADPRTLRERILGT
@@ -607,26 +581,21 @@ FEATURES             Location/Qualifiers
                      /gator_hit="pigC"
                      /gator_window=2
      gene            26643..27830
-                     /locus_tag="FHV98_RS16460"
-                     /old_locus_tag="FHV98_107156"
+                     /locus_tag="FQ762_RS30520"
+                     /old_locus_tag="FQ762_30495"
      CDS             26643..27830
-                     /locus_tag="FHV98_RS16460|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30520|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107156"
-                     /EC_number="1.14.13.-"
+                     /old_locus_tag="FQ762_30495"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_011030519.1"
-                     /GO_function="GO:0016491 - oxidoreductase activity
-                     [Evidence IEA]"
-                     /GO_function="GO:0051537 - 2 iron, 2 sulfur cluster binding
-                     [Evidence IEA]"
                      /note="Derived by automated computational analysis using
                      gene prediction method: Protein Homology."
                      /codon_start=1
                      /transl_table=11
                      /product="aromatic ring-hydroxylating dioxygenase subunit
                      alpha"
-                     /protein_id="WP_011030519.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_011030519.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MIPNQWYPIVEAQEVGNDKPLGVRRMGQDLVLWRDIDGNLVCQGA
                      RCPHKGANLGDGRMKGNTIECPYHGFRYGADGACRVIPAMGSEARIPGSLRVPTYPVRE
@@ -642,12 +611,12 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            27873..28553
-                     /locus_tag="FHV98_RS16465"
-                     /old_locus_tag="FHV98_107157"
+                     /locus_tag="FQ762_RS30525"
+                     /old_locus_tag="FQ762_30500"
      CDS             27873..28553
-                     /locus_tag="FHV98_RS16465|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30525|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107157"
+                     /old_locus_tag="FQ762_30500"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_007445195.1"
                      /note="Derived by automated computational analysis using
@@ -655,7 +624,7 @@ FEATURES             Location/Qualifiers
                      /codon_start=1
                      /transl_table=11
                      /product="DUF1295 domain-containing protein"
-                     /protein_id="WP_011030520.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_011030520.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MYGGYDASTGPKALVTAFNTVAVAGAVWFLFGGADTVADWFGTDF
                      DEAVTLRRVLLATLSVLYLLRFIATNFVMLQRKMEWSESATIGIWVLVIHGTMAYFGGT
@@ -669,12 +638,12 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            28718..29605
-                     /locus_tag="FHV98_RS16470"
-                     /old_locus_tag="FHV98_107158"
+                     /locus_tag="FQ762_RS30530"
+                     /old_locus_tag="FQ762_30505"
      CDS             28718..29605
-                     /locus_tag="FHV98_RS16470|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30530|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107158"
+                     /old_locus_tag="FQ762_30505"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_011030521.1"
                      /note="Derived by automated computational analysis using
@@ -682,7 +651,7 @@ FEATURES             Location/Qualifiers
                      /codon_start=1
                      /transl_table=11
                      /product="lysophospholipid acyltransferase family protein"
-                     /protein_id="WP_011030521.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_011030521.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MTGDIPFGEAEASLTAEVLREVLAGGAEAFARLTSDEGAVDDFGF
                      DPELTDDYLLPALRLLYEKYFRVDLEGLENVPAEGGALLVANHSGTLPLDALMLQVALH
@@ -697,23 +666,20 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            29974..32049
-                     /locus_tag="FHV98_RS16475"
-                     /old_locus_tag="FHV98_107160"
+                     /locus_tag="FQ762_RS30535"
+                     /old_locus_tag="FQ762_30510"
      CDS             29974..32049
-                     /locus_tag="FHV98_RS16475|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30535|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107160"
+                     /old_locus_tag="FQ762_30510"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_003973119.1"
-                     /GO_component="GO:0016020 - membrane [Evidence IEA]"
-                     /GO_function="GO:0022857 - transmembrane transporter
-                     activity [Evidence IEA]"
                      /note="Derived by automated computational analysis using
                      gene prediction method: Protein Homology."
                      /codon_start=1
                      /transl_table=11
                      /product="APC family permease"
-                     /protein_id="WP_003973119.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_003973119.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MSKLTDVPKRILIGRALRSDRLGETLLPKRIALPVFASDPLSSVA
                      YAPGEVLLVLSIAGVSAYHFSPWIAVAVVVLMFTVVASYRQNVHAYPSGGGDYEVATTN
@@ -734,24 +700,20 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            32102..33478
-                     /locus_tag="FHV98_RS16480"
-                     /old_locus_tag="FHV98_107161"
+                     /locus_tag="FQ762_RS30540"
+                     /old_locus_tag="FQ762_30515"
      CDS             32102..33478
-                     /locus_tag="FHV98_RS16480|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30540|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107161"
-                     /EC_number="2.1.1.-"
+                     /old_locus_tag="FQ762_30515"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_003973118.1"
-                     /GO_function="GO:0046872 - metal ion binding [Evidence
-                     IEA]"
-                     /GO_process="GO:0031167 - rRNA methylation [Evidence IEA]"
                      /note="Derived by automated computational analysis using
                      gene prediction method: Protein Homology."
                      /codon_start=1
                      /transl_table=11
                      /product="class I SAM-dependent RNA methyltransferase"
-                     /protein_id="WP_011030522.1|_|GCF_008124915.1_ASM812491v1_g
+                     /protein_id="WP_011030522.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MQAEPKKSQAEQRAVAEPVSEPVSLVGEEYEVEVGPVAHGGHCIA
                      RTSEGQVLFVRHTLPGERVVARVTEGEEGARFLRADAVEILDPSKDRIEAPCPFAGPGR
@@ -769,10 +731,10 @@ FEATURES             Location/Qualifiers
                      /gator_hit
                      /gator_window=2
      gene            complement(<33751..>33907)
-                     /locus_tag="FHV98_RS41070"
+                     /locus_tag="FQ762_RS41790"
                      /pseudo=""
      CDS             complement(<33751..>33907)
-                     /locus_tag="FHV98_RS41070|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS41790|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_010987207.1"
@@ -790,12 +752,11 @@ FEATURES             Location/Qualifiers
                      /gator_pks=False
                      /gator_hit
                      /gator_window=2
-                     /translation="QVIVEGALTDQVDGQGPQGAGRRRPGRGSSGRCHW"
      gene            <34065..>34192
-                     /locus_tag="FHV98_RS41075"
+                     /locus_tag="FQ762_RS41795"
                      /pseudo=""
      CDS             <34065..>34192
-                     /locus_tag="FHV98_RS41075|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS41795|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_076611378.1"
@@ -813,13 +774,14 @@ FEATURES             Location/Qualifiers
                      /gator_pks=False
                      /gator_hit
                      /gator_window=2
-                     /translation="RPVLNGIVWSFGPERLGRTCPSGTAPGPHCTPASVDG"
      gene            <34225..34481
-                     /locus_tag="FHV98_RS16490"
+                     /locus_tag="FQ762_RS30550"
+                     /old_locus_tag="FQ762_30525"
                      /pseudo=""
      CDS             <34225..34481
-                     /locus_tag="FHV98_RS16490|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30550|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
+                     /old_locus_tag="FQ762_30525"
                      /inference="COORDINATES: similar to AA
                      sequence:RefSeq:WP_014669802.1"
                      /GO_process="GO:0006355 - regulation of DNA-templated
@@ -839,23 +801,20 @@ FEATURES             Location/Qualifiers
                      /gator_pks=False
                      /gator_hit
                      /gator_window=2
-                     /translation="LAPTVADRLMNRLRAPATNLTRRETEVLSPVADGLSDQAIGARLH
-                     LTEGTVDITWPASMPTSEPTRAPPLWPLSPPSTTSGSSAAX"
      gene            complement(34841..35137)
-                     /locus_tag="FHV98_RS16495"
-                     /old_locus_tag="FHV98_107163"
+                     /locus_tag="FQ762_RS30555"
+                     /old_locus_tag="FQ762_30530"
      CDS             complement(34841..35137)
-                     /locus_tag="FHV98_RS16495|_|GCF_008124915.1_ASM812491v1_gen
+                     /locus_tag="FQ762_RS30555|_|GCF_008931305.1_ASM893130v1_gen
                      omic.gbff"
-                     /old_locus_tag="FHV98_107163"
-                     /inference="COORDINATES: protein motif:HMM:NF015925.3"
+                     /old_locus_tag="FQ762_30530"
+                     /inference="COORDINATES: protein motif:HMM:NF015925.2"
                      /note="Derived by automated computational analysis using
                      gene prediction method: Protein Homology."
                      /codon_start=1
                      /transl_table=11
-                     /product="antibiotic biosynthesis monooxygenase family
-                     protein"
-                     /protein_id="WP_234328607.1|_|GCF_008124915.1_ASM812491v1_g
+                     /product="antibiotic biosynthesis monooxygenase"
+                     /protein_id="WP_234328607.1|_|GCF_008931305.1_ASM893130v1_g
                      enomic.gbff"
                      /translation="MSTAVTEFTVAAPAQGAFENNCTASMRATLSNVPGLRNARLLRPR
                      KGAHGYLAVLNFEDDAAFTAYTSSEAFRAAHADPTHSLSDDNRVTVFEAVTQG"
@@ -1191,7 +1150,7 @@ ORIGIN
     19321 cgcccgtccc ggccccgcag tacgccccgt acggagcctt cccggccccg ccccacggct
     19381 acgccgtcgc cgccccggtc ccgcagcccg gagtgccgta cccgtacccg tacggctacc
     19441 cgccgcacgg tgctcccggg tacgcctact acgtccccca gccctacccc ccgcaggcgt
-    19501 tcccgccccc ggcacccccc tccccgctgc aggcggcccc cgcccccgta cccgccgcag
+    19501 tcccgccccc ggcacccccc cccccgctgc aggcggcccc cgcccccgta cccgccgcag
     19561 cccccgcccc cgttcccgac ccggttccgg cgcccgccgc ccccgtacgt caggagcgcg
     19621 ccttcgagga ctgggcggag tacgcggaac tccagggcag actccgccag acccggacca
     19681 gcgggtccaa cccctacggc cgtacgcacg agggcttcaa ctccgcgctc gccacggtcg

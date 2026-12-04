@@ -1,0 +1,24 @@
+name: macos
+# Extra check on macOS (spawn start method). Separate from the "tests" badge: GitHub's macOS runners are often at capacity
+# and a job that is never started is not a test failure. Runs on tags, weekly, and by hand (Actions > macos > Run workflow).
+on:
+  push:
+    tags: ["v*"]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Unit tests
+        run: pytest

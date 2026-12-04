@@ -1,14 +1,8 @@
-"""SQLite genome index: written once by pre-gator-gc, read by gator-gc.
+"""SQLite genome index: written once by pre-gator-gc, read by gator-gc (no GenBank re-parsing).
 
-Why: gator-gc used to re-parse GenBank files to rebuild windows. Everything it needs is stored here:
-  * ``contig``  - length plus the byte range of the record inside its GenBank file
-                  (so a window .gbff needs ONE record parsed, not the whole genome);
-  * ``cds``     - one row per CDS; its integer ``id`` IS the protein name in the FASTA / DIAMOND database
-                  (headers are ">123456", not locus|genome|start|end|contig), coordinates, strand, product and
-                  translation, indexed by (contig, start)
-                  (a window is one range query, no GenBank parsing at all);
-  * ``modular`` - proteins that are full NRPS and/or PKS (replaces the huge .domtblout text file).
-"""
+Tables: ``contig`` (length and byte range of the record in its GenBank file), ``cds`` (one row per CDS; its integer ``id``
+is the protein name in the DIAMOND database; indexed by (contig, start) so a window is one range query) and ``modular``
+(full NRPS/PKS proteins)."""
 from __future__ import annotations
 
 import json

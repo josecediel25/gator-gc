@@ -140,7 +140,7 @@ class GatorPipeline:
                 if i < first:
                     continue
                 self._stage, self._stage_no, self._stage_total = name, i + 1, len(stages)
-                with self.timer.stage(name):
+                with self.timer.stage(name, f"{i + 1}/{len(stages)}"):
                     stage()
                 if ck is not None and name in self.CHECKPOINT_STAGES:
                     self._saved = name

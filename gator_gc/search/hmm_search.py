@@ -6,8 +6,10 @@ Everything here imports pyhmmer lazily, so the rest of the package works without
 from __future__ import annotations
 
 import hashlib
+import itertools
 import logging
 import os
+import time
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
@@ -133,6 +135,7 @@ def _hmm_stats(hit) -> Tuple[float, float]:
 
 
 _COUNT, _RAW = "\0count", "\0raw"     # markers of the intermediate records of the E-value threshold (see _resolve)
+_MARK = "\0block"                      # emitted after the last record of a block when block boundaries are wanted (checkpoints)
 
 
 def _domain_cover(d) -> float:
@@ -192,21 +195,32 @@ def _resolve(items: Iterable, evalue: float) -> Iterator[Tuple[str, str, float, 
             yield name, protein, seq_evalue, max(passing, key=lambda t: t[0])[1]
 
 
-def _search_parallel(groups, blocks: Iterable[Callable], total: int, cpus: int) -> Iterator[Tuple[str, str, float, float]]:
+def _search_parallel(groups, blocks: Iterable[Callable], total: int, cpus: int,
+                     markers: bool = False) -> Iterator[Tuple[str, str, float, float]]:
     """Run ``blocks`` (zero-argument callables returning a digital block) on ``cpus`` threads.
 
     Parallelism is over blocks of targets, so all cores stay busy even with a single profile. Only cpus + 1
     blocks are in flight, which bounds memory; results come back in block order (deterministic).
+    With ``markers`` a ``(_MARK, last protein id, number of proteins)`` record follows the records of every block that
+    carries those attributes (see :class:`_Block`): everything before it belongs to blocks that are completely searched.
     """
     workers = max(1, cpus)
+
+    def finished(make, found):
+        yield from found
+        if markers and hasattr(make, "last_id"):
+            yield (_MARK, make.last_id, make.n)
+
     with ThreadPoolExecutor(max_workers=workers) as pool:
         pending: deque = deque()
         for make in blocks:
-            pending.append(pool.submit(lambda m=make: _search_block(groups, m(), total)))
+            pending.append((pool.submit(lambda m=make: _search_block(groups, m(), total)), make))
             if len(pending) > workers:
-                yield from pending.popleft().result()
+                future, done = pending.popleft()
+                yield from finished(done, future.result())
         while pending:
-            yield from pending.popleft().result()
+            future, done = pending.popleft()
+            yield from finished(done, future.result())
 
 
 def _block_size(total_residues: float, workers: int) -> int:
@@ -234,6 +248,17 @@ def _digital_block(records: List[Tuple[int, str]]):
     return DigitalSequenceBlock(abc, [TextSequence(name=str(i).encode(), sequence=s).digitize(abc) for i, s in records])
 
 
+class _Block:
+    """A group of (id, sequence) records to search. Calling it digitizes them (done in the worker threads);
+    ``last_id`` / ``n`` tell the checkpoint logic how far the search has got once the block is finished."""
+
+    def __init__(self, records: List[Tuple[int, str]]) -> None:
+        self.records, self.last_id, self.n = records, records[-1][0], len(records)
+
+    def __call__(self):
+        return _digital_block(self.records)
+
+
 def _db_blocks(proteins: Iterable[Tuple[int, str]], residues: int = CHUNK_RESIDUES, on_block=None) -> Iterator[Callable]:
     """Group streamed (id, sequence) pairs into blocks of about ``residues``; digitizing happens in the worker threads.
     ``on_block(n_proteins)`` is called as each block is handed to the search (progress reporting)."""
@@ -245,12 +270,12 @@ def _db_blocks(proteins: Iterable[Tuple[int, str]], residues: int = CHUNK_RESIDU
         if n >= residues:
             if on_block:
                 on_block(len(batch))
-            yield lambda b=batch: _digital_block(b)
+            yield _Block(batch)
             batch, n = [], 0
     if batch:
         if on_block:
             on_block(len(batch))
-        yield lambda b=batch: _digital_block(b)
+        yield _Block(batch)
 
 
 def iter_hits(hmms: List, fasta: str, evalue: float, cutoff: str, cpus: int) -> Iterator[Tuple[str, str]]:
@@ -302,19 +327,96 @@ def classify_modular(fasta: str, hmmdb: str, evalue: float, cpus: int) -> Dict[s
     return out
 
 
+CHECKPOINT_SECONDS = 300.0      # how often the NRPS/PKS search saves its progress (when it has somewhere to save it)
+
+
+class _ModularAccumulator:
+    """What the NRPS/PKS search has found so far, kept so that it can be saved and resumed.
+
+    The E-value rule needs the number of reported sequences per profile over the WHOLE search (see :func:`_resolve`), so
+    the state is: those counts, the compact raw hits ``(profile, protein id, smallest domain p-value)`` and how far the
+    search has got (``done_id``: the last protein of the last finished block). The records of a block are collected apart and
+    applied only when the block is finished, so the state never holds half a block and a resume cannot count anything twice.
+    Without a ``checkpoint`` object everything simply stays in memory."""
+
+    def __init__(self, checkpoint=None) -> None:
+        self.ck = checkpoint
+        self.counts: Dict[str, int] = defaultdict(int, checkpoint.counts if checkpoint else {})
+        self.done_id = checkpoint.done_id if checkpoint else 0
+        self.n_done = checkpoint.n_done if checkpoint else 0
+        self.rows: list = []                                  # raw hits not yet saved
+        self._blk_counts: Dict[str, int] = defaultdict(int)
+        self._blk_rows: list = []
+        self._consistent = True
+        self._last_save = time.time()
+
+    def feed(self, item) -> None:
+        if item[0] == _COUNT:
+            self._blk_counts[item[1]] += item[2]
+        elif item[0] == _RAW:
+            self._blk_rows.append((item[1], int(item[2]), min(d[0] for d in item[4])))
+        else:
+            raise GatorError("internal error: the NRPS/PKS search expects E-value records only")
+
+    def end_block(self, last_id: int, n: int) -> None:
+        self._consistent = False                              # (an interrupt in the next few lines must not be saved)
+        for name, c in self._blk_counts.items():
+            self.counts[name] += c
+        self.rows.extend(self._blk_rows)
+        self.done_id, self.n_done = last_id, self.n_done + n
+        self._blk_counts, self._blk_rows = defaultdict(int), []
+        self._consistent = True
+
+    def save(self, force: bool = False) -> None:
+        """Write the state to the checkpoint every CHECKPOINT_SECONDS (``force``: now, if the state is consistent)."""
+        if self.ck is None or (force and not self._consistent):
+            return
+        if force or time.time() - self._last_save >= CHECKPOINT_SECONDS:
+            self.ck.save(self.rows, dict(self.counts), self.done_id, self.n_done)
+            self.rows, self._last_save = [], time.time()
+
+    def resolve(self, evalue: float) -> Dict[str, Set[str]]:
+        """protein id -> modules, once the counts are final: a hit passes when its smallest domain p-value times the
+        profile's count of reported sequences is within ``evalue`` (the conditional domain E-value, as in :func:`_resolve`)."""
+        out: Dict[str, Set[str]] = defaultdict(set)
+        saved = self.ck.iter_raw() if self.ck else ()
+        for name, protein, min_p in itertools.chain(saved, self.rows):
+            if min_p * self.counts[name] <= evalue:
+                module = MODULE_TYPE.get(name)
+                if module is None:
+                    raise UnknownDomainError(f"Unknown HMM '{name}' (protein {protein}); add it to MODULE_TYPE")
+                out[str(protein)].add(module)
+        return out
+
+
 def classify_modular_proteins(proteins: Iterable[Tuple[int, str]], total: int, residues: int, hmmdb: str, evalue: float,
-                              cpus: int) -> Dict[str, Set[str]]:
-    """Like :func:`classify_modular` for proteins streamed from the database (no FASTA file)."""
+                              cpus: int, checkpoint=None) -> Dict[str, Set[str]]:
+    """Like :func:`classify_modular` for proteins streamed from the database (no FASTA file).
+
+    ``checkpoint`` (see :class:`gator_gc.search.modular.ModularCheckpoint`) makes the search resumable: its state is saved
+    every few minutes and when the run is interrupted, and a later call continues where it stopped (``proteins`` must then
+    start after ``checkpoint.done_id``; ``total`` stays the size of the whole database, which fixes the E-values)."""
     lib = HmmLibrary()
     lib.add_file(hmmdb, with_aliases=False)
-    out: Dict[str, Set[str]] = defaultdict(set)
-    for name, protein, *_ in iter_hits_proteins(list(lib.hmms.values()), proteins, total, residues, evalue, "evalue", cpus,
-                                                 "NRPS/PKS domain search"):
-        module = MODULE_TYPE.get(name)
-        if module is None:
-            raise UnknownDomainError(f"Unknown HMM '{name}' (protein {protein}); add it to MODULE_TYPE")
-        out[protein].add(module)
-    return out
+    hmms = list(lib.hmms.values())
+    if total == 0 or not hmms:
+        return {}
+    groups = _threshold_groups(hmms, evalue, "evalue")
+    acc = _ModularAccumulator(checkpoint)
+    with Progress("NRPS/PKS domain search", total, "proteins", initial=acc.n_done) as bar:
+        blocks = _db_blocks(proteins, _block_size(residues, cpus))
+        try:
+            for item in _search_parallel(groups, blocks, total, cpus, markers=True):
+                if item[0] == _MARK:
+                    acc.end_block(item[1], item[2])
+                    bar.set(acc.n_done)
+                    acc.save()
+                else:
+                    acc.feed(item)
+        except BaseException:                                 # Ctrl-C, kill, crash: keep everything that is finished
+            acc.save(force=True)
+            raise
+        return acc.resolve(evalue)
 
 
 # ------------------------------------------------------------------ cache

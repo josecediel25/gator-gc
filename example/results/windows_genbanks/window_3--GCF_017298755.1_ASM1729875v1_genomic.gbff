@@ -36,7 +36,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(1097..1903)
                      /locus_tag="J0G03_RS05330"
                      /old_locus_tag="J0G03_05330"
@@ -63,7 +63,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(2037..4748)
                      /gene="copA"
                      /locus_tag="J0G03_RS05335"
@@ -108,7 +108,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(4955..5683)
                      /locus_tag="J0G03_RS05340"
                      /old_locus_tag="J0G03_05340"
@@ -135,7 +135,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(5702..6760)
                      /locus_tag="J0G03_RS05345"
                      /old_locus_tag="J0G03_05345"
@@ -164,7 +164,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit="pigM"
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(6757..7404)
                      /locus_tag="J0G03_RS05350"
                      /old_locus_tag="J0G03_05350"
@@ -195,7 +195,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit="pigL"
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(7388..7702)
                      /locus_tag="J0G03_RS05355"
                      /old_locus_tag="J0G03_05355"
@@ -220,7 +220,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(7716..10004)
                      /locus_tag="J0G03_RS05360"
                      /old_locus_tag="J0G03_05360"
@@ -256,7 +256,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(10001..11476)
                      /locus_tag="J0G03_RS05365"
                      /old_locus_tag="J0G03_05365"
@@ -287,7 +287,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit="pigI"
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(11481..13427)
                      /locus_tag="J0G03_RS05370"
                      /old_locus_tag="J0G03_05370"
@@ -326,7 +326,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(13424..13687)
                      /locus_tag="J0G03_RS05375"
                      /old_locus_tag="J0G03_05375"
@@ -354,7 +354,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit="pigG"
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(13711..14727)
                      /locus_tag="J0G03_RS05380"
                      /old_locus_tag="J0G03_05380"
@@ -384,7 +384,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(14738..17299)
                      /locus_tag="J0G03_RS05385"
                      /old_locus_tag="J0G03_05385"
@@ -426,7 +426,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit="pigE"
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(17296..19899)
                      /locus_tag="J0G03_RS05390"
                      /old_locus_tag="J0G03_05390"
@@ -463,7 +463,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(20070..22736)
                      /locus_tag="J0G03_RS05395"
                      /old_locus_tag="J0G03_05395"
@@ -504,7 +504,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit="pigC"
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(22733..24748)
                      /locus_tag="J0G03_RS05400"
                      /old_locus_tag="J0G03_05400"
@@ -538,7 +538,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(24745..25917)
                      /locus_tag="J0G03_RS05405"
                      /old_locus_tag="J0G03_05405"
@@ -572,7 +572,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            26309..26710
                      /gene="cueR"
                      /locus_tag="J0G03_RS05410"
@@ -605,7 +605,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(26707..27168)
                      /locus_tag="J0G03_RS05415"
                      /old_locus_tag="J0G03_05415"
@@ -631,7 +631,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(27171..28076)
                      /locus_tag="J0G03_RS05420"
                      /old_locus_tag="J0G03_05420"
@@ -660,7 +660,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            28403..29554
                      /gene="cfa"
                      /locus_tag="J0G03_RS05425"
@@ -692,7 +692,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(29669..30523)
                      /locus_tag="J0G03_RS05430"
                      /old_locus_tag="J0G03_05430"
@@ -722,7 +722,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(30601..31377)
                      /locus_tag="J0G03_RS05435"
                      /old_locus_tag="J0G03_05435"
@@ -751,7 +751,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            complement(31404..32042)
                      /gene="tesA"
                      /locus_tag="J0G03_RS05440"
@@ -786,7 +786,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
      gene            32013..32699
                      /locus_tag="J0G03_RS05445"
                      /old_locus_tag="J0G03_05445"
@@ -813,7 +813,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=1
+                     /gator_window=3
 ORIGIN
         1 gacggttcag ggctgtcgcg catgaaccag atcacgccgc aacagctgac gacgctgctg
        61 ctggcggcca gaaaacagcc gtggttcgcc gactggtatc acgccttgcc cgttgcgggc

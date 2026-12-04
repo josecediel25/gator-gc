@@ -26,7 +26,7 @@ gator-gc -q pfam_subset.hmm queries.faa extras.hmm -d db/ -o out/ \
   (Lant_dehydr_N or Lant_dehydr_C) and cds(LANC_like and not Pkinase) and not YcaO
   ```
 
-  Inside `cds()` every operator works; `cds()` cannot be nested. Names must still be searchable (`-rh`/`-q`) so each
+  Inside `cds()` every operator works; `cds()` cannot be nested. Every name used must come from the query files given to `-q` (proteins or HMM profiles) so each
   gene's hits are known. A query called `cds` remains a plain name unless a `(` follows it.
 * The rule is printed back normalized (lowercase operators, `not(...)`, minimal parentheses) in the log and in
   `run_parameters.txt`; a printed rule parses to the same rule.
@@ -75,7 +75,6 @@ gator-gc -q queries.faa pf.hmm \
 * `-q` cannot be combined with `-rq`/`-op`, and `-rule` requires `-q` (clear error otherwise).
 * In `-rule`, the first word of a FASTA header is an alias (`pigC` for `>pigC prodigiosin synthase`); outputs keep
   the full header (spaces become `_`). Ambiguous first words are not aliased.
-* `-rh/-oh` still work (hidden aliases for HMM files in simple mode).
 * `-n/--dry-run`: loads queries, resolves the rule and roles, runs the overlap check, writes `gator_gc.log` and
   `run_parameters.txt` (roles table), then stops before the genome search.
 

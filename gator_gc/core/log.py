@@ -26,11 +26,17 @@ class CounterFormatter(logging.Formatter):
         return super().format(record)
 
 
+LOG_EVERY_SECONDS = 300.0       # a progress line in the log at least this often (and at every 10%), see Progress
+
+
 class ConsoleHandler(logging.StreamHandler):
     """Console handler that keeps a live progress bar intact: the bar line is erased before a message is printed and
-    drawn again after it."""
+    drawn again after it. Records marked ``file_only`` (the bar's periodic lines, which the live bar already shows)
+    are left to the log file."""
 
     def emit(self, record) -> None:
+        if getattr(record, "file_only", False):
+            return
         bar = Progress.active
         if bar is not None:
             bar.erase()
@@ -44,9 +50,11 @@ class Progress:
 
         Indexing genomes      [██████░░░░░░░░░░░░░░]  3/10  30%  2.0 s  ETA 4.7 s
 
-    On a terminal the line is redrawn in place and a single INFO message is logged when the loop ends (so the log file
-    does not get one line per item). When the output is not a terminal (redirected to a file, a scheduler, ...) there is no
-    bar: one INFO line is logged per 10%.  ``with Progress(label, total, unit) as bar: ... bar.update(n)``."""
+    On a terminal the line is redrawn in place. Either way the *log* tells the same story, so a long run can be followed
+    with ``tail -f`` from another session: a line when the loop starts, one at every 10% and at least every
+    ``LOG_EVERY_SECONDS`` (counts, percentage, elapsed time, ETA), and one when it completes. On a terminal those lines go
+    to the log file only (the bar is already on screen); without a terminal (redirected output, a scheduler) there is no
+    bar and they also go to the console.  ``with Progress(label, total, unit) as bar: ... bar.update(n)``."""
 
     active: "Progress | None" = None
     _lock = threading.Lock()
@@ -63,9 +71,18 @@ class Progress:
         enc = (getattr(self.stream, "encoding", None) or "").lower()
         self.fill, self.empty = ("█", "░") if "utf" in enc else ("#", "-")
         self._shown = 0
+        self._last_log, self._logged_done = self.t0, self.done
+        if self.total > 0:
+            todo = self.total - self.done
+            self._say("%s: started, %d %s to do%s", self.label, todo, self.unit,
+                      f" ({self.done} of {self.total} were done before this session)" if self.initial else "")
         if self.tty:
             Progress.active = self
             self.draw(force=True)
+
+    def _say(self, msg: str, *args) -> None:
+        """Log an INFO line; with a live bar it goes to the log file only."""
+        log.info(msg, *args, extra={"file_only": True} if self.tty else None)
 
     def __enter__(self) -> "Progress":
         return self
@@ -82,11 +99,22 @@ class Progress:
             return
         if self.tty:
             self.draw()
-        else:
-            while self._next_pct <= 100 and 100 * self.done >= self._next_pct * self.total:
-                log.info("%s: %d/%d %s (%d%%), %s elapsed%s", self.label, self.done, self.total, self.unit, self._next_pct,
-                         format_seconds(time.time() - self.t0), self._eta())
-                self._next_pct += 10
+        self._log_progress()
+
+    def _log_progress(self) -> None:
+        """A line in the log at every 10% crossed and whenever LOG_EVERY_SECONDS passed since the last one. The final line
+        (100%) is the completion message written by ``close``."""
+        crossed = False
+        while self._next_pct <= 100 and 100 * self.done >= self._next_pct * self.total:
+            self._next_pct += 10
+            crossed = True
+        if self.done >= self.total or self.done == self._logged_done:
+            return
+        now = time.time()
+        if crossed or now - self._last_log >= LOG_EVERY_SECONDS:
+            self._last_log, self._logged_done = now, self.done
+            self._say("%s: %d/%d %s (%.1f%%), %s elapsed%s", self.label, self.done, self.total, self.unit,
+                      100.0 * self.done / self.total, format_seconds(now - self.t0), self._eta())
 
     def _eta(self, sep: str = ", ") -> str:
         """``<sep>ETA 5.4 h`` from this session's speed, or an empty string when it cannot be estimated yet."""
@@ -130,10 +158,10 @@ class Progress:
             self.erase()
             if Progress.active is self:
                 Progress.active = None
-            if summary:
-                before = f" ({self.initial} done before this session)" if self.initial else ""
-                log.info("%s: %d/%d %s in %s%s", self.label, self.done, self.total, self.unit,
-                         format_seconds(time.time() - self.t0), before)
+        if summary and self.total > 0:                      # on the console too, so it is the last thing the bar leaves behind
+            before = f" ({self.initial} done before this session)" if self.initial else ""
+            log.info("%s: complete, %d/%d %s in %s%s", self.label, self.done, self.total, self.unit,
+                     format_seconds(time.time() - self.t0), before)
 
 
 class _BufferHandler(logging.Handler):
@@ -152,7 +180,7 @@ FILE_FORMAT = "%(asctime)s | %(levelname)-7s | %(message)s"
 
 def setup_logging(verbose: bool = False) -> None:
     """Console: INFO, or DEBUG with -v. The log file (see ``attach_log_file``) always records DEBUG."""
-    console = ConsoleHandler()
+    console = ConsoleHandler()           # (skips the records marked file_only)
     console.setLevel(logging.DEBUG if verbose else logging.INFO)
     console.setFormatter(CounterFormatter("%(custom_counter)s - %(asctime)s - %(levelname)s - %(message)s"))
     root = logging.getLogger()
@@ -231,20 +259,23 @@ def format_seconds(secs: float) -> str:
 
 
 class StageTimer:
-    """Times named stages so you can see what dominates a real run (logged per stage + a final table)."""
+    """Times named stages so you can see what dominates a real run (a start and a finish line per stage + a final table)."""
 
     def __init__(self) -> None:
         self.durations = {}
 
     @contextmanager
-    def stage(self, name: str):
+    def stage(self, name: str, step: str = ""):
+        """Time a stage and say in the log when it starts and when it finishes (``step`` such as "3/10" is shown in front)."""
+        tag = f"[{step}] " if step else ""
+        log.info("%sStarting: %s", tag, name)
         t0 = time.perf_counter()
         try:
             yield
         finally:
             d = time.perf_counter() - t0
             self.durations[name] = self.durations.get(name, 0.0) + d
-            pass
+        log.info("%sFinished: %s in %s", tag, name, format_seconds(d))      # (not reached when the stage raised)
 
     def summary(self) -> str:
         total = sum(self.durations.values()) or 1.0

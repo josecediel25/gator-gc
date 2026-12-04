@@ -1,12 +1,7 @@
-"""Transparent, on-the-fly reading of GenBank files that are plain, gzip (.gz) or xz (.xz) compressed.
+"""Reads GenBank files that are plain, gzip or xz compressed, streamed (never decompressed to disk).
 
-Nothing is ever decompressed to disk: files are streamed through Python's gzip/lzma readers. Byte offsets stored in
-the index always refer to the UNCOMPRESSED stream, so the same index works for a file whether or not it is compressed.
-Seeking forward in a compressed stream just continues decompressing, so callers should visit records in offset order
-(``GenbankWindowWriter`` does).
-
-Optional speed-up: ``pip install isal`` makes gzip decompression several times faster; it is used when present.
-"""
+Byte offsets in the index refer to the uncompressed stream. Seeking forward re-reads the stream, so visit records in offset
+order. ``pip install isal`` makes gzip faster."""
 from __future__ import annotations
 
 import gzip

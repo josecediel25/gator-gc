@@ -1,8 +1,10 @@
 # GATOR-GC: Genomic Assessment Tool for Orthologous Regions and Gene Clusters
 <img src="images/gator_gc_logo.jpg">
 
-[![tests](https://github.com/chevrettelab/gator-gc/actions/workflows/tests.yml/badge.svg)](https://github.com/chevrettelab/gator-gc/actions/workflows/tests.yml)
+[![tests](https://github.com/josecediel25/gator-gc/actions/workflows/tests.yml/badge.svg?branch=v2)](https://github.com/josecediel25/gator-gc/actions/workflows/tests.yml)
+[![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)](pyproject.toml)
 [![Paper](https://img.shields.io/badge/paper-NAR%202025-blue)](https://doi.org/10.1093/nar/gkaf606)
+[![DOI](https://img.shields.io/badge/doi-10.1093%2Fnar%2Fgkaf606-blue)](https://doi.org/10.1093/nar/gkaf606)
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue)](license.txt)
 
 ## Overview
@@ -19,12 +21,12 @@ Paper: [Targeted genome mining with GATOR-GC maps the evolutionary landscape of 
 
 ## Features
 
-- **Targeted search:** find required key enzymes and optional tailoring enzymes in BGCs and genomic islands.
+- **Targeted search:** find required and optional proteins in any kind of gene cluster.
 - **Protein and HMM queries:** FASTA proteins and HMM profiles (for example Pfam) can be mixed; windows can be defined by a Boolean rule such as `PF00668 and (pigC or pigG) and not(PF00109)`.
 - **Modular domain screening:** NRPS and PKS proteins are classified with antiSMASH HMM profiles (pyhmmer, in-process).
 - **Evolution-based windows:** a window is the region spanned by the required genes (maximum distance `-rd`), extended by `-we`.
 - **Dereplication:** identical windows are removed, with a record of which windows they represent. Several speed options for very large collections.
-- **GATOR focal scores:** an enzyme-aware score compares every window with every focal window.
+- **GATOR focal scores:** a protein-aware score compares every window with every focal window.
 - **GATOR conservation and neighborhoods:** interactive figures (pan/zoom, tooltips, features table) with required/optional/other genes colour-coded and homology links between windows.
 - **Built for scale:** the genome index (SQLite) is built once; add genomes later without rebuilding; read `.gz`/`.xz` genomes directly; resume interrupted builds and runs; progress bars with ETA.
 - **Easy to troubleshoot:** a full log and a `run_parameters.txt` (versions, inputs, settings, results) for every run, `--dry-run`, and `--doctor` to check the installation.
@@ -104,11 +106,14 @@ The output folder `results/` contains:
 
 <img src="example/results/concatenated_scores/clustermap_gfs.svg">
 
-Genes in the conservation figures are coloured by role: required (purple), optional (orange), other (green); red edges mark contig edges, and transparency shows how conserved the gene is among windows. Neighborhood figures look like this:
+Genes in the conservation figures are coloured by role: required (purple), optional (orange), other (green); red edges mark contig edges, and transparency shows how conserved the gene is among windows. Neighborhood figures:
 
-<img src="example/results/gator_neighborhoods_plots/window_1--GCF_017298755.1_ASM1729875v1_genomic_neighborhoods.svg">
 
-(Example images are from version 1; version 2 writes the conservation and neighborhood figures as interactive HTML.)
+Version 2 writes the conservation and neighborhood figures as interactive HTML (hover a gene for its annotation, zoom, filter the table, click a link for its identity):
+
+<img src="images/hover_demo.gif" alt="Hovering genes in an interactive GATOR-GC neighborhood figure">
+
+Open the real files from `example/results/gator_conservation_plots/` and `example/results/gator_neighborhoods_plots/` in a browser.
 
 ## Main options
 
@@ -153,7 +158,7 @@ If you use GATOR-GC, please cite: Cediel-Becerra JDD, Cumsille A, Guerra S, Ding
 
 ## Authors and contact
 
-José D. D. Cediel-Becerra and Marc G. Chevrette. Please open an issue for problems, or write to José at jcedielbecerra@gmail.com.
+José Cediel-Becerra and Marc Chevrette. Please open an issue for problems, or write to José at jcedielbecerra@gmail.com.
 
 ## License
 

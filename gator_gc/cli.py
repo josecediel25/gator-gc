@@ -1,4 +1,4 @@
-"""Command-line interface (same flags as the original script, plus --keep-tmp)."""
+"""gator-gc command line"""
 from __future__ import annotations
 
 import argparse
@@ -28,7 +28,7 @@ def config_from_args(a) -> GatorConfig:
         required_distance_kb=a.rd, window_extension_kb=a.we,
         no_conservation_figs=a.nc, no_neighborhood_figs=a.nn,
         verbose=a.v, keep_tmp=a.keep_tmp, resume=a.resume, force=a.force,
-        required_hmms=rq_hmm + (a.rh or []), optional_hmms=op_hmm + (a.oh or []), rule=a.rule,
+        required_hmms=rq_hmm, optional_hmms=op_hmm, rule=a.rule,
         rule_optional=list(getattr(a, "ro", None) or []),
         hmm_evalue=a.he, query_overlap=a.qo,
         dedup_batch=a.dedup_batch, dedup_exact=a.dedup_exact, dedup_method=a.dedup_method, conservation_plot=a.conservation_plot,
@@ -100,8 +100,6 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Extension in kilobases from the start and end positions of the gator windows. (Default: 10 kb)")
 
     c = p.add_argument_group("Window rule and HMM options (HMM queries require pyhmmer)")
-    c.add_argument("-rh", type=str, nargs="+", required=False, help=argparse.SUPPRESS)   # old spelling: HMM files are now given to -rq
-    c.add_argument("-oh", type=str, nargs="+", required=False, help=argparse.SUPPRESS)   # old spelling: HMM files are now given to -op
     c.add_argument("-rule", type=str, metavar="", required=False,
                    help="Boolean rule a window must satisfy. Names are FASTA header ids (first word is enough) and HMM\n"
                         "names/accessions, combined with\n"
@@ -177,7 +175,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(argv)
-    simple = bool(args.rq or args.op or args.rh or args.oh)
+    simple = bool(args.rq or args.op)
     if args.q and simple:
         parser.error("-q (rule mode) cannot be combined with -rq/-op: put every query file under -q and say which ones "
                      "are required in -rule")
@@ -189,7 +187,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
         args.ro = [n for tok in args.ro for n in tok.split(",") if n]
     if args.q and not args.rule:
         parser.error("-q is used together with -rule; without a rule use -rq (required) and -op (optional)")
-    if not (args.q or args.rq or args.rh):
+    if not (args.q or args.rq):
         parser.error("provide queries: -rq FILES [-op FILES], or -q FILES -rule RULE (protein FASTA and HMM files both work)")
     cfg = config_from_args(args)
     cfg.command_line = shlex.join(["gator-gc"] + (list(argv) if argv is not None else sys.argv[1:]))

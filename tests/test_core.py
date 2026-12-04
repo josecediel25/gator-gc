@@ -4,6 +4,7 @@ import csv
 import json
 import os
 import sys
+import sqlite3
 import tempfile
 
 import numpy as np
@@ -366,7 +367,7 @@ def test_run_parameters_report_contains_rule_queries_hmms_window_settings_and_re
         hmm = os.path.join(d, "pf.hmm"); open(hmm, "w").write("HMMER3/f fake")
         cfg = GatorConfig(db_dir="/db", output_dir=os.path.join(d, "out"), required_faa=["q.faa"], required_hmms=[hmm],
                           rule="PF1 AND NOT kr", window_extension_kb=12, required_distance_kb=50,
-                          identity=40, no_neighborhood_figs=True, command_line="gator-gc -rq q.faa -rh pf.hmm")
+                          identity=40, no_neighborhood_figs=True, command_line="gator-gc -rq q.faa pf.hmm")
         p = GatorPipeline(cfg)
         p.queries.proteins["kr"] = QueryProtein("kr", "req", "MKVL" * 5); p.queries.proteins["kr"].hits = {1, 2, 3}
         p.queries.proteins["extra"] = QueryProtein("extra", "opt", "MM"); p.queries.proteins["extra"].is_nrps = True
@@ -377,7 +378,7 @@ def test_run_parameters_report_contains_rule_queries_hmms_window_settings_and_re
         import re
         text = gator_parameters_text(p)
         squash = lambda t: re.sub(r" +", " ", t)
-        for needle in ("gator-gc -rq q.faa -rh pf.hmm", "PF1 AND NOT kr", "PF1 AND NOT kr", "Rule (normalized) : PF1 and not(kr)", "Window extension (-we) : 12 kb",
+        for needle in ("gator-gc -rq q.faa pf.hmm", "PF1 AND NOT kr", "PF1 AND NOT kr", "Rule (normalized) : PF1 and not(kr)", "Window extension (-we) : 12 kb",
                        "Max distance (-rd) : 50 kb", "PF1: 2 database proteins", "kr: 3 database proteins",
                        "PF00001.1", "sha256", "Domain E-value (-he) : 1e-05", "Identity (-idt) : 40 %", "Neighborhood figures : off (-nn)",
                        "Max targets (-k) : unlimited"):
@@ -804,10 +805,10 @@ def test_query_files_are_autodetected_and_parsed_from_the_command_line():
                 pass
             else:
                 raise SystemExit("bad query file accepted: " + p)
-        a = build_parser().parse_args(["-rq", fa, hm, "-op", hm, "-rh", hm, "-d", "db", "-o", "out", "-n"])
+        a = build_parser().parse_args(["-rq", fa, hm, "-op", hm, "-d", "db", "-o", "out", "-n"])
         cfg = config_from_args(a)
         assert cfg.required_faa == [fa] and cfg.optional_faa == []
-        assert cfg.required_hmms == [hm, hm] and cfg.optional_hmms == [hm] and cfg.dry_run
+        assert cfg.required_hmms == [hm] and cfg.optional_hmms == [hm] and cfg.dry_run
 
 
 def test_first_word_aliases_and_roles_table():
@@ -1819,6 +1820,211 @@ def test_pre_gator_resume_continues_an_interrupted_build():
         restore()
 
 
+def test_pre_gator_resume_uses_saved_totals_and_never_scans_the_proteins():
+    import logging
+    from gator_gc.data.gatordb import GatorDB
+    pp, FakeDiamond, made, restore = _fake_pre_env()
+    real_stats = GatorDB.protein_stats
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            gd = os.path.join(d, "g"); os.makedirs(gd)
+            for i in range(4):
+                open(os.path.join(gd, f"g{i}.gbk"), "w").write(GBK.replace("NZ_TEST01", f"NZ_T{i}").replace("T_0001", f"L{i}_1").replace("WP_0002.1", f"WP_{i}.1"))
+
+            def interrupted(name):                                     # crash while indexing the second batch (2 genomes committed)
+                out = os.path.join(d, name)
+                real, calls = pp.index_genome, []
+                def flaky(task):
+                    calls.append(task[1])
+                    if len(calls) == 3: raise KeyboardInterrupt("simulated crash")
+                    return real(task)
+                pp.index_genome = flaky
+                try: pp.PreGatorPipeline(pp.PreConfig(genomes=[gd], output_dir=out, threads=1, batch_size=2, resume=True)).run(); assert False
+                except KeyboardInterrupt: pass
+                finally: pp.index_genome = real
+                return out, os.path.join(out, f"{name}.gatordb")
+
+            def resume(out, name):
+                msgs = []
+                h = logging.Handler(); h.emit = lambda r: msgs.append(r.getMessage())
+                lgr = logging.getLogger("gator_gc.workflow.pre_pipeline"); lgr.addHandler(h); lgr.setLevel(logging.DEBUG)
+                try: pp.PreGatorPipeline(pp.PreConfig(genomes=[gd], output_dir=out, threads=1, batch_size=2, resume=True)).run()
+                finally: lgr.removeHandler(h)
+                return msgs
+
+            # 1. totals are committed with each batch: they match the committed genomes (2 genomes x 2 proteins x 47 residues)
+            out, path = interrupted("a")
+            st = GatorDB.build_state(path)
+            assert (st["build_n_cds"], st["build_n_residues"]) == ("4", "94"), st
+            # 2. resuming never scans the proteins
+            def no_scan(self, first_id=0): raise AssertionError("protein_stats must not run on a resumed build")
+            GatorDB.protein_stats = no_scan
+            try:
+                msgs = resume(out, "a")
+            finally:
+                GatorDB.protein_stats = real_stats
+            assert any(m.startswith("Indexing complete: 4 genome files, 8 proteins (188 residues)") for m in msgs), msgs
+            assert not any("Counting the proteins" in m for m in msgs)
+            db = GatorDB(path); m = db.meta()
+            assert (m["n_cds"], m["n_genomes"], m["n_residues"]) == ("8", "4", "188")
+            assert not any(k.startswith("build_n_") for k in m), m                          # helper keys are gone once finished
+            db.close()
+            # 3. a build interrupted by an older version has no saved totals: they are counted once, with a message
+            out, path = interrupted("b")
+            con = sqlite3.connect(path); con.execute("DELETE FROM meta WHERE key LIKE 'build_n_%'"); con.commit(); con.close()
+            msgs = resume(out, "b")
+            assert any(m.startswith("Counting the proteins stored so far") for m in msgs) and any(m.startswith("Counted 4 proteins (94 residues)") for m in msgs), msgs
+            db = GatorDB(path); m = db.meta(); db.close()
+            assert (m["n_cds"], m["n_residues"]) == ("8", "188")
+    finally:
+        GatorDB.protein_stats = real_stats
+        restore()
+
+
+def _fake_modular_search(hs):
+    """Stand-in for pyhmmer (not installed in the test sandbox): replaces the library loader and the block searcher with
+    deterministic fakes that emit the same record types as the real one. Reported sequences: every protein whose id is a
+    multiple of 5 (so 10 of ids 1..50 per profile "PKS_KS"); its domain p-value is 1e-6 when the id is a multiple of 10 and
+    1e-5 otherwise. With evalue 5e-5 and the true count of 10, only multiples of 10 pass; with a wrong (smaller) count, the
+    others would pass too - so a resume that loses the saved counts gives a different answer."""
+    class Lib:
+        hmms = {"PKS_KS": object()}
+        def add_file(self, *a, **k): pass
+    saved = (hs.HmmLibrary, hs._search_parallel, hs._block_size)
+    hs.HmmLibrary = Lib
+    hs._block_size = lambda residues, cpus: 50                                   # 5 proteins of 10 residues per block
+    ctl = {"blocks": [], "die_after": None, "die_mid_block": None}
+
+    def fake(groups, blocks, total, cpus, markers=False):
+        n = 0
+        for b in blocks:
+            ids = [r[0] for r in b.records]
+            if ctl["die_mid_block"] == n:                                        # dies after part of a block's records
+                yield (hs._COUNT, "PKS_KS", 99)
+                raise KeyboardInterrupt("simulated Ctrl-C")
+            ctl["blocks"].append(ids)
+            rep = [i for i in ids if i % 5 == 0]
+            yield (hs._COUNT, "PKS_KS", len(rep))
+            for i in rep:
+                yield (hs._RAW, "PKS_KS", str(i), 1e-9, (((1e-6 if i % 10 == 0 else 1e-5), 80.0, 90.0),))
+            yield (hs._MARK, b.last_id, b.n)
+            n += 1
+            if ctl["die_after"] == n:
+                raise KeyboardInterrupt("simulated Ctrl-C")
+    hs._search_parallel = fake
+
+    def restore():
+        hs.HmmLibrary, hs._search_parallel, hs._block_size = saved
+    return ctl, restore
+
+
+def test_nrps_pks_search_resumes_from_its_checkpoint_and_gives_the_same_hits():
+    import gator_gc.search.hmm_search as hs
+    from gator_gc.data.gatordb import GatorDB
+    from gator_gc.search.modular import ModularCheckpoint
+    ctl, restore = _fake_modular_search(hs)
+    saved_every = hs.CHECKPOINT_SECONDS; hs.CHECKPOINT_SECONDS = 0.0              # save after every block
+    proteins = [(i, "M" * 10) for i in range(1, 51)]
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            run = lambda ck, start=1: hs.classify_modular_proteins(iter([p for p in proteins if p[0] >= start]), 50, 500, "x.hmmdb", 5e-5, 2, ck)
+            reference = run(None)
+            assert sorted(reference, key=int) == [str(i) for i in range(10, 51, 10)] and set(map(frozenset, reference.values())) == {frozenset({"PKS-KS"})}
+
+            db = GatorDB(os.path.join(d, "a.gatordb"), create=True, durable=True)
+            ck = ModularCheckpoint(db, "fp1")
+            ctl["blocks"].clear(); ctl["die_after"] = 4                           # Ctrl-C after 4 of 10 blocks (ids 1..20)
+            try: run(ck); assert False
+            except KeyboardInterrupt: pass
+            ck = ModularCheckpoint(db, "fp1")                                     # a new process: state read back from the file
+            assert (ck.done_id, ck.n_done, ck.counts) == (20, 20, {"PKS_KS": 4})
+            ctl["blocks"].clear(); ctl["die_after"] = None
+            resumed = run(ck, start=ck.done_id + 1)
+            assert [b[0] for b in ctl["blocks"]] == [21, 26, 31, 36, 41, 46], ctl["blocks"]        # only the unfinished part was searched
+            assert resumed == reference, (resumed, reference)                     # same hits as one uninterrupted search
+            ck.clear(); db.commit()
+            assert db.con.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='modular_raw'").fetchone()[0] == 0
+            assert db.con.execute("SELECT COUNT(*) FROM meta WHERE key='modular_ck'").fetchone()[0] == 0
+
+            # a Ctrl-C in the middle of a block must not leave half a block in the saved state (nothing counted twice)
+            ck = ModularCheckpoint(db, "fp1"); ctl["die_mid_block"] = 3
+            try: run(ck); assert False
+            except KeyboardInterrupt: pass
+            ctl["die_mid_block"] = None
+            ck = ModularCheckpoint(db, "fp1")
+            assert (ck.done_id, ck.counts) == (15, {"PKS_KS": 3}), (ck.done_id, ck.counts)       # 3 whole blocks; the 99 of the cut block is not there
+            assert run(ck, start=ck.done_id + 1) == reference
+
+            # progress saved for other settings is discarded, not trusted
+            other = ModularCheckpoint(db, "fp2")
+            assert (other.done_id, other.n_done) == (0, 0) and other.counts == {}
+            db.close()
+    finally:
+        hs.CHECKPOINT_SECONDS = saved_every
+        restore()
+
+
+def test_pre_gator_resumes_the_nrps_pks_search_where_it_stopped():
+    from gator_gc.data.gatordb import GatorDB
+    pp, FakeDiamond, made, restore = _fake_pre_env()
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            gd, out = os.path.join(d, "g"), os.path.join(d, "mydb")
+            os.makedirs(gd)
+            for i in range(4):
+                open(os.path.join(gd, f"g{i}.gbk"), "w").write(GBK.replace("NZ_TEST01", f"NZ_T{i}").replace("T_0001", f"L{i}_1").replace("WP_0002.1", f"WP_{i}.1"))
+            mk = lambda: pp.PreGatorPipeline(pp.PreConfig(genomes=[gd], output_dir=out, threads=1, batch_size=2, resume=True))
+            calls = []
+
+            def search(proteins, total, residues, evalue, threads, checkpoint=None):
+                ids = [i for i, _ in proteins]; calls.append((ids, checkpoint.n_done if checkpoint else None))
+                half = ids[: len(ids) // 2]
+                if len(calls) == 1:                                              # first run: searches half of the proteins, then is stopped
+                    checkpoint.save([("PKS_KS", i, 1e-9) for i in half[:1]], {"PKS_KS": len(half)}, half[-1], len(half))
+                    raise KeyboardInterrupt("simulated Ctrl-C")
+                assert checkpoint.done_id == calls[0][0][len(calls[0][0]) // 2 - 1]          # continues after the saved protein
+                done = {str(p) for _, p, _ in checkpoint.iter_raw()}
+                return {p: {"PKS-KS", "PKS-AT"} for p in done}                 # (and the saved raw hits are still there)
+            pp.modular_protein_hits = search
+            try: mk().run(); assert False
+            except KeyboardInterrupt: pass
+            st = GatorDB.build_state(out + "/mydb.gatordb")
+            assert "modular_ck" in st and "stage_modular" not in st               # saved, not finished
+            mk().run()
+            (first_ids, _), (second_ids, n_done_before) = calls
+            assert second_ids == first_ids[len(first_ids) // 2:] and n_done_before == len(first_ids) // 2, calls   # only the rest was searched
+            db = GatorDB(out + "/mydb.gatordb"); m = db.meta()
+            assert "modular_ck" not in m and "stage_modular" in m and db.con.execute("SELECT COUNT(*) FROM modular").fetchone()[0] == 1
+            assert db.con.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='modular_raw'").fetchone()[0] == 0   # cleaned up
+            db.close()
+    finally:
+        restore()
+
+
+def test_search_parallel_emits_a_marker_after_each_finished_block_in_block_order():
+    import time
+    import gator_gc.search.hmm_search as hs
+
+    class Block:                                                     # same attributes as hmm_search._Block, without pyhmmer
+        def __init__(self, i): self.i, self.last_id, self.n = i, i * 10 + 9, 10
+        def __call__(self): return self
+
+    def slow_search(groups, block, total):                          # early blocks take longest: results must still come in order
+        time.sleep(0.03 * (5 - block.i) if block.i < 5 else 0)
+        return [("rec", block.i, k) for k in range(2)]
+    saved = hs._search_block; hs._search_block = slow_search
+    try:
+        items = list(hs._search_parallel([], (Block(i) for i in range(6)), 100, 3, markers=True))
+        plain = list(hs._search_parallel([], (Block(i) for i in range(6)), 100, 3))
+    finally:
+        hs._search_block = saved
+    expected = []
+    for i in range(6):
+        expected += [("rec", i, 0), ("rec", i, 1), (hs._MARK, i * 10 + 9, 10)]
+    assert items == expected, items                                   # every block's records, then its marker, blocks in order
+    assert plain == [x for x in expected if x[0] != hs._MARK]         # without markers the output is what it always was
+
+
 def test_no_protein_fasta_is_written_unless_asked_or_the_pipe_fails():
     pp, FakeDiamond, made, restore = _fake_pre_env()
     try:
@@ -1864,8 +2070,9 @@ def test_makedb_stream_pipes_proteins_to_diamond_and_reports_failures():
             os.environ["PATH"] = old; os.environ.pop("FAIL", None)
 
 
-def test_progress_bar_redraws_on_a_terminal_and_logs_every_ten_percent_otherwise():
+def test_progress_bar_redraws_on_a_terminal_and_the_log_follows_along():
     import io, logging
+    from gator_gc.core import log as lg
     from gator_gc.core.log import ConsoleHandler, Progress
 
     class Tty(io.StringIO):
@@ -1873,8 +2080,9 @@ def test_progress_bar_redraws_on_a_terminal_and_logs_every_ten_percent_otherwise
         encoding = "utf-8"
 
     records = []
-    h = logging.Handler(); h.emit = lambda r: records.append(r.getMessage())
+    h = logging.Handler(); h.emit = lambda r: records.append(r)
     root = logging.getLogger("gator_gc.core.log"); root.addHandler(h); root.setLevel(logging.DEBUG)
+    msgs = lambda: [r.getMessage() for r in records]
     try:
         out = Tty()
         with Progress("Indexing genomes", 10, "genome files", stream=out) as bar:
@@ -1883,12 +2091,29 @@ def test_progress_bar_redraws_on_a_terminal_and_logs_every_ten_percent_otherwise
             assert Progress.active is bar and "3/10" in out.getvalue() and "30%" in out.getvalue() and "\r" in out.getvalue()
             for _ in range(7): bar.update()
         assert Progress.active is None and out.getvalue().endswith("\r\033[K")           # the bar line is cleared at the end
-        assert len(records) == 1 and records[0].startswith("Indexing genomes: 10/10 genome files in "), records   # one line in the log
+        m = msgs()                                                                      # start, every 10% crossed, completion
+        assert m[0] == "Indexing genomes: started, 10 genome files to do" and len(m) == 11, m
+        assert m[1].startswith("Indexing genomes: 1/10 genome files (10.0%)") and m[-1].startswith("Indexing genomes: complete, 10/10 genome files in "), m
+        assert all(getattr(r, "file_only", False) for r in records[:-1])                # with a live bar: log file only ...
+        assert not getattr(records[-1], "file_only", False)                             # ... except the completion line (on screen too)
+        console = ConsoleHandler(io.StringIO()); console.stream = io.StringIO()
+        console.emit(records[1]); assert console.stream.getvalue() == ""                # the console handler skips file_only lines
+        console.setFormatter(logging.Formatter("%(message)s")); console.emit(records[-1]); assert "complete" in console.stream.getvalue()
         records.clear()
-        quiet = io.StringIO()                                                           # not a terminal: no bar, a line per 10%
+        quiet = io.StringIO()                                                           # not a terminal: no bar, the same lines on the console too
         with Progress("Figures", 20, "figures", stream=quiet) as bar:
             for _ in range(20): bar.update()
-        assert quiet.getvalue() == "" and len(records) == 10 and "(100%)" in records[-1], records
+        assert quiet.getvalue() == "" and len(records) == 11 and "complete, 20/20" in msgs()[-1], msgs()   # start + 9 steps of 10% + done
+        assert not any(getattr(r, "file_only", False) for r in records)
+        records.clear()
+        # time-based lines: a slow loop (few % per step) still reports every LOG_EVERY_SECONDS
+        saved = lg.LOG_EVERY_SECONDS; lg.LOG_EVERY_SECONDS = 0.0
+        try:
+            with Progress("NRPS/PKS domain search", 1000, "proteins", stream=Tty()) as bar:
+                bar.update(1); bar.update(1); bar.update(0)                              # no new progress -> no repeated line
+        finally:
+            lg.LOG_EVERY_SECONDS = saved
+        assert [m.split(" (")[0] for m in msgs()[1:-1]] == ["NRPS/PKS domain search: 1/1000 proteins", "NRPS/PKS domain search: 2/1000 proteins"], msgs()
         records.clear()
         with Progress("Empty", 0, "x", stream=Tty()) as bar: bar.update(0)               # nothing to do: silent
         assert records == []
@@ -1901,6 +2126,26 @@ def test_progress_bar_redraws_on_a_terminal_and_logs_every_ten_percent_otherwise
         bar.close(summary=False)
     finally:
         root.removeHandler(h)
+
+
+def test_stage_timer_logs_start_and_finish():
+    import logging
+    from gator_gc.core.log import StageTimer
+    got = []
+    h = logging.Handler(); h.emit = lambda r: got.append(r.getMessage())
+    L = logging.getLogger("gator_gc.core.log"); L.addHandler(h); L.setLevel(logging.DEBUG)
+    try:
+        t = StageTimer()
+        with t.stage("index genomes", "1/3"): pass
+        try:
+            with t.stage("boom"): raise RuntimeError("x")
+        except RuntimeError:
+            pass
+    finally:
+        L.removeHandler(h)
+    assert got[0] == "[1/3] Starting: index genomes" and got[1].startswith("[1/3] Finished: index genomes in "), got
+    assert got[2] == "Starting: boom" and len(got) == 3                                # a stage that raised has no "Finished" line
+    assert set(t.durations) == {"index genomes", "boom"}
 
 
 def test_pa_and_gfs_tables_keep_only_the_locus_tag_in_their_headers():
@@ -1960,7 +2205,8 @@ def test_progress_starts_at_resumed_count_and_log_records_why_a_run_ended():
     try:
         with lg.Progress("X", 10, "u", stream=quiet, initial=5) as b:
             for _ in range(5): b.update()
-        assert recs[0].startswith("X: 6/10 u (60%)") and not any("(50%)" in r for r in recs), recs      # no lines for the 5 already done
+        assert recs[0] == "X: started, 5 u to do (5 of 10 were done before this session)", recs
+        assert recs[1].startswith("X: 6/10 u (60.0%)") and not any("(50.0%)" in r for r in recs), recs      # no lines for the 5 already done
     finally:
         L.removeHandler(h)
 

@@ -42,6 +42,34 @@ out-of-memory killer) cannot be caught by any program: the log just stops, and t
 run left no closing message (check `dmesg | grep -i killed`). With `--resume`, progress bars start from the work already done
 (e.g. `Indexing genomes 100000/1935448`); the ETA uses only the speed of the current session.
 
+## Following a long run from the log
+
+Every progress bar is mirrored in the log file, so a run in `screen`/`tmux` (or one you are not watching) can be followed from
+any other session with `tail -f <output>/gator_gc.log` (or `pre_gator_gc.log`). For each bar the log gets a line when it starts,
+one at every 10% and at least every 5 minutes (counts, percentage, elapsed time, ETA), and one when it completes:
+
+```
+NRPS/PKS domain search: started, 7587958836 proteins to do
+NRPS/PKS domain search: 3082313536/7587958836 proteins (40.6%), 9.44 h elapsed, ETA 13.80 h
+NRPS/PKS domain search: complete, 7587958836/7587958836 proteins in 23.2 h
+```
+
+Every stage also logs `Starting: ...` / `Finished: ... in <time>` (`gator-gc` numbers them, e.g. `[4/10]`), and the quiet steps of a
+database build are announced too (`Indexing complete: ...`, DIAMOND makedb, creating the indexes). On a terminal the bar lines go to
+the log file only, so the screen is not cluttered; when the output is redirected to a file or a scheduler there is no bar and the
+same lines appear on the console as well.
+
+The NRPS/PKS search of a `pre-gator-gc --resume` build, which can run for many hours on a large collection, saves its progress in
+the `.gatordb` every 5 minutes and when it is interrupted (Ctrl-C, `kill`, a crash that Python can still report). A resume continues
+after the last finished block instead of starting that stage again, and gives the same hits as an uninterrupted search (the saved state
+includes the per-profile counts the E-value rule needs). Progress saved for other settings (a different `-e`, HMM library or number
+of proteins) is discarded and the search starts again; a power loss or `kill -9` costs at most the last 5 minutes. The raw hits wait
+in the database, not in memory.
+
+A `--resume` build saves its running totals (proteins, residues) in the same transaction as every batch of genomes, so resuming
+never needs to count the database again. Builds interrupted by a version without this record are counted once (the log says so)
+and the totals are saved from then on.
+
 ## DIAMOND progress bar
 
 The genome-database search shows one bar for the whole DIAMOND call (all query proteins together; with delta shards, one combined bar),

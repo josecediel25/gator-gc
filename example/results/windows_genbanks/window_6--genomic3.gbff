@@ -32,7 +32,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
      gene            complement(1617..2990)
                      /locus_tag="CWC22_013880"
      CDS             complement(1617..2990)
@@ -58,7 +58,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
      gene            3171..3893
                      /locus_tag="CWC22_013885"
      CDS             3171..3893
@@ -80,7 +80,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
      gene            complement(3841..4347)
                      /locus_tag="CWC22_013890"
      CDS             complement(3841..4347)
@@ -102,7 +102,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
      gene            complement(4657..5124)
                      /locus_tag="CWC22_013895"
      CDS             complement(4657..5124)
@@ -123,7 +123,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
      gene            complement(5262..6167)
                      /locus_tag="CWC22_013900"
      CDS             complement(5262..6167)
@@ -147,7 +147,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
      gene            6820..7974
                      /locus_tag="CWC22_013905"
      CDS             6820..7974
@@ -172,7 +172,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
      gene            7977..10001
                      /locus_tag="CWC22_013910"
      CDS             7977..10001
@@ -202,7 +202,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
      gene            10001..12649
                      /locus_tag="CWC22_013915"
      CDS             10001..12649
@@ -236,7 +236,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit="pigC"
-                     /gator_window=3
+                     /gator_window=6
      gene            12795..15347
                      /locus_tag="CWC22_013920"
      CDS             12795..15347
@@ -269,7 +269,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
      gene            15344..17896
                      /locus_tag="CWC22_013925"
      CDS             15344..17896
@@ -303,7 +303,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit="pigE"
-                     /gator_window=3
+                     /gator_window=6
      gene            17964..18983
                      /locus_tag="CWC22_013930"
      CDS             17964..18983
@@ -327,7 +327,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
      gene            19011..19259
                      /locus_tag="CWC22_013935"
      CDS             19011..19259
@@ -347,7 +347,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit="pigG"
-                     /gator_window=3
+                     /gator_window=6
      gene            19271..21217
                      /locus_tag="CWC22_013940"
      CDS             19271..21217
@@ -378,7 +378,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
      gene            21220..22716
                      /locus_tag="CWC22_013945"
      CDS             21220..22716
@@ -405,7 +405,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit="pigI"
-                     /gator_window=3
+                     /gator_window=6
      gene            22733..25024
                      /locus_tag="CWC22_013950"
      CDS             22733..25024
@@ -437,7 +437,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
      gene            25021..25335
                      /locus_tag="CWC22_013955"
      CDS             25021..25335
@@ -458,7 +458,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
      gene            25332..25991
                      /locus_tag="CWC22_013960"
      CDS             25332..25991
@@ -480,7 +480,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit="pigL"
-                     /gator_window=3
+                     /gator_window=6
      gene            25988..27073
                      /locus_tag="CWC22_013965"
      CDS             25988..27073
@@ -505,7 +505,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit="pigM"
-                     /gator_window=3
+                     /gator_window=6
      gene            27892..29070
                      /locus_tag="CWC22_013970"
      CDS             27892..29070
@@ -530,7 +530,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
      gene            29349..31166
                      /locus_tag="CWC22_013975"
      CDS             29349..31166
@@ -559,7 +559,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
      gene            31359..31994
                      /locus_tag="CWC22_013980"
      CDS             31359..31994
@@ -581,7 +581,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
      gene            32002..32463
                      /locus_tag="CWC22_013985"
      CDS             32002..32463
@@ -603,7 +603,7 @@ FEATURES             Location/Qualifiers
                      /gator_nrps=False
                      /gator_pks=False
                      /gator_hit
-                     /gator_window=3
+                     /gator_window=6
 ORIGIN
         1 gaaacctgac agagtattat accaatttgc ttcattaagt gttctatttt gaggcgagga
        61 aataggctcg ataatcaggc agaattttgc tatttagttg ttctaaatga gaaatttata

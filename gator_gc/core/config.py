@@ -56,7 +56,7 @@ DESCRIPTION = r"""
     \----/--/ -------/ ----/ ---/--/ ---/ --/ ------/ ----/---------/ \----/
 
 GATOR-GC: Genomic Assessment Tool for Orthologous Regions and Gene Clusters
-Developer: José D. D. Cediel-Becerra
+Developer: José Cediel-Becerra
 Please contact José at jcedielbecerra@gmail.com if you have any issues
 Version: """ + VERSION
 

@@ -1,10 +1,6 @@
-"""pre-gator-gc: index a genome collection once -> DIAMOND database + SQLite index.
+"""pre-gator-gc: index a genome collection once into a DIAMOND database (<name>.dmnd) and an SQLite index (<name>.gatordb).
 
-Outputs in -o:  <name>.dmnd   DIAMOND database of every CDS protein
-                <name>.gatordb SQLite index (contigs + byte offsets, CDS, translations, NRPS/PKS proteins)
-The intermediate protein FASTA is deleted unless --keep-faa (the .dmnd can regenerate it: diamond getseq).
-Your GenBank files are never renamed or modified (the old '--' -> '_' renaming is now done on the *id* only).
-"""
+The protein FASTA is deleted unless --keep-faa; GenBank files are never renamed or modified."""
 from __future__ import annotations
 
 import logging
@@ -22,9 +18,9 @@ from ..data.gatordb import GatorDB
 from ..search.hmm_search import file_digest, pyhmmer_available
 from ..core.procs import close_pool, make_pool
 from ..data.indexing import IndexedGenome, index_genome
-from ..core.log import Progress, StageTimer, attach_log_file
+from ..core.log import Progress, StageTimer, attach_log_file, format_seconds
 from ..output.report import pre_parameters_text, pre_results_text, safe_write
-from ..search.modular import modular_protein_hits
+from ..search.modular import ModularCheckpoint, modular_protein_hits
 from ..search.tools import Diamond, check_binaries
 
 log = logging.getLogger(__name__)
@@ -69,6 +65,7 @@ class PreGatorPipeline:
         self.timer = StageTimer()
         self.faa_path = cfg.faa                     # protein FASTA being written (a delta FASTA in --update mode)
         self.n_residues = 0
+        self._base_cds = self._base_res = 0         # proteins / residues committed by earlier sessions of a --resume build
         self.shard_name = ""
         self.n_skipped_existing = 0
 
@@ -238,6 +235,7 @@ class PreGatorPipeline:
             known = db.genome_names()
             todo = [t for t in tasks if t[1] not in known]
             log.info("Resuming the interrupted build: %d of %d genome files are already indexed", len(tasks) - len(todo), len(tasks))
+            self._load_build_totals(db, state)
         else:
             db = GatorDB(cfg.gatordb, create=True, durable=cfg.resume)
             if cfg.resume:
@@ -249,12 +247,15 @@ class PreGatorPipeline:
             with self.timer.stage("index genomes"):
                 self.index_genomes(todo, db, already=len(tasks) - len(todo) if resumed else 0)
             self.n_indexed = db.genome_count()
-            if cfg.resume:                                 # earlier sessions' proteins are only in the database: count there
-                self.n_cds, self.n_residues = db.protein_stats()
+            if cfg.resume:                                 # earlier sessions' totals were saved with each batch: no database scan
+                self.n_cds = self._base_cds + self._n_written
+                self.n_residues = self._base_res + self.n_residues
             else:
                 self.n_cds = self._n_written
             if self.n_cds == 0:
                 raise GatorError("No protein sequences were extracted; check the GenBank files (CDS with locus_tag/protein_id).")
+            log.info("Indexing complete: %d genome files, %d proteins (%d residues) in %s",
+                     self.n_indexed, self.n_cds, self.n_residues, os.path.basename(cfg.gatordb))
             if resumed and state.get("stage_modular"):
                 self.n_modular = db.con.execute("SELECT COUNT(*) FROM modular").fetchone()[0]
                 log.info("NRPS/PKS classification was already done (%d proteins)", self.n_modular)
@@ -267,9 +268,11 @@ class PreGatorPipeline:
             with self.timer.stage("DIAMOND makedb"):
                 self._makedb(db, part)
             os.replace(part, cfg.dmnd)
-            db.finalize(version="1.0.0", evalue=cfg.evalue, skip_compound=int(cfg.skip_compound),
-                        hmmdb_sha256=file_digest(modular_domains_hmmdb()), n_cds=self.n_cds, n_genomes=db.genome_count(),
-                        n_residues=self.n_residues, shards="[]")
+            db.con.execute("DELETE FROM meta WHERE key LIKE 'build_n_%'")          # the running totals are only for --resume
+            with self.timer.stage("finalize the database (indexes, statistics)"):
+                db.finalize(version="1.0.0", evalue=cfg.evalue, skip_compound=int(cfg.skip_compound),
+                            hmmdb_sha256=file_digest(modular_domains_hmmdb()), n_cds=self.n_cds, n_genomes=db.genome_count(),
+                            n_residues=self.n_residues, shards="[]")
         except BaseException:
             log.info("Stopping: closing the database (the unfinished batch is rolled back)...")
             try:
@@ -373,11 +376,11 @@ class PreGatorPipeline:
                 since_commit += 1
                 bar.update(1)
                 if since_commit >= commit_every:
-                    db.commit()                         # no-op in --update mode (one transaction)
+                    self._commit(db, n_cds)             # no-op in --update mode (one transaction)
                     since_commit = 0
                     t_commit += time.perf_counter() - t2
             t3 = time.perf_counter()
-            db.commit()
+            self._commit(db, n_cds)
             t_commit += time.perf_counter() - t3
         finally:
             if pool is not None:
@@ -388,6 +391,35 @@ class PreGatorPipeline:
                   t_wait, t_store, t_commit)
         self._n_written = n_cds
         return n_cds
+
+    def _commit(self, db: GatorDB, n_cds_session: int) -> None:
+        """Commit a batch. In a --resume build the running totals are saved in the same transaction, so after an interruption
+        they always match the committed genomes and a resumed build never has to count the proteins again (a full scan of
+        a database with billions of proteins takes hours)."""
+        if self.cfg.resume and not self.cfg.update:
+            db.set_meta("build_n_cds", self._base_cds + n_cds_session)
+            db.set_meta("build_n_residues", self._base_res + self.n_residues)
+        db.commit()
+
+    def _load_build_totals(self, db: GatorDB, state: dict) -> None:
+        """Proteins/residues already committed by earlier sessions. Builds started by an older version did not save them: count
+        once (a pass over the database) and save them, so that any later resume is instant."""
+        try:
+            self._base_cds, self._base_res = int(state["build_n_cds"]), int(state["build_n_residues"])
+            return
+        except (KeyError, ValueError, TypeError):
+            pass
+        if db.genome_count() == 0:
+            return
+        log.info("Counting the proteins stored so far (needed once for this build; one pass over the database, which can take "
+                 "a long time when it holds billions of proteins)...")
+        t0 = time.time()
+        self._base_cds, self._base_res = db.protein_stats()
+        db.set_meta("build_n_cds", self._base_cds)
+        db.set_meta("build_n_residues", self._base_res)
+        db.commit()
+        log.info("Counted %d proteins (%d residues) in %s; saved, so the next --resume starts at once",
+                 self._base_cds, self._base_res, format_seconds(time.time() - t0))
 
     def _store(self, g: IndexedGenome, db: GatorDB, faa=None) -> int:
         if g.error:
@@ -413,9 +445,18 @@ class PreGatorPipeline:
         cfg = self.cfg
         log.info("Searching NRPS/PKS modular domains (pyhmmer)")
         total, residues = (self.n_cds, self.n_residues) if first_id == 0 else db.protein_stats(first_id)
-        hits = modular_protein_hits(db.iter_proteins(first_id), total, residues, cfg.evalue, cfg.threads)
+        ck, start = None, first_id
+        if cfg.resume and not cfg.update and first_id == 0:      # a build that can be resumed also saves the progress of this long search
+            ck = ModularCheckpoint(db, f"{cfg.evalue:g}|{file_digest(modular_domains_hmmdb())}|{total}")
+            if ck.n_done:
+                start = ck.done_id + 1
+                log.info("Resuming the NRPS/PKS search: %d of %d proteins (%.1f%%) were already searched", ck.n_done, total,
+                         100.0 * ck.n_done / total)
+        hits = modular_protein_hits(db.iter_proteins(start), total, residues, cfg.evalue, cfg.threads, ck)
         rows = [(int(p), NRPS <= d, PKS <= d) for p, d in hits.items() if NRPS <= d or PKS <= d]
         db.add_modular(rows)
+        if ck is not None:
+            ck.clear()                                   # the result replaces the saved progress (same transaction)
         if self.cfg.resume and not self.cfg.update:
             db.set_meta("stage_modular", 1)             # committed together with the rows
         db.commit()

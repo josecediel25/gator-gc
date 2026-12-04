@@ -1,17 +1,7 @@
-"""Pre-flight check: which query features are likely to hit the SAME genes in the target genomes?
+"""Pre-flight check: which query features probably hit the SAME genes (protein-protein, hmm-protein, same modular class)?
 
-Run before the (much longer) genome search. Three kinds of overlap are detected:
-
-* ``protein-protein``     DIAMOND of the query proteins against themselves, using the configured -qc / -idt;
-* ``hmm-protein``         a custom HMM (-rh/-oh) that matches one of the query proteins (same -he as the real search);
-* ``same modular class``  NRPS/PKS queries match every database gene that has the same module domains, so queries of the
-                          same class hit identical gene sets by construction (``modular subset``: hybrid vs NRPS/PKS).
-
-HMM-vs-HMM overlap cannot be judged without sequences and is not checked.
-
-Why it matters: in a pure-AND window rule every required feature must be found on its own gene. Two overlapping
-required queries are served by one shared gene, so windows that carry only that gene are rejected without notice.
-"""
+It runs before the long genome search because, in a pure-AND rule, overlapping required queries share one gene and windows
+carrying only that gene are rejected without notice (docs/query-overlap.md). HMM-vs-HMM overlap is not checked."""
 from __future__ import annotations
 
 import csv
@@ -31,7 +21,7 @@ COLUMNS = ("qseqid", "sseqid", "pident", "qcovhsp", "scovhsp", "bitscore")
 MAX_LISTED = 10
 CONSEQUENCE = ("In a pure-AND rule each required feature must be found on its own gene, so windows where overlapping "
                "required queries are served by a single shared gene are rejected. Keep one of each overlapping pair, "
-               "make one optional (-op / -oh), or combine them with OR in -rule. Silence this check with -qo off.")
+               "make one optional (-op), or combine them with OR in -rule. Silence this check with -qo off.")
 
 
 @dataclass

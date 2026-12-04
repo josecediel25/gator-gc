@@ -1,19 +1,6 @@
-"""Boolean window rules, e.g.  ``PF00668 AND (kr_domain XOR NOT query1)``.
+"""Boolean window rules, antiSMASH style: ``not > and > xor > or``, parentheses, and ``cds(...)`` (same-gene scope).
 
-antiSMASH-style syntax, e.g.   GTP_cyclohydroI and PTPS and (QueE or QueC) and not(dpdA1 or bTGT)
-(may span several lines).  Grammar (precedence high -> low):   not  >  and  >  xor  >  or      (parentheses override)
-Names are protein headers from -rq/-op or HMM names/accessions from -rh/-oh. Quote names that
-contain spaces or parentheses:  "my protein (1)".  Operators are case-insensitive words; ``not(x)`` and ``not x`` are the same.
-
-A term is TRUE for a window when the window contains at least one hit for it.
-
-``cds(...)`` (antiSMASH's same-gene scope) is TRUE when ONE single gene satisfies the whole expression inside the
-parentheses, e.g. ``cds(LANC_like and not Pkinase)``: a gene with a LanC-like hit and no kinase hit (``not Pkinase`` inside
-``cds()`` means "this gene has no Pkinase hit", not "the window has none"). Anything outside ``cds()`` still looks at the
-whole window. ``cds()`` cannot be nested. A query that is itself called ``cds`` still works as a plain name (use quotes
-if it is directly followed by a parenthesis).
-``a XOR b XOR c`` is parity (left-fold), i.e. true when an odd number of them are present.
-"""
+A term is true for a window when the window has a hit for it. Syntax and examples: docs/usage.md."""
 from __future__ import annotations
 
 import difflib
@@ -215,7 +202,7 @@ class Rule:
     def all_of(cls, names: Iterable[str]) -> "Rule":
         names = list(names)
         if not names:
-            raise RuleSyntaxError("No required queries: provide -rq / -rh or a -rule")
+            raise RuleSyntaxError("No required queries: provide -rq or a -rule")
         node: Node = ("T", names[0])
         for n in names[1:]:
             node = ("AND", node, ("T", n))

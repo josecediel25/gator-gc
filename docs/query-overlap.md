@@ -7,7 +7,7 @@ Before the long genome search, `gator-gc` checks whether your queries are likely
 | kind | how it is detected |
 |---|---|
 | `protein-protein` | DIAMOND of the query proteins against themselves, using your `-qc` / `-idt` |
-| `hmm-protein` | a custom HMM (`-rh/-oh`) matches one of your query proteins (same `-he` as the real search) |
+| `hmm-protein` | a custom HMM (a profile given in `-rq`/`-op`, or in `-q` in rule mode) matches one of your query proteins (same `-he` as the real search) |
 | `same modular class` / `modular subset` | NRPS/PKS queries match every gene with the same module domains, so same-class queries hit identical gene sets by construction (hybrid vs NRPS/PKS: subset) |
 
 HMM-vs-HMM overlap is not checked (no sequences to compare).
@@ -20,5 +20,5 @@ a pair is required/required.
 pair (kind, roles, identity, coverage both ways, bit score, note), and a section in `run_parameters.txt`.
 `-qo error` stops before the genome search; `-qo off` skips the check. With `-us` the check still applies `-qc/-idt`, so it
 may under-report relative to the more sensitive genome search (the log says so).
-What to do about a pair: keep one query, make one optional (`-op/-oh`), or join them with OR in `-rule`.
+What to do about a pair: keep one query, make one optional (`-op`), or join them with OR in `-rule`.
 
