@@ -1,38 +1,42 @@
 # GATOR-GC
+<img src="images/gator_gc_logo.jpg">
+
 [![tests](https://github.com/josecediel25/gator-gc/actions/workflows/tests.yml/badge.svg?branch=v2)](https://github.com/josecediel25/gator-gc/actions/workflows/tests.yml)
-[![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)](pyproject.toml)
+[![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)](https://www.python.org)
 [![Paper](https://img.shields.io/badge/paper-NAR%202025-blue)](https://doi.org/10.1093/nar/gkaf606)
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue)](license.txt)
 
-## Overview
+**Give it the genes of a cluster; it finds every matching region in your genomes and scores how similar the regions are.**
+Built for gene clusters of any kind (biosynthetic, defence, metabolic) across thousands of genomes.
+
+<img src="images/hover_demo.gif" alt="Hovering genes in an interactive GATOR-GC neighborhood figure">
+
+*Interactive result: hover a gene for its annotation; zoom, filter and follow homology links.*
+
+Paper: [Targeted genome mining with GATOR-GC maps the evolutionary landscape of biosynthetic diversity](https://doi.org/10.1093/nar/gkaf606) (Nucleic Acids Research, 2025). Developed by José Cediel-Becerra (Chevrette Lab, University of Florida).
+
+<details><summary>How it works</summary>
+
 <img src="images/gator_gc_alogorithm.png">
 
-GATOR-GC is a user-friendly algorithm designed for targeted exploration of gene clusters.
+</details>
 
-Paper: [Targeted genome mining with GATOR-GC maps the evolutionary landscape of biosynthetic diversity](https://doi.org/10.1093/nar/gkaf606) (Nucleic Acids Research, 2025). Originally developed by Jose Cediel-Becerra in the Chevrette Lab, University of Florida. Mantained/refactored by Jose Cediel-Becerra
+## What's new in 2.0
 
-> **Version 2.0** keeps the method and rebuilds the engine: genomes are indexed once, searches and deduplication make far fewer
-> passes over the data, long runs can be resumed, and window rules can combine proteins and HMM profiles with
-> `and / or / not`. Databases built with 1.x must be rebuilt. See [what changed](docs/migrating-from-1.x.md).
-> To reproduce the paper exactly, use the `v1.0.0` tag.
+- **Index once:** genomes are indexed once (SQLite + DIAMOND); searches and deduplication make far fewer passes over the data.
+- **Boolean window rules:** mix proteins and HMM profiles, e.g. `PF00668 and (pigC or pigG) and not(PF00109)`, with `cds(...)` for same-gene hits.
+- **Resumable:** `--resume` continues long runs where they stopped; re-run with another rule without searching again.
+- **Growing databases:** add genomes with `--update`, read `.gz`/`.xz` directly.
+- **Interactive figures:** hover, zoom and filter in HTML instead of static SVG.
+- **Easier to trust:** full log, `run_parameters.txt`, `--dry-run`, `--doctor`.
 
-## Features
-
-- **Targeted search:** find required and optional proteins in any kind of gene cluster.
-- **Protein and HMM queries:** FASTA proteins and HMM profiles (for example Pfam) can be mixed; windows can be defined by a Boolean rule such as `PF00668 and (pigC or pigG) and not(PF00109)`.
-- **Modular domain screening:** NRPS and PKS proteins are classified with antiSMASH HMM profiles (pyhmmer, in-process).
-- **Evolution-based windows:** a window is the region spanned by the required genes (maximum distance `-rd`), extended by `-we`.
-- **Dereplication:** identical windows are removed, with a record of which windows they represent. Several speed options for very large collections.
-- **GATOR focal scores:** a protein-aware score compares every window with every focal window.
-- **GATOR conservation and neighborhoods:** interactive figures (pan/zoom, tooltips, features table) with required/optional/other genes colour-coded and homology links between windows.
-- **Built for scale:** the genome index (SQLite) is built once; add genomes later without rebuilding; read `.gz`/`.xz` genomes directly; resume interrupted builds and runs; progress bars with ETA.
-- **Easy to troubleshoot:** a full log and a `run_parameters.txt` (versions, inputs, settings, results) for every run, `--dry-run`, and `--doctor` to check the installation.
+Databases built with 1.x must be rebuilt ([what changed](docs/migrating-from-1.x.md)). To reproduce the paper exactly, use the `v1.0.0` tag.
 
 ## Installation
 
 **With conda / mamba:**
 ```bash
-git clone https://github.com/chevrettelab/gator-gc.git && cd gator-gc/
+git clone -b v2 https://github.com/josecediel25/gator-gc.git && cd gator-gc/
 conda env create -f gator-gc_env.yml        # or: mamba env create -f gator-gc_env.yml
 conda activate gator-gc
 pip install .
@@ -63,8 +67,8 @@ Rules use antiSMASH-style syntax (`and`, `or`, `xor`, `not`, parentheses) plus `
 `cds(LANC_like and not Pkinase)` needs one gene that has a LanC-like hit and no kinase hit
 (see [docs/usage.md](docs/usage.md)).
 
-`-n` checks a rule and its roles in seconds before you commit to a long run. Add `--resume` to long runs: if they stop, repeat
-the same command and they continue; later you can try another rule or option on the saved search without searching again.
+- `-n` (dry run) checks a rule and its roles in seconds before a long run.
+- `--resume`: if a long run stops, repeat the same command and it continues; you can later try another rule or option on the saved search without searching again.
 
 ## Example
 
@@ -78,29 +82,11 @@ gator-gc -rq example/proteins/req.faa -op example/proteins/opt.faa -d output_nam
 ```
 
 Six putative regions containing the required genes (pigC, pigG and pigI) are found, within the default maximum distance of 86 kb between them (`-rd`) and extended by 10 kb (`-we`).
-The output folder `results/` contains:
-
-| Folder / file | Content |
-|---|---|
-| `windows_genbanks/` | one GenBank file per window and `gator_hits.tsv` (every hit with window, coordinates, identity, coverage, E-value) |
-| `presence_absence/` | per focal window: a window x gene table of presence (1) and absence (0), columns are locus tags of the focal window |
-| `gator_scores/` | the same tables with each gene weighted by a normal distribution (highest 1) and summed per window, normalized by the focal window: the **GATOR focal scores** |
-| `concatenated_scores/` | `concatenated_gfs.csv` with all focal scores and `clustermap_gfs.svg`, a heatmap with dendrogram |
-| `deduplication_data/` | which windows are identical (`unq_comp.tsv`) and the scores used to decide |
-| `gator_conservation_plots/`, `gator_conservation_tables/` | for each focal window, gene organization with transparency = conservation across windows (interactive HTML) and the numbers behind it |
-| `gator_neighborhoods_plots/` | for each focal window, all windows ordered by score (most similar first), flipped to the focal orientation, with homology links (interactive HTML) |
-| `gator_gc.log`, `run_parameters.txt` | the full process log and the record of the run |
+Every output file is described in [docs/outputs.md](docs/outputs.md). The heatmap of focal scores:
 
 <img src="example/results/concatenated_scores/clustermap_gfs.svg">
 
-Genes in the conservation figures are coloured by role: required (purple), optional (orange), other (green); red edges mark contig edges, and transparency shows how conserved the gene is among windows. Neighborhood figures:
-
-
-Version 2 writes the conservation and neighborhood figures as interactive HTML (hover a gene for its annotation, zoom, filter the table, click a link for its identity):
-
-<img src="images/hover_demo.gif" alt="Hovering genes in an interactive GATOR-GC neighborhood figure">
-
-Open the real files from `example/results/gator_conservation_plots/` and `example/results/gator_neighborhoods_plots/` in a browser.
+Genes are coloured by role: required (purple), optional (orange), other (green); red edges mark contig edges; transparency shows conservation among windows. The HTML figures are in `example/results/gator_conservation_plots/` and `example/results/gator_neighborhoods_plots/`: open them in a browser.
 
 ## Documentation
 
@@ -124,4 +110,3 @@ If you use GATOR-GC, please cite: Cediel-Becerra JDD, Cumsille A, Guerra S, Ding
 ## Authors and contact
 
 José Cediel-Becerra and Marc Chevrette. Please open an issue for problems, or write to José at jcedielbecerra@gmail.com.
-

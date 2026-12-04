@@ -2,6 +2,19 @@
 
 What a run writes, how to read it, and how to keep figures manageable on big data.
 
+## The results folder
+
+| Folder / file | Content |
+|---|---|
+| `windows_genbanks/` | one GenBank file per window and `gator_hits.tsv` (every hit with window, coordinates, identity, coverage, E-value) |
+| `presence_absence/` | per focal window: a window x gene table of presence (1) and absence (0), columns are locus tags of the focal window |
+| `gator_scores/` | the same tables with each gene weighted by a normal distribution (highest 1) and summed per window, normalized by the focal window: the **GATOR focal scores** |
+| `concatenated_scores/` | `concatenated_gfs.csv` with all focal scores and `clustermap_gfs.svg`, a heatmap with dendrogram |
+| `deduplication_data/` | which windows are identical (`unq_comp.tsv`) and the scores used to decide |
+| `gator_conservation_plots/`, `gator_conservation_tables/` | for each focal window, gene organization with transparency = conservation across windows (interactive HTML) and the numbers behind it |
+| `gator_neighborhoods_plots/` | for each focal window, all windows ordered by score (most similar first), flipped to the focal orientation, with homology links (interactive HTML) |
+| `gator_gc.log`, `run_parameters.txt` | the full process log and the record of the run |
+
 ## Hit statistics in `gator_hits.tsv`
 Every hit row now carries three more columns (before `window`):
 
