@@ -41,6 +41,29 @@ cached with their statistics (cache format v2: caches from earlier versions are 
 - Conservation and neighborhood figures are written only as interactive HTML (`*.html`: pan/zoom, tooltips, features
   table, copy FASTA); there is no SVG for them (export from the HTML). The clustered heatmap is still an SVG.
 
+### Inside an HTML figure
+
+- **Hover a gene** for its location, length, locus tag (`protein_id`), product, role, query, hit statistics, NRPS/PKS
+  domains, conservation and contig edge. **Hover a homology link** for the two genes it joins and their identity.
+- **Features table** (below the figure), one group per window; in neighborhood figures each group header shows the window's
+  Gator focal score (`focal window`, `GFS 0.72`, ...), in the same order as the figure. Columns:
+
+  | column | content |
+  |---|---|
+  | track | the window |
+  | query | the query (or queries) that hit the gene |
+  | role | `required`, `optional` (a query hit) or `neighbor` (any other gene of the window) |
+  | location, length | position in the window (bp, strand) and length |
+  | protein_id, product | locus tag and annotation from the GenBank file |
+  | identity %, query cover %, E-value | the best hit (lowest E-value) from `gator_hits.tsv`; HMM hits have no identity |
+  | NRPS/PKS | modular domains found by the NRPS/PKS screen |
+  | conservation % | how conserved the gene is among windows (weighted or unique, as set by `--conservation-plot`) |
+  | contig edge | the gene is within 500 bp of a contig end and may be truncated |
+
+- Every column sorts; `track`, `query`, `role` and `NRPS/PKS` have a filter: for example, role = `required` lines up the
+  required hits of all windows with their identity and E-value. **Click a row** to copy that protein as FASTA.
+  *Download Features Table* saves the table.
+
 ## Log and run-parameter files
 
 Each run writes two files into its output directory.

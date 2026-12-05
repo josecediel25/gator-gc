@@ -42,7 +42,7 @@ def test_figures_use_the_pygenomeviz_1x_api_and_font_fallback():
         assert plotting.FigureMaker._blend("#008423", 0) == "#ffffff" and plotting.FigureMaker._blend("#008423", 1) == "#008423"
         html = os.path.join(tempfile.mkdtemp(), "f.html"); open(html, "w").write("<html><head></head><body></body></html>")
         plotting.FigureMaker._widen_tooltips(html); plotting.FigureMaker._widen_tooltips(html)
-        text = open(html).read(); assert text.count("gator-tooltip-fix") == 1 and "max-width:none" in text and "</style></head>" in text
+        text = open(html).read(); assert text.count("gator-tooltip-fix") == 1 and "max-width:none" in text and text.index("</style>") < text.index("</head>")
         FM = plotting.FigureMaker
         gv_calls_ok = not any(c[0] == "feature" and c[1] in (" ", "  ") for c in calls)      # spacer tracks stay empty
         inches = lambda w, n: FM._bar_ratio(w, n, 0.5) * FM._figure_inches(n, 0.5)                # bar height in inches
@@ -166,3 +166,40 @@ const cols = [
     assert "<b>segment </b>" not in html and "<b>location </b>" in html and "<b>track </b>" in html
     assert 'targetFieldList = ["track", "type", "gene", "product"]' in html
     assert html.count('field: "segment", visible: false,') == 1
+
+
+def test_tooltips_and_features_table_show_query_role_and_hit_statistics():
+    import types
+    sys.modules.setdefault("pygenomeviz", types.SimpleNamespace(GenomeViz=object))
+    from gator_gc.core.config import GatorConfig
+    from gator_gc.core.models import CDSMeta
+    from gator_gc.output.plotting import FigureMaker
+    with tempfile.TemporaryDirectory() as d:
+        cfg = GatorConfig(db_dir="x", output_dir=d)
+        os.makedirs(os.path.dirname(cfg.hits_tsv))
+        with open(cfg.hits_tsv, "w") as fh:
+            fh.write("query_protein\tquery_type\tis_nrps\tis_pks\tstart_position\tend_position\tlocus\tgenome_contig_id\t"
+                     "identity_pct\tquery_cover_pct\tevalue\twindow\n")
+            fh.write("pigC\treq\tFalse\tFalse\t1\t9\tL1|_|g.gbk\tg.gbk|-|c\t55.2\t98.6\t1e-30\t1\n")
+            fh.write("pigX\treq\tFalse\tFalse\t1\t9\tL1|_|g.gbk\tg.gbk|-|c\t40.0\t70.0\t1e-05\t1\n")      # weaker second query
+            fh.write("PF00109\topt\tFalse\tFalse\t1\t9\tL2|_|g.gbk\tg.gbk|-|c\tNA\t80.0\t2e-12\t1\n")   # an HMM hit
+        fm = FigureMaker(cfg, types.SimpleNamespace(info={}), {"w": {"L1|_|g.gbk": 0.5}})
+        cds = lambda locus, q, hit, nrps=False, edge=False: CDSMeta(1, 9, 1, locus, "p", q, nrps, False, hit, edge)
+        t1 = fm._tooltip(cds("L1|_|g.gbk", "req", "pigC"))
+        assert t1 == {"Role": "required", "Query": "pigC, pigX", "Identity (%)": "55.2", "Query cover (%)": "98.6",
+                      "E-value": "1e-30", "Conservation": "50%"}                              # best hit: lowest E-value
+        t2 = fm._tooltip(cds("L2|_|g.gbk", "opt", "PF00109", nrps=True))
+        assert t2["Role"] == "optional" and "Identity (%)" not in t2 and t2["Query cover (%)"] == "80.0" and t2["NRPS/PKS"] == "NRPS"
+        t3 = fm._tooltip(cds("L3|_|g.gbk", None, None, edge=True))
+        assert t3["Role"] == "neighbor" and "Query" not in t3 and t3["Contig edge"].startswith("yes")
+
+        page = os.path.join(d, "f.html")
+        open(page, "w").write("<html><head></head><body></body></html>")
+        FigureMaker._widen_tooltips(page, None, {"window_1--A": "GFS 0.72"}, "conservation (weighted) %")
+        FigureMaker._widen_tooltips(page, None, {"window_1--A": "GFS 0.72"}, "conservation (weighted) %")
+        html = open(page).read()
+    assert html.count('id="gator-table"') == 1 and html.count("gator-tooltip-fix") == 1
+    assert '"window_1--A": "GFS 0.72"' in html and '"conservation (weighted) %"' in html
+    for field in ('"Query"', '"Role"', '"Identity (%)"', '"E-value"', '"NRPS/PKS"', '"Contig edge"'):
+        assert field in html
+    assert '["gene","type","pseudo","segment"]' in html                                  # hidden columns

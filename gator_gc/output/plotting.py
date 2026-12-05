@@ -62,6 +62,19 @@ class FigureMaker:
         for per_locus in conservation.values():
             for locus, v in per_locus.items():
                 self.opacity.setdefault(locus, v)
+        self.hit_stats = self._read_hit_stats(cfg.hits_tsv)
+
+    @staticmethod
+    def _read_hit_stats(path: str) -> Dict[str, List[Dict[str, str]]]:
+        """locus -> its rows of gator_hits.tsv (query, identity, coverage, E-value), for the tooltips and the table."""
+        out: Dict[str, List[Dict[str, str]]] = {}
+        if not path or not os.path.exists(path):
+            return out
+        import csv
+        with open(path, newline="") as fh:
+            for row in csv.DictReader(fh, delimiter="\t"):
+                out.setdefault(row.get("locus", ""), []).append(row)
+        return out
 
     # ------------------------------------------------------------------ driver
     def render_all(self, unique_windows: Set[str], heatmap: bool, conservation: bool, neighborhoods: bool) -> None:
@@ -186,7 +199,7 @@ class FigureMaker:
         kind = "gator_nrps_pks" if c.gator_nrps and c.gator_pks else "gator_nrps" if c.gator_nrps else "gator_pks"
         return f"[{c.gator_query}:{kind}] {c.product}"
 
-    _ROLE = {"req": "required query hit", "opt": "optional query hit"}
+    _ROLE = {"req": "required", "opt": "optional"}
 
     @staticmethod
     def _tag(c: CDSMeta) -> str:
@@ -196,15 +209,23 @@ class FigureMaker:
     def _tooltip(self, c: CDSMeta) -> Dict[str, str]:
         """Extra rows for the hover tip of the interactive HTML. Locus tag, product, position and strand are NOT
         repeated here: the viewer already shows them from the feature's qualifiers (protein_id, product, location)."""
-        tip = {"Role": self._ROLE.get(c.gator_query, "neighbor gene")}
-        if c.gator_hit:
-            tip["Query"] = str(c.gator_hit)
+        tip = {"Role": self._ROLE.get(c.gator_query, "neighbor")}
+        rows = self.hit_stats.get(c.locus, [])
+        names = sorted({r["query_protein"] for r in rows if r.get("query_protein")}) or ([str(c.gator_hit)] if c.gator_hit else [])
+        if names:
+            tip["Query"] = ", ".join(names)
+        stats = [r for r in rows if r.get("evalue") not in (None, "", "NA")]
+        if stats:                                          # the best hit (lowest E-value) when several queries hit the gene
+            best = min(stats, key=lambda r: float(r["evalue"]))
+            for key, col in (("Identity (%)", "identity_pct"), ("Query cover (%)", "query_cover_pct"), ("E-value", "evalue")):
+                if best.get(col) not in (None, "", "NA"):
+                    tip[key] = best[col]
         if c.gator_nrps or c.gator_pks:
-            tip["Modular"] = "/".join(k for k, f in (("NRPS", c.gator_nrps), ("PKS", c.gator_pks)) if f)
+            tip["NRPS/PKS"] = "/".join(k for k, f in (("NRPS", c.gator_nrps), ("PKS", c.gator_pks)) if f)
+        if c.locus in self.opacity:
+            tip["Conservation"] = f"{100 * self.opacity[c.locus]:.0f}%"
         if c.contig_edge:
             tip["Contig edge"] = "yes (within 500 bp of a contig end; gene may be truncated)"
-        if c.locus in self.opacity:
-            tip[f"Conservation ({self.cfg.conservation_plot})"] = f"{100 * self.opacity[c.locus]:.0f}%"
         return tip
 
     @staticmethod
@@ -293,6 +314,29 @@ var tag=cell('protein_id'),rec=SEQ[cell('track')+'|'+tag]||SEQ[tag];if(rec)copy(
 })();
 </script>"""
 
+    TABLE_JS = """<script id="gator-table">
+(function(){var GFS=__GFS__,CONS=__CONS__;
+function col(key,title,more){var d={title:title,field:"extra."+key,headerSort:true,sorter:"alphanum",minWidth:80};for(var k in more)d[k]=more[k];return d}
+function list(){return {headerFilter:"list",headerFilterParams:{valuesLookup:"active",clearable:true}}}
+function setup(t){
+["gene","type","pseudo","segment"].forEach(function(f){try{t.hideColumn(f)}catch(e){}});
+try{
+t.addColumn(col("Query","query",Object.assign({minWidth:110},list())),true,"location");
+t.addColumn(col("Role","role",Object.assign({minWidth:150},list())),true,"location");
+[["Contig edge","contig edge",{minWidth:110}],["Conservation",CONS,{}],["NRPS/PKS","NRPS/PKS",list()],
+ ["E-value","E-value",{sorter:"number"}],["Query cover (%)","query cover %",{sorter:"number"}],
+ ["Identity (%)","identity %",{sorter:"number"}]].forEach(function(c){t.addColumn(col(c[0],c[1],c[2]),false,"product")});
+}catch(e){if(window.console)console.warn("gator-gc table:",e)}
+if(GFS&&Object.keys(GFS).length){t.setGroupHeader(function(v,n){var s=GFS[v];
+return v+(s===undefined?"":' <span style="color:#555;margin-left:8px">'+s+'</span>')+' <span style="color:#d00;margin-left:8px">('+n+' genes)</span>'})}
+}
+function init(k){var ts=(window.Tabulator&&Tabulator.findTable)?Tabulator.findTable("#tabulator"):[];
+if(ts&&ts[0]){var t=ts[0];if(t.initialized){setup(t)}else{t.on("tableBuilt",function(){setup(t)})}return}
+if(k<200)setTimeout(function(){init(k+1)},50)}
+if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",function(){init(0)});else init(0);
+})();
+</script>"""
+
     @staticmethod
     def _drop_segment(html: str) -> str:
         """pygenomeviz shows each feature's and link's 'segment' (always 'seg1' here: one segment per track) in the
@@ -302,22 +346,25 @@ var tag=cell('protein_id'),rec=SEQ[cell('track')+'|'+tag]||SEQ[tag];if(rec)copy(
         return re.sub(r'(title:\s*"segment",\s*field:\s*"segment",)(?!\s*visible)', r"\1 visible: false,", html)
 
     @staticmethod
-    def _widen_tooltips(path: str, seqs: Optional[Dict[str, str]] = None) -> None:
+    def _widen_tooltips(path: str, seqs: Optional[Dict[str, str]] = None, gfs: Optional[Dict[str, str]] = None,
+                        conservation_title: str = "conservation") -> None:
         """Post-process a saved HTML figure: (1) tooltips (Tippy.js) are capped at 350 px, so long names overflow the dark
         box; let it grow to the longest string. (2) click a row of the features table to copy that protein as FASTA.
-        (3) no 'segment' rows or column."""
+        (3) no 'segment' rows or column. (4) the features table shows query, role, hit statistics, NRPS/PKS,
+        conservation and contig edge instead of gene/type/pseudo; ``gfs`` (track -> text) labels each window's group."""
         with open(path, encoding="utf-8") as fh:
             html = fh.read()
         html = FigureMaker._drop_segment(html)
-        if "gator-tooltip-fix" in html:
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(html)
-            return
-        extra = FigureMaker.TOOLTIP_CSS
-        if seqs:
-            data = json.dumps(seqs).replace("</", "<\\/")
-            extra += FigureMaker.COPY_JS.replace("__SEQ__", data)
-        html = html.replace("</head>", extra + "</head>", 1) if "</head>" in html else extra + html
+        extra = ""
+        if "gator-tooltip-fix" not in html:                     # each addition only once (safe to run again)
+            extra += FigureMaker.TOOLTIP_CSS
+            if seqs:
+                extra += FigureMaker.COPY_JS.replace("__SEQ__", json.dumps(seqs).replace("</", "<\\/"))
+        if "gator-table" not in html:
+            extra += (FigureMaker.TABLE_JS.replace("__GFS__", json.dumps(gfs or {}).replace("</", "<\\/"))
+                      .replace("__CONS__", json.dumps(conservation_title)))
+        if extra:
+            html = html.replace("</head>", extra + "</head>", 1) if "</head>" in html else extra + html
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(html)
 
@@ -344,11 +391,10 @@ var tag=cell('protein_id'),rec=SEQ[cell('track')+'|'+tag]||SEQ[tag];if(rec)copy(
                     out[f"{track}|{tag}"] = f">{tag} {c.product or ''} [{track}]\n{seq}\n".replace("  ", " ")
         return out
 
-    @staticmethod
-    def _save_html(gv, path: str, seqs: Optional[Dict[str, str]] = None) -> None:
+    def _save_html(self, gv, path: str, seqs: Optional[Dict[str, str]] = None, gfs: Optional[Dict[str, str]] = None) -> None:
         try:
             gv.savefig_html(path)
-            FigureMaker._widen_tooltips(path, seqs)
+            self._widen_tooltips(path, seqs, gfs, f"conservation ({self.cfg.conservation_plot}) %")
         except Exception as e:  # noqa: BLE001 - e.g. a pygenomeviz without savefig_html (needs 1.x)
             log.warning("Interactive HTML not written for %s: %s", os.path.basename(path), e)
         finally:
@@ -427,5 +473,10 @@ var tag=cell('protein_id'),rec=SEQ[cell('track')+'|'+tag]||SEQ[tag];if(rec)copy(
             for item in self._best_items(ranked[i], ranked[i + 1]).values():
                 self._add_link(gv, item, i, flips)
         self._colorbar(gv, len(ranked), len(ranked), 0.5)
+        own = self.scores.get(focal, {})
+        gfs = {self.windows.info[n].track_name: ("focal window" if n == focal else
+                                                 f"GFS {own[n]:.2f}" if isinstance(own.get(n), (int, float)) else "")
+               for n in ranked}
         self._save_html(gv, os.path.join(self.cfg.neighborhood_plots_dir, f"{info.track_name}_neighborhoods.html"),
-                        self._sequences([(self.windows.info[n].track_name, self.windows.info[n].cds) for n in ranked]))
+                        self._sequences([(self.windows.info[n].track_name, self.windows.info[n].cds) for n in ranked]),
+                        {k: v for k, v in gfs.items() if v})
