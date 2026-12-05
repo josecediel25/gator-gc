@@ -63,7 +63,24 @@ logs `[DIAMOND x s, parse+score y s]`. Use these on your real data to see what d
 
 ## Identical proteins are searched once
 
-Large collections contain the same protein many times (strains of one species, MIBiG copies). While indexing, every protein
+**Why it matters.** Public genome collections are highly redundant: one species can have thousands of sequenced strains,
+clinical and environmental isolates are re-sequenced, and reference sets (MIBiG, RefSeq/GenBank pairs) repeat genomes. Every
+copy of a protein used to be searched again, by the NRPS/PKS screen, by every `gator-gc` DIAMOND search and by every custom
+HMM search, and stored again in the DIAMOND database. Grouping identical proteins once, while indexing, removes that repeated
+work for the life of the database, without changing a single result:
+
+| 1,000 Actinobacteria genomes, 3.6 M proteins | every protein | identical proteins grouped |
+|---|---|---|
+| proteins searched | 3,615,341 | 2,314,691 (36% were copies) |
+| NRPS/PKS search | 78 s | 48-52 s |
+| DIAMOND database (`.dmnd`) | 1,234 MB | 791 MB |
+| `gator-gc` DIAMOND search | 2.3 s | 1.6 s |
+| NRPS/PKS proteins, `gator_hits.tsv`, windows, focal scores | - | identical |
+| cost: grouping after indexing | - | ~4-5 s |
+
+The share of copies usually grows with the collection (more genomes of the same species), so the saving grows too.
+
+**How.** While indexing, every protein
 gets a 128-bit fingerprint of its sequence; after indexing, proteins with the same fingerprint are grouped and the first one
 (smallest id) represents the group. Only representatives go into the NRPS/PKS search, the custom HMM searches and the DIAMOND
 database; their hits are then copied to every protein of the group (with the same statistics).

@@ -19,6 +19,8 @@ bugs that were fixed. The paper describes 1.0.0; to reproduce its results exactl
 
 ## New features
 
+* **Identical proteins searched once**: grouped while indexing; searches read one copy and share its hits (same results,
+  36% fewer proteins searched on 1,000 genomes; `--no-protein-dedup` to turn off) - [database](database.md#identical-proteins-are-searched-once)
 * **Rule language and HMM queries** (`-q`, `-rule`, `-ro`, Pfam-size libraries) - [usage](usage.md)
 * **Resume** long runs and builds, re-run with a different rule/options without searching again, `--force` - [resume](resume.md)
 * **Incremental databases**: `pre-gator-gc --update` and `--merge-shards` - [database](database.md)
@@ -32,6 +34,8 @@ bugs that were fixed. The paper describes 1.0.0; to reproduce its results exactl
 * `--doctor` (installation check), `--version`, `-n/--dry-run`
 
 ## Efficiency changes (1.x to 2.0)
+- Identical proteins are grouped once at indexing (parallel, hash-split fingerprint files) and searched once: smaller DIAMOND
+  database, faster NRPS/PKS, DIAMOND and HMM searches, identical results - [database](database.md#identical-proteins-are-searched-once).
 - Each genome GenBank is parsed **once** (was: once per window), and parsing stops when all needed contigs are found.
 - Deduplication no longer re-reads the whole protein FASTA every round: `FastaDB` keeps a byte-offset index
   (extract/subset = seek + copy). The subset DB + `makedb` are rebuilt only when a round actually removed windows.

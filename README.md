@@ -23,6 +23,11 @@ Paper: [Targeted genome mining with GATOR-GC maps the evolutionary landscape of 
 
 ## What's new in 2.0
 
+- **Identical proteins are searched once.** Genome collections repeat the same proteins over and over (strains of one
+  species, re-sequenced genomes, reference copies). `pre-gator-gc` groups them while indexing, and every later search reads
+  each sequence once and gives its hits to all the copies: **same hits, same E-values, same windows, less work**. In 1,000
+  Actinobacteria genomes, 36% of the proteins were copies: NRPS/PKS search 1.5x faster, DIAMOND database 36% smaller. The more
+  redundant the collection, the bigger the saving ([why and how](docs/database.md#identical-proteins-are-searched-once)).
 - **Index once:** genomes are indexed once (SQLite + DIAMOND); searches and deduplication make far fewer passes over the data.
 - **Boolean window rules:** mix proteins and HMM profiles, e.g. `PF00668 and (pigC or pigG) and not(PF00109)`, with `cds(...)` for same-gene hits.
 - **Resumable:** `--resume` continues long runs where they stopped; re-run with another rule without searching again.
@@ -49,6 +54,9 @@ GATOR-GC runs in two steps. **1. Index your genomes once** (GenBank files, plain
 ```bash
 pre-gator-gc -g genomes/ -o my_database -t 16          # writes my_database/my_database.dmnd and .gatordb
 ```
+
+Identical proteins are grouped on the way, so each distinct sequence is searched only once, now and in every later
+`gator-gc` run ([how and why](docs/database.md#identical-proteins-are-searched-once)).
 
 **2. Search for windows.** Simple mode: every `-rq` query must be present, `-op` queries are shown and scored:
 
