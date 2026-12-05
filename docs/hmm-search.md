@@ -10,7 +10,7 @@ per HMM file, E-value and database.
 
 ## Reproducible HMM E-values
 
-`-he` (gator-gc) and `-e` (the NRPS/PKS step of pre-gator-gc) filter on HMMER's *conditional domain E-value*:
+`-he` (gator-gc) and `-e` (the NRPS/PKS step of pre-gator-gc) filter on pyhmmer's *conditional domain E-value*:
 domain p-value x domZ, where domZ is the number of sequences reported by the whole search. Because the search is split
 into blocks run on several threads, each block only sees its own count. The code therefore collects every block's
 reported-sequence count and domain p-values and applies the threshold once, with the global domZ. The hit list is

@@ -87,9 +87,9 @@ database; their hits are then copied to every protein of the group (with the sam
 
 The results are the same as searching every protein:
 
-* HMMER and DIAMOND score a sequence the same way whatever else is in the database.
+* pyhmmer and DIAMOND score a sequence the same way whatever else is in the database.
 * E-values keep the size of the whole collection: Z = every protein for pyhmmer, `--dbsize` = every residue for DIAMOND.
-* HMMER's domain E-values depend on how many sequences were reported; a reported representative counts once per copy.
+* pyhmmer's domain E-values depend on how many sequences were reported; a reported representative counts once per copy.
 * A DIAMOND `-k` limit is applied after the hits are copied, so it keeps the best hits per query as before (only ties between
   identical proteins can be chosen differently).
 
