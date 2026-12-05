@@ -1,0 +1,128 @@
+"""Conservation and neighborhood figures."""
+import os
+import sys
+import tempfile
+from gator_gc.core.config import GatorConfig
+from helpers import _strict_pygenomeviz_stub
+
+
+def test_figures_use_the_pygenomeviz_1x_api_and_font_fallback():
+    import importlib
+    from gator_gc.core.models import CDSMeta, Homology, WindowInfo, WindowSet
+    stub, calls = _strict_pygenomeviz_stub()
+    import types
+    saved = {k: sys.modules.get(k) for k in ("pygenomeviz", "gator_gc.output.plotting", "Bio", "Bio.SeqFeature")}
+    bio, seqf = types.ModuleType("Bio"), types.ModuleType("Bio.SeqFeature")          # Biopython is not installed in the test sandbox
+    class SimpleLocation:
+        def __init__(self, start, end, strand=None): self.start, self.end, self.strand = start, end, strand
+    class SeqFeature:
+        def __init__(self, location, type="", qualifiers=None): self.location, self.type, self.qualifiers = location, type, qualifiers
+    seqf.SeqFeature, seqf.SimpleLocation, bio.SeqFeature = SeqFeature, SimpleLocation, seqf
+    sys.modules.update({"Bio": bio, "Bio.SeqFeature": seqf})
+    sys.modules["pygenomeviz"] = stub; sys.modules.pop("gator_gc.output.plotting", None)
+    try:
+        plotting = importlib.import_module("gator_gc.output.plotting")
+        import matplotlib
+        assert matplotlib.rcParams["font.family"] == ["sans-serif"] and "Arial" in matplotlib.rcParams["font.sans-serif"]
+        mk = lambda n, q: CDSMeta(10 * n, 10 * n + 8, 1, f"l{n}", "prod", q, False, False, "h" if q else None, False, n)
+        wa = WindowInfo("window_1--A.gbff", 100, [mk(1, "req"), mk(2, None), mk(3, "opt")])
+        wb = WindowInfo("window_2--B.gbff", 100, [mk(4, "req"), mk(5, None)])
+        ws = WindowSet(info={wa.name: wa, wb.name: wb})
+        with tempfile.TemporaryDirectory() as d:
+            cfg = GatorConfig(db_dir="x", output_dir=d, threads=1)
+            hom = Homology(wa.track_name, wb.track_name, "l1", False, False, 10, 18, 1, 1, 3, 40, 48, 1, 1, 3, 100, 100, 50.0)
+            fm = plotting.FigureMaker(cfg, ws, {wa.name: {"l1": 1.0}}, links={wa.name: {wb.name: [hom]}},
+                                      hits={"l1": {"l4"}}, ranked={wa.name: [wa.name, wb.name]})
+            fm.render_all({wa.name}, heatmap=False, conservation=True, neighborhoods=True)
+            assert os.path.exists(os.path.join(cfg.conservation_plots_dir, "window_1--A.html"))
+            assert os.path.exists(os.path.join(cfg.neighborhood_plots_dir, "window_1--A_neighborhoods.html"))
+            assert not [f for r, _, fs in os.walk(d) for f in fs if f.endswith(".svg")]
+        kinds = [c[0] for c in calls]
+        assert "link" in kinds and "colorbar" in kinds and "sublabel" in kinds and kinds.count("scale_bar") == 2
+        assert plotting.FigureMaker._blend("#008423", 0) == "#ffffff" and plotting.FigureMaker._blend("#008423", 1) == "#008423"
+        html = os.path.join(tempfile.mkdtemp(), "f.html"); open(html, "w").write("<html><head></head><body></body></html>")
+        plotting.FigureMaker._widen_tooltips(html); plotting.FigureMaker._widen_tooltips(html)
+        text = open(html).read(); assert text.count("gator-tooltip-fix") == 1 and "max-width:none" in text and "</style></head>" in text
+        FM = plotting.FigureMaker
+        gv_calls_ok = not any(c[0] == "feature" and c[1] in (" ", "  ") for c in calls)      # spacer tracks stay empty
+        ab = lambda w, n: FM._bar_ratio(w, n, 0.5) * 0.5 * n                                           # absolute bar height, inches
+        assert ab(1, 3) < ab(2, 2) < ab(5, 5) < ab(10, 10) and FM._bar_ratio(2, 2, 0.5) <= 0.9        # grows with the windows
+        assert gv_calls_ok
+        from gator_gc.data.gatordb import GatorDB
+        dbp = os.path.join(tempfile.mkdtemp(), "t.gatordb"); gdb = GatorDB(dbp, create=True)
+        gid = gdb.add_genome("g", "p", 1); cid = gdb.add_contig(gid, "c", 100, 0, 1)
+        gdb.add_cds(cid, [(i, i + 9, 1, f"l{i}", "prod", f"SEQ{i}") for i in range(1, 6)]); gdb.finalize(n_cds=5)
+        fm2 = plotting.FigureMaker(GatorConfig(db_dir="x", output_dir="y"), ws, {}, db_path=dbp)
+        seqs = fm2._sequences([(wa.track_name, wa.cds)])
+        assert seqs[f"{wa.track_name}|l1"].startswith(">l1 prod") and seqs[f"{wa.track_name}|l1"].endswith("SEQ1\n")
+        open(html, "w").write("<html><head></head><body></body></html>"); text = ""
+        plotting.FigureMaker._widen_tooltips(html, seqs); text = open(html).read()
+        assert "gator-copy" in text and "SEQ1" in text and "tabulator-field" in text
+        assert any(c[0] == "feature" and c[2] == "" for c in calls)         # unlabeled features get "" (never None)
+        feats = [c for c in calls if c[0] == "feature" and "qualifiers" in c[3]]
+        assert feats and all({"protein_id", "product"} <= set(c[3]["qualifiers"]) for c in feats)
+        assert len([c for c in feats if c[1] == wa.track_name]) == 3 * 2            # one feature per gene (3 genes, 2 figures): no white duplicates
+        assert any("Contig edge" in c[3]["extra_tooltip"] for c in feats) is False   # no edge genes in this fixture
+        tips = [c[3]["extra_tooltip"] for c in calls if c[0] == "feature" and "extra_tooltip" in c[3]]
+        assert tips and all("Role" in t and not ({"Locus tag", "Product", "Position"} & set(t)) for t in tips)
+    finally:
+        for k, v in saved.items():
+            if v is None: sys.modules.pop(k, None)
+            else: sys.modules[k] = v
+
+
+def test_figures_at_scale_neighbor_cap_and_heatmap_limit():
+    import importlib
+    from gator_gc.core.models import CDSMeta, WindowInfo, WindowSet
+    stub, calls = _strict_pygenomeviz_stub()
+    saved = {k: sys.modules.get(k) for k in ("pygenomeviz", "gator_gc.output.plotting")}
+    sys.modules["pygenomeviz"] = stub; sys.modules.pop("gator_gc.output.plotting", None)
+    try:
+        plotting = importlib.import_module("gator_gc.output.plotting")
+        mk = lambda n: CDSMeta(10 * n, 10 * n + 8, 1, f"l{n}", "p", None, False, False, None, False, n)
+        wins = [WindowInfo(f"window_{i}--G{i}.gbff", 100, [mk(i)]) for i in (1, 2, 3)]
+        ws = WindowSet(info={w.name: w for w in wins})
+        with tempfile.TemporaryDirectory() as d:
+            cfg = GatorConfig(db_dir="x", output_dir=d, threads=1, max_neighbors=1, max_heatmap=2)
+            fm = plotting.FigureMaker(cfg, ws, {}, ranked={wins[0].name: [w.name for w in wins]})
+            fm.neighborhood_plots({wins[0].name})
+            tracks = {c[1] for c in calls if c[0] == "feature"}
+            assert tracks == {wins[0].track_name, wins[1].track_name}, tracks     # focal + 1 neighbor, not the third
+            csv = os.path.join(d, "c.csv")
+            rows = ["Gator Window,Gator Focal Window,Gator Focal Score"] + [f"w{i}.gbff,w{j}.gbff,0.5" for i in range(3) for j in range(3)]
+            open(csv, "w").write("\n".join(rows))
+            fm.clustermap(csv, os.path.join(d, "h.svg"))
+            assert not os.path.exists(os.path.join(d, "h.svg"))                    # 3 windows > --max-heatmap 2
+    finally:
+        for k, v in saved.items():
+            if v is None: sys.modules.pop(k, None)
+            else: sys.modules[k] = v
+
+
+def test_neighborhood_figures_list_every_unique_window():
+    import gator_gc.workflow.pipeline as pl
+    from gator_gc.output.tables import TableWriter
+    with tempfile.TemporaryDirectory() as d:
+        cfg = GatorConfig(db_dir=d, output_dir=d, threads=1)
+        os.makedirs(cfg.concatenated_dir)
+        open(cfg.concatenated_gfs, "w").write("Gator Focal Window,Gator Window,Gator Focal Score\nA.win,A.win,1.0\nA.win,B.win,0.5\n")
+        ranked, scores = TableWriter(cfg).read_concatenated()
+        assert ranked == {"A.win": ["A.win", "B.win"]}                      # C shares nothing with A: not in the table
+        class W: info = {n: 1 for n in ("A.win", "B.win", "C.win")}
+        class D: unique_windows = {"A.win", "B.win", "C.win"}; conservation = links = hits = None
+        p = pl.GatorPipeline.__new__(pl.GatorPipeline)
+        p.cfg, p.windows, p.dedup, p.tables, p.final_windows = cfg, W, D, TableWriter(cfg), [1, 2, 3]
+        got = {}
+        class FM:
+            def __init__(s, cfg, w, c, l, h, ranked, scores, db_path=None): got.update(ranked)
+            def render_all(s, *a, **k): pass
+        import types
+        fake = types.ModuleType("gator_gc.output.plotting"); fake.FigureMaker = FM
+        saved = sys.modules.get("gator_gc.output.plotting"); sys.modules["gator_gc.output.plotting"] = fake
+        p.db = type("X", (), {"path": ""})()
+        try:
+            p.make_figures()
+        finally:
+            if saved is None: del sys.modules["gator_gc.output.plotting"]
+            else: sys.modules["gator_gc.output.plotting"] = saved
+        assert got["A.win"] == ["A.win", "B.win", "C.win"] and got["C.win"][0] == "C.win" and len(got["C.win"]) == 3

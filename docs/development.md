@@ -15,7 +15,8 @@ gator_gc/
 ├── output/      tables.py · plotting.py (HTML figures, heatmap) · report.py (run_parameters.txt)
 ├── workflow/    pipeline.py (GatorPipeline) · pre_pipeline.py (PreGatorPipeline) · dedup.py · checkpoint.py (--resume)
 └── flat/        bundled modular_domains.hmmdb (antiSMASH NRPS/PKS profiles)
-tests/           pytest suite (no external programs needed)
+tests/           pytest suite (no external programs needed): test_rules, test_windows, test_scoring_dedup, test_database, test_hmm_search,
+                 test_resume, test_logging, test_figures; shared builders in helpers.py, importable fakes in fakes.py
 docs/            user documentation
 example/         small inputs for a first run
 ```
