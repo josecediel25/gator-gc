@@ -107,7 +107,7 @@ def _fake_pre_env():
             if getattr(FakeDiamond, "fail", False):
                 raise RuntimeError("makedb boom")
             open(db, "wb").write(open(fasta, "rb").read()); made.append(os.path.basename(db)); return db
-        def makedb_stream(self, proteins, db):
+        def makedb_stream(self, proteins, db, on_start=None):
             if getattr(FakeDiamond, "fail", False):
                 raise RuntimeError("makedb boom")
             if getattr(FakeDiamond, "no_pipe", False):

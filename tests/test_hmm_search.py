@@ -234,6 +234,8 @@ def test_blocks_are_read_and_parsed_one_at_a_time_while_the_searches_run_in_para
             with lock:
                 state["now"] -= 1
             return 1, b">1\nM\n"
+        def copies_in(self, lo, hi, own=True):
+            return {}
     state, lock = {"now": 0, "peak": 0}, threading.Lock()
     saved = hm._digital_block; hm._digital_block = lambda text, n: n
     try:

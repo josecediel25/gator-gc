@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -14,7 +15,7 @@ from typing import List
 from ..core.config import NRPS, PKS, genome_id, modular_domains_hmmdb
 from ..core.exceptions import ExternalToolError, GatorError
 from ..data.fileio import create_directory, list_genomes
-from ..data.gatordb import GatorDB
+from ..data.gatordb import GatorDB, fingerprint
 from ..search.hmm_search import file_digest, pyhmmer_available
 from ..core.procs import close_pool, make_pool
 from ..data.indexing import IndexedGenome, index_genome
@@ -38,6 +39,7 @@ class PreConfig:
     update: bool = False                # append the -g genomes to the existing database in -o (new delta DIAMOND shard)
     resume: bool = False                # build: commit per batch and continue an interrupted build on re-run
     merge_shards: bool = False          # fold the delta shards back into one main DIAMOND database
+    dedup: bool = True                  # search each distinct protein sequence once (identical proteins share the hits)
     verbose: bool = False
     command_line: str = ""
 
@@ -68,6 +70,8 @@ class PreGatorPipeline:
         self._base_cds = self._base_res = 0         # proteins / residues committed by earlier sessions of a --resume build
         self.shard_name = ""
         self.n_skipped_existing = 0
+        self.dedup = False                          # fingerprints are being recorded in this run
+        self.n_dup = self.dup_residues = 0          # identical copies found (this build, or this update's new proteins)
 
     def run(self) -> None:
         cfg = self.cfg
@@ -156,12 +160,19 @@ class PreGatorPipeline:
             self.faa_path = os.path.join(cfg.output_dir, f"{self.shard_name}.faa")
             dmnd = os.path.join(cfg.output_dir, f"{self.shard_name}.dmnd")
             first_id = db._next_id
+            self.dedup = cfg.dedup and db.dedup_active()        # a database built without grouping stays that way
+            if self.dedup:
+                db.start_fingerprints()
             try:
                 with self.timer.stage("index new genomes"):
                     n_cds = self.n_cds = self.index_genomes(new, db)
                 self.n_indexed = len(new) - len(self.failed)
                 if n_cds == 0:
                     raise GatorError("No protein sequences were extracted from the new genomes.")
+                if self.dedup:
+                    with self.timer.stage("group identical proteins"):
+                        self.n_dup, self.dup_residues = db.deduplicate(first_id)
+                    self._log_dedup()
                 with self.timer.stage("modular domains (NRPS/PKS)"):
                     self.classify_modular(db, first_id)
                 with self.timer.stage("DIAMOND makedb (delta)"):
@@ -236,10 +247,23 @@ class PreGatorPipeline:
             todo = [t for t in tasks if t[1] not in known]
             log.info("Resuming the interrupted build: %d of %d genome files are already indexed", len(tasks) - len(todo), len(tasks))
             self._load_build_totals(db, state)
+            self.dedup = cfg.dedup and state.get("build_dedup") == "1"
+            if cfg.dedup and not self.dedup:
+                log.info("This build was started without protein fingerprints: identical proteins are not grouped (every protein is searched)")
+            if self.dedup and state.get("stage_dedup") and todo:
+                db.close()
+                raise GatorError("New genome files were given after this build had finished indexing; resume it with the original "
+                                 "files, then add the new ones with --update.")
+            if self.dedup and not state.get("stage_dedup"):
+                db.start_fingerprints()
         else:
             db = GatorDB(cfg.gatordb, create=True, durable=cfg.resume)
+            self.dedup = cfg.dedup
+            if self.dedup:
+                db.start_fingerprints()
             if cfg.resume:
                 db.set_meta("build_skip_compound", int(cfg.skip_compound))
+                db.set_meta("build_dedup", int(self.dedup))
                 db.commit()
             todo = tasks
         try:
@@ -256,18 +280,53 @@ class PreGatorPipeline:
                 raise GatorError("No protein sequences were extracted; check the GenBank files (CDS with locus_tag/protein_id).")
             log.info("Indexing complete: %d genome files, %d proteins (%d residues) in %s",
                      self.n_indexed, self.n_cds, self.n_residues, os.path.basename(cfg.gatordb))
-            if resumed and state.get("stage_modular"):
-                self.n_modular = db.con.execute("SELECT COUNT(*) FROM modular").fetchone()[0]
-                log.info("NRPS/PKS classification was already done (%d proteins)", self.n_modular)
-            else:
-                self._stage = "NRPS/PKS classification"
-                with self.timer.stage("modular domains (NRPS/PKS)"):
-                    self.classify_modular(db)
+            if self.dedup:
+                if resumed and state.get("stage_dedup"):
+                    meta = db.meta()
+                    self.n_dup, self.dup_residues = int(meta.get("n_dup") or 0), int(meta.get("n_dup_residues") or 0)
+                else:
+                    self._stage = "grouping identical proteins"
+                    with self.timer.stage("group identical proteins"):
+                        self.n_dup, self.dup_residues = db.deduplicate()
+                        if cfg.resume:
+                            db.set_meta("stage_dedup", 1)          # committed together with the groups
+                        db.commit()
+                self._log_dedup()
             part = os.path.join(cfg.output_dir, f"{cfg.name}.part.dmnd")        # a half-written .dmnd never carries the final name
-            self._stage = "DIAMOND makedb"
-            with self.timer.stage("DIAMOND makedb"):
-                self._makedb(db, part)
-            os.replace(part, cfg.dmnd)
+            need_makedb = not (resumed and state.get("stage_makedb") and os.path.exists(cfg.dmnd))
+            need_modular = not (resumed and state.get("stage_modular"))
+            bg = None
+            if need_makedb and need_modular and cfg.threads > 1:      # the two do not depend on each other: overlap them
+                bg = _BackgroundMakedb(self, part)
+                bg.start()
+            try:
+                if not need_modular:
+                    self.n_modular = db.con.execute("SELECT COUNT(*) FROM modular").fetchone()[0]
+                    log.info("NRPS/PKS classification was already done (%d proteins)", self.n_modular)
+                else:
+                    self._stage = "NRPS/PKS classification" + (" (DIAMOND makedb running alongside)" if bg else "")
+                    with self.timer.stage("modular domains (NRPS/PKS)"):
+                        self.classify_modular(db)
+                if need_makedb:
+                    self._stage = "DIAMOND makedb"
+                    if bg is not None:
+                        with self.timer.stage("DIAMOND makedb (finishing the background build)"):
+                            bg.finish()
+                    else:
+                        with self.timer.stage("DIAMOND makedb"):
+                            self._makedb(db, part)
+                    os.replace(part, cfg.dmnd)
+                    if cfg.resume:
+                        db.set_meta("stage_makedb", 1)        # a later resume keeps the finished .dmnd
+                        db.commit()
+                else:
+                    log.info("DIAMOND database was already built (%s)", os.path.basename(cfg.dmnd))
+            except BaseException:
+                if bg is not None:
+                    bg.cancel()
+                if os.path.exists(part):
+                    os.remove(part)
+                raise
             db.con.execute("DELETE FROM meta WHERE key LIKE 'build_n_%'")          # the running totals are only for --resume
             with self.timer.stage("finalize the database (indexes, statistics)"):
                 db.finalize(version="1.0.0", evalue=cfg.evalue, skip_compound=int(cfg.skip_compound),
@@ -303,23 +362,29 @@ class PreGatorPipeline:
             log.warning("%d genome file(s) were skipped because of errors: %s", len(self.failed), ", ".join(self.failed))
         log.info("Database ready: %s and %s", cfg.dmnd, cfg.gatordb)
 
-    def _makedb(self, db: GatorDB, out: str, first_id: int = 0) -> None:
+    def _makedb(self, db: GatorDB, out: str, first_id: int = 0, stop: "threading.Event | None" = None, on_start=None) -> None:
         """Build a DIAMOND database from the .gatordb proteins (from ``first_id``). The proteins are piped into
         ``diamond makedb`` (no FASTA file, so no third copy of the sequences on disk); with --keep-faa, or if the pipe fails,
         a FASTA file is written and used instead."""
         cfg = self.cfg
         diamond = Diamond(cfg.threads, 2, 0)
         if not cfg.keep_faa:
+            chunks = db.fasta_chunks(first_id) if stop is None else _until_stopped(db.fasta_chunks(first_id), stop)
             try:
-                diamond.makedb_stream(db.fasta_chunks(first_id), out)
+                if on_start is None:
+                    diamond.makedb_stream(chunks, out)
+                else:
+                    diamond.makedb_stream(chunks, out, on_start=on_start)
                 return
             except ExternalToolError as e:
+                if stop is not None and stop.is_set():
+                    raise
                 log.warning("Piping the proteins into diamond makedb failed (%s); retrying with a temporary FASTA file",
                             str(e).splitlines()[0])
                 if os.path.exists(out):
                     os.remove(out)
         with open(self.faa_path, "w") as fh:
-            for pid, seq in db.iter_proteins(first_id):
+            for pid, seq in db.iter_proteins(first_id, representatives=True):
                 fh.write(f">{pid}\n{seq}\n")
         diamond.makedb(self.faa_path, out)
 
@@ -430,14 +495,25 @@ class PreGatorPipeline:
         for c in g.contigs:
             cid = db.add_contig(gid, c.name, c.length, c.byte_offset, c.nbytes)
             ids = db.add_cds(cid, c.cds)
-            for cds_id, row in zip(ids, c.cds):
+            fps = getattr(c, "fps", None) or [None] * len(c.cds)        # (made by the worker; computed here if missing)
+            prints = []
+            for cds_id, row, fp in zip(ids, c.cds, fps):
                 seq = row[5]
                 if seq:
                     self.n_residues += len(seq)
                     if faa is not None:
                         faa.write(f">{cds_id}\n{seq}\n")          # header = integer id; the .gatordb maps it to everything else
+                    if self.dedup:
+                        prints.append((cds_id, fp or fingerprint(seq), len(seq)))
                     n += 1
+            if prints:
+                db.add_fingerprints(prints)
         return n
+
+    def _log_dedup(self) -> None:
+        searched = self.n_cds - self.n_dup
+        log.info("Identical proteins: %d of %d are copies of another protein (%.1f%%); searches read %d distinct proteins and "
+                 "copy their hits to the copies", self.n_dup, self.n_cds, 100.0 * self.n_dup / max(self.n_cds, 1), searched)
 
     def classify_modular(self, db: GatorDB, first_id: int = 0) -> None:
         """Which database proteins (from ``first_id``) are full NRPS (C+A) and/or PKS (KS+AT)? Stored as a small SQL table.
@@ -445,14 +521,15 @@ class PreGatorPipeline:
         cfg = self.cfg
         log.info("Searching NRPS/PKS modular domains (pyhmmer)")
         total, residues = (self.n_cds, self.n_residues) if first_id == 0 else db.protein_stats(first_id)
+        searched, residues = total - self.n_dup, residues - self.dup_residues      # (copies of identical proteins are not read)
         ck, start = None, first_id
         if cfg.resume and not cfg.update and first_id == 0:      # a build that can be resumed also saves the progress of this long search
             ck = ModularCheckpoint(db, f"{cfg.evalue:g}|{file_digest(modular_domains_hmmdb())}|{total}")
             if ck.n_done:
                 start = ck.done_id + 1
-                log.info("Resuming the NRPS/PKS search: %d of %d proteins (%.1f%%) were already searched", ck.n_done, total,
-                         100.0 * ck.n_done / total)
-        hits = modular_protein_hits(db, start, total, residues, cfg.evalue, cfg.threads, ck)
+                log.info("Resuming the NRPS/PKS search: %d of %d proteins (%.1f%%) were already searched", ck.n_done, searched,
+                         100.0 * ck.n_done / max(searched, 1))
+        hits = modular_protein_hits(db, start, total, residues, cfg.evalue, cfg.threads, ck, searched=searched)
         rows = [(int(p), NRPS <= d, PKS <= d) for p, d in hits.items() if NRPS <= d or PKS <= d]
         db.add_modular(rows)
         if ck is not None:
@@ -462,3 +539,58 @@ class PreGatorPipeline:
         db.commit()
         self.n_modular = len(rows)
         log.info("%d NRPS/PKS proteins found", len(rows))
+
+
+class _Stopped(Exception):
+    """The background diamond makedb was asked to stop."""
+
+
+def _until_stopped(chunks, stop):
+    for chunk in chunks:
+        if stop.is_set():
+            raise _Stopped()
+        yield chunk
+
+
+class _BackgroundMakedb:
+    """``diamond makedb`` in a thread while the NRPS/PKS search runs (it only reads committed proteins, through its own
+    read-only connection). :meth:`finish` waits for it and re-raises its error; :meth:`cancel` stops it (the diamond
+    process is killed, the partial file is removed by the caller)."""
+
+    def __init__(self, pipe: "PreGatorPipeline", out: str) -> None:
+        self.pipe, self.out = pipe, out
+        self.stop, self.error, self.proc, self.seconds = threading.Event(), None, None, 0.0
+        self.thread = threading.Thread(target=self._run, name="diamond-makedb", daemon=True)
+
+    def start(self) -> None:
+        log.info("DIAMOND makedb runs in the background during the NRPS/PKS search")
+        self.thread.start()
+
+    def _run(self) -> None:
+        t0 = time.time()
+        try:
+            reader = GatorDB.reader(self.pipe.cfg.gatordb)
+            try:
+                self.pipe._makedb(reader, self.out, stop=self.stop, on_start=self._started)
+            finally:
+                reader.close()
+            self.seconds = time.time() - t0
+            log.info("DIAMOND makedb finished in the background in %s", format_seconds(self.seconds))
+        except BaseException as e:  # noqa: BLE001 - handed to the main thread by finish()
+            self.error = e
+
+    def _started(self, proc) -> None:
+        self.proc = proc
+        if self.stop.is_set():
+            proc.kill()
+
+    def finish(self) -> None:
+        self.thread.join()
+        if self.error is not None:
+            raise self.error
+
+    def cancel(self) -> None:
+        self.stop.set()
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.kill()
+        self.thread.join(timeout=60)

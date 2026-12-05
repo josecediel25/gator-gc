@@ -6,6 +6,10 @@ Faster, smaller and easier to run; same method. **Databases built with 1.x must 
 See [docs/migrating-from-1.x.md](docs/migrating-from-1.x.md) for the full list.
 
 ### Changed
+- Fixed: a run could occasionally hang at exit after a failure or Ctrl-C (a stopped worker process could not exit). Workers now die at once when stopped and no longer inherit the parent's pool bookkeeping. SQLite's sorter uses up to 8 helper threads for the big sorts.
+- New `.gatordb` files use 64 KB SQLite pages (measured on 1,000 genomes: storing 33% faster, grouping and final indexes about 20% faster, file 6% smaller). Existing databases are unchanged.
+- `pre-gator-gc` builds the DIAMOND database in the background while the NRPS/PKS search runs (normal builds with `-t` > 1); a `--resume` keeps a finished `.dmnd`.
+- Identical proteins are searched once: `pre-gator-gc` groups identical sequences while indexing; the NRPS/PKS search, custom HMM searches and the DIAMOND database use one protein per group and copy the hits (same results; `--no-protein-dedup` to search everything). Big sorts now spill to files next to the database instead of memory.
 - pyhmmer searches (NRPS/PKS in `pre-gator-gc`, custom HMMs in `gator-gc`): every thread reads and parses its own range of proteins from the database, instead of one reader feeding all threads; blocks are 16 M residues. `diamond makedb` receives FASTA text built by SQLite in large chunks instead of one write per protein.
 
 ### Added

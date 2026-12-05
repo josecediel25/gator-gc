@@ -45,6 +45,9 @@ def build_parser() -> argparse.ArgumentParser:
     o.add_argument("--skip-compound", action="store_true", dest="skip_compound",
                    help="Leave spliced (join) CDS out of the protein database, as pre-gator-gc 1.0 did. "
                         "Default: include them when they have a /translation (eukaryotes).")
+    o.add_argument("--no-protein-dedup", action="store_false", dest="dedup",
+                   help="Search every protein. Default: identical protein sequences are found while indexing and only one of\n"
+                        "each is searched (NRPS/PKS, custom HMMs, DIAMOND); the others get the same hits. Same results, less work.")
     o.add_argument("--resume", action="store_true",
                    help="Make a long build restartable: every batch of genomes is committed to the database durably. If the run\n"
                         "stops, repeat the SAME command with --resume and it continues with the genomes not yet indexed.\n"
@@ -76,7 +79,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
     print(DESCRIPTION)
     clock = Stopwatch()
     cfg = PreConfig(genomes=a.g, output_dir=a.o, batch_size=a.b, evalue=a.e, threads=a.t,
-                    keep_faa=a.keep_faa, skip_compound=a.skip_compound, update=a.update, resume=a.resume, merge_shards=a.merge_shards, verbose=a.v,
+                    keep_faa=a.keep_faa, skip_compound=a.skip_compound, dedup=a.dedup, update=a.update, resume=a.resume, merge_shards=a.merge_shards, verbose=a.v,
                     command_line=shlex.join(["pre-gator-gc"] + (list(argv) if argv is not None else sys.argv[1:])))
     try:
         PreGatorPipeline(cfg).run()

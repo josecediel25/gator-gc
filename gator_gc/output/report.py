@@ -221,6 +221,7 @@ def pre_parameters_text(pipe, files: Optional[List[str]] = None) -> str:
     _section(lines, "Options")
     _kv(lines, "Restartable build (--resume)", "on" if cfg.resume and not cfg.update else "off")
     _kv(lines, "Keep protein FASTA", cfg.keep_faa)
+    _kv(lines, "Group identical proteins", "on" if getattr(cfg, "dedup", True) else "off (--no-protein-dedup)")
     _kv(lines, "Verbose console (-v)", cfg.verbose)
     return "\n".join(lines) + "\n"
 
@@ -239,6 +240,8 @@ def pre_results_text(pipe, status: str) -> str:
         _kv(lines, "Genomes already in the database (skipped)", getattr(pipe, "n_skipped_existing", 0))
         _kv(lines, "Delta DIAMOND database", getattr(pipe, "shard_name", "") or "none (nothing added)")
     _kv(lines, "CDS with protein", getattr(pipe, "n_cds", "?"))
+    if getattr(pipe, "dedup", False):
+        _kv(lines, "Identical copies (not searched)", getattr(pipe, "n_dup", 0))
     _kv(lines, "NRPS/PKS proteins", getattr(pipe, "n_modular", "?"))
     for label, path in (("DIAMOND database", cfg.dmnd), ("Genome index", cfg.gatordb)):
         _kv(lines, label, f"{path}  ({_size(path)})")

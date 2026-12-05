@@ -355,7 +355,7 @@ def test_pre_gator_resumes_the_nrps_pks_search_where_it_stopped():
             mk = lambda: pp.PreGatorPipeline(pp.PreConfig(genomes=[gd], output_dir=out, threads=1, batch_size=2, resume=True))
             calls = []
 
-            def search(db, first_id, total, residues, evalue, threads, checkpoint=None):
+            def search(db, first_id, total, residues, evalue, threads, checkpoint=None, searched=None):
                 ids = [i for i, _ in db.iter_proteins(first_id)]; calls.append((ids, checkpoint.n_done if checkpoint else None))
                 half = ids[: len(ids) // 2]
                 if len(calls) == 1:                                              # first run: searches half of the proteins, then is stopped
@@ -391,7 +391,7 @@ def test_no_protein_fasta_is_written_unless_asked_or_the_pipe_fails():
             faas = lambda name: [f for f in os.listdir(os.path.join(d, name)) if f.endswith(".faa")]
             run("a")                                                    # default: piped, no FASTA file at any time
             assert os.path.exists(d + "/a/a.dmnd") and faas("a") == []
-            assert open(d + "/a/a.dmnd").read().count(">") == 4          # the pipe carried every protein
+            assert open(d + "/a/a.dmnd").read().count(">") == 2          # the pipe carried each distinct protein once (2 genomes, same proteins)
             run("b", keep_faa=True)                                     # --keep-faa: the file is written and kept
             assert faas("b") == ["b.faa"] and os.path.exists(d + "/b/b.dmnd")
             FakeDiamond.no_pipe = True

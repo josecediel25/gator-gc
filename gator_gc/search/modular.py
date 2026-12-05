@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Dict, Iterator, Set, Tuple
+from typing import Dict, Iterator, Optional, Set, Tuple
 
 from ..core.config import modular_domains_hmmdb
 from .hmm_search import classify_modular, classify_modular_proteins
@@ -17,10 +17,17 @@ def modular_domain_hits(faa: str, evalue: float, threads: int, tmp_dir: str = ""
 
 
 def modular_protein_hits(db, first_id: int, total: int, residues: int, evalue: float, threads: int,
-                         checkpoint=None) -> Dict[str, Set[str]]:
+                         checkpoint=None, searched: Optional[int] = None) -> Dict[str, Set[str]]:
     """Same as :func:`modular_domain_hits` for the proteins of a .gatordb from ``first_id`` on: no FASTA file is written.
-    With a :class:`ModularCheckpoint` the search can be resumed after an interruption."""
-    return classify_modular_proteins(db, first_id, total, residues, modular_domains_hmmdb(), evalue, threads, checkpoint)
+    With a :class:`ModularCheckpoint` the search can be resumed after an interruption. Only one protein of each group of
+    identical proteins is searched (``searched`` of them; ``total`` stays the E-value database size); the others get its
+    domains."""
+    hits = classify_modular_proteins(db, first_id, total, residues, modular_domains_hmmdb(), evalue, threads, checkpoint,
+                                     searched=searched)
+    for rep, others in db.copies_of(int(p) for p in hits).items():
+        for other in others:
+            hits[str(other)] = set(hits[str(rep)])
+    return hits
 
 
 class ModularCheckpoint:

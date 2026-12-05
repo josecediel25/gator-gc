@@ -219,3 +219,13 @@ def test_an_update_searches_its_uncommitted_proteins_through_the_main_connection
         finally:
             hm._digital_block = orig
         up.rollback(); up.close()
+
+
+def test_new_databases_use_64_kb_pages():
+    from gator_gc.data.gatordb import GatorDB
+    with tempfile.TemporaryDirectory() as d:
+        for durable in (False, True):
+            path = os.path.join(d, f"{durable}.gatordb")
+            db = GatorDB(path, create=True, durable=durable)
+            db.finalize(n_cds=0)
+            assert GatorDB(path).con.execute("PRAGMA page_size").fetchone()[0] == 65536

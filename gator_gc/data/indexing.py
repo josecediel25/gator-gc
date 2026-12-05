@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Iterator, List, Optional, Tuple
 
 from ..core.exceptions import GatorError
+from .gatordb import fingerprint
 from .genomefile import open_binary
 
 
@@ -20,6 +21,7 @@ class ContigIndex:
     byte_offset: int
     nbytes: int
     cds: List[tuple] = field(default_factory=list)   # (start, end, strand, locus_tag, product, translation)
+    fps: Optional[list] = None                       # fingerprint of each translation (None without one), made by the worker
 
 
 @dataclass
@@ -104,7 +106,7 @@ def index_genome(task: tuple) -> IndexedGenome:
             if rec_id in seen:
                 raise GatorError(f"contig identifiers must be unique within a file; '{rec_id}' appears twice")
             seen.add(rec_id)
-            out.contigs.append(ContigIndex(rec_id, length, offset, nbytes, cds))
+            out.contigs.append(ContigIndex(rec_id, length, offset, nbytes, cds, [fingerprint(r[5]) if r[5] else None for r in cds]))
         return out
     except Exception as e:  # noqa: BLE001
         return IndexedGenome(name, path, 0, error=f"{type(e).__name__}: {e}")

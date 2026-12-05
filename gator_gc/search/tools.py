@@ -88,9 +88,9 @@ class Diamond:
         _run([diamond_command(), "makedb", "--in", fasta, "--db", db, "--quiet", "--threads", str(self.threads)])
         return db
 
-    def makedb_stream(self, chunks, db: str) -> str:
+    def makedb_stream(self, chunks, db: str, on_start=None) -> str:
         """``diamond makedb`` reading the FASTA from stdin (documented: with --in omitted the input is read from stdin), so
-        no FASTA file is written. ``chunks`` yields FASTA text as bytes."""
+        no FASTA file is written. ``chunks`` yields FASTA text as bytes. ``on_start(process)`` lets a caller stop it."""
         import tempfile
 
         with tempfile.TemporaryFile("w+") as err:
@@ -99,6 +99,8 @@ class Diamond:
                                         stdin=subprocess.PIPE, stderr=err, bufsize=1 << 20)
             except FileNotFoundError as e:
                 raise ExternalToolError("'diamond' not found on PATH") from e
+            if on_start is not None:
+                on_start(proc)
             try:
                 for chunk in chunks:
                     proc.stdin.write(chunk)

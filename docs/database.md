@@ -61,6 +61,37 @@ logs `[DIAMOND x s, parse+score y s]`. Use these on your real data to see what d
 **Breaking change:** `.gatordb` schema is now 2. Databases from the previous build (long headers) are rejected with a
 "rebuild with pre-gator-gc" message.
 
+## Identical proteins are searched once
+
+Large collections contain the same protein many times (strains of one species, MIBiG copies). While indexing, every protein
+gets a 128-bit fingerprint of its sequence; after indexing, proteins with the same fingerprint are grouped and the first one
+(smallest id) represents the group. Only representatives go into the NRPS/PKS search, the custom HMM searches and the DIAMOND
+database; their hits are then copied to every protein of the group (with the same statistics).
+
+The results are the same as searching every protein:
+
+* HMMER and DIAMOND score a sequence the same way whatever else is in the database.
+* E-values keep the size of the whole collection: Z = every protein for pyhmmer, `--dbsize` = every residue for DIAMOND.
+* HMMER's domain E-values depend on how many sequences were reported; a reported representative counts once per copy.
+* A DIAMOND `-k` limit is applied after the hits are copied, so it keeps the best hits per query as before (only ties between
+  identical proteins can be chosen differently).
+
+Measured on 1,000 genomes (3.6 M proteins, 36% copies): identical pyhmmer and DIAMOND hits, 1.8x less HMM search work, a 36%
+smaller `.dmnd`, `makedb` 1.8x and `blastp` 1.3x faster. Indexing costs one extra sort at the end (temporary files next to the
+database).
+
+Tables: `dup` (copy -> representative) and `rep_copies` (representative -> group size). `pre-gator-gc --no-protein-dedup`
+builds a database without them (every protein is searched); databases built before this feature work as before. An
+`--update` groups its new proteins among themselves (not with the proteins already in the database).
+
+## Order of a build
+
+Index the genomes (parsers on all threads, one SQLite writer) → group identical proteins → NRPS/PKS search (all threads)
+**and, at the same time, `diamond makedb`** (it only reads the committed proteins) → final indexes. If the search fails or is
+stopped, the background `makedb` is stopped and its partial file removed; if `makedb` fails, the build fails after the
+search. With `--resume`, a finished `.dmnd` is kept. `--update` runs the two one after the other (its new proteins are not
+committed yet, so only the main connection can read them). `tools/bench_index.py` measures the single writer.
+
 ## Compressed genomes (`.gz`, `.xz`), read on the fly
 
 

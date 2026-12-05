@@ -23,3 +23,10 @@ def fake_index_genome(task):
                             prod.group(1) if prod else None, re.sub(r"\s", "", seq.group(1))))
         out.contigs.append(ContigIndex(rid, length, offset, nbytes, cds))
     return out
+
+
+def worker_state(_=None):
+    """What a pool worker sees: its SIGTERM handler and how many parent pool threads it would try to wake at exit."""
+    import signal
+    import concurrent.futures.process as cfp
+    return signal.getsignal(signal.SIGTERM) == signal.SIG_DFL, len(getattr(cfp, "_threads_wakeups", {}))

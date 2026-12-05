@@ -30,26 +30,6 @@ _CUT = {"ga": ("gathering_available", "gathering"),
         "nc": ("noise_available", "noise")}
 
 
-class _PhaseTimes:
-    """Seconds spent reading, parsing and searching blocks, summed over all threads (for the DEBUG log line that says what limits a search)."""
-
-    def __init__(self) -> None:
-        self._lock, self.t = threading.Lock(), {"reading": 0.0, "parsing": 0.0, "searching": 0.0}
-        self.start = time.perf_counter()
-
-    def add(self, phase: str, seconds: float) -> None:
-        with self._lock:
-            self.t[phase] += seconds
-
-    def line(self, cpus: int) -> str:
-        wall = time.perf_counter() - self.start
-        busy = sum(self.t.values())
-        return ("time per phase, summed over threads: reading %.1f s, parsing %.1f s, searching %.1f s; %.1f s wall with %d threads "
-                "(threads busy on average: %.1f; a low number means the blocks are not reaching the search fast enough)"
-                % (self.t["reading"], self.t["parsing"], self.t["searching"], wall, cpus, busy / wall if wall else 0.0))
-
-
-PHASES = _PhaseTimes()
 _FEED = threading.BoundedSemaphore(FEED_THREADS)
 
 
@@ -172,7 +152,7 @@ def _domain_cover(d) -> float:
         return float("nan")
 
 
-def _search_block(groups, block, total: int) -> list:
+def _search_block(groups, block, total: int, weights: Optional[Dict[int, int]] = None) -> list:
     """Search every profile group against one block of target sequences (single-threaded; the C code releases the GIL).
 
     Bit-score-cutoff groups return final rows ``(profile, protein, full-sequence E-value, % of profile covered)``.
@@ -181,7 +161,10 @@ def _search_block(groups, block, total: int) -> list:
     one block, so using the per-block count would make results depend on how the database was cut. Instead a block returns
     its reported-sequence count and, for each reported sequence, its domains' p-values (independent E-value / Z); the
     filter is applied by :func:`_resolve` once all blocks are done. Sequences that cannot pass (even with the smallest
-    possible domZ, the block's own count) are dropped here to keep memory small."""
+    possible domZ, the block's own count) are dropped here to keep memory small.
+
+    ``weights``: protein id -> number of identical proteins it stands for (when only one of each is searched); the count
+    of reported sequences then counts every copy, so domZ - and the result - is the same as searching all of them."""
     import pyhmmer
 
     found: list = []
@@ -194,10 +177,11 @@ def _search_block(groups, block, total: int) -> list:
                 found.extend((name, _s(hit.name), *_hmm_stats(hit)) for hit in top if any(d.reported for d in hit.domains))
                 continue
             reported = [h for h in top if getattr(h, "reported", True)]
-            found.append((_COUNT, name, len(reported)))
+            n_rep = sum(weights.get(int(_s(h.name)), 1) for h in reported) if weights else len(reported)
+            found.append((_COUNT, name, n_rep))
             for hit in reported:
                 doms = tuple((d.i_evalue / total, float(d.score), _domain_cover(d)) for d in hit.domains)
-                keep = tuple(x for x in doms if x[0] * len(reported) <= evalue)       # lower bound of the final c-Evalue
+                keep = tuple(x for x in doms if x[0] * n_rep <= evalue)               # lower bound of the final c-Evalue
                 if keep:
                     found.append((_RAW, name, _s(hit.name), float(hit.evalue), keep))
     return found
@@ -223,10 +207,8 @@ def _resolve(items: Iterable, evalue: float) -> Iterator[Tuple[str, str, float, 
 
 def _work(groups, make, total: int) -> list:
     block = make()
-    t0 = time.perf_counter()
-    found = _search_block(groups, block, total)
-    PHASES.add("searching", time.perf_counter() - t0)
-    return found
+    weights = getattr(make, "weights", None)
+    return _search_block(groups, block, total, weights) if weights else _search_block(groups, block, total)
 
 
 def _search_parallel(groups, blocks: Iterable[Callable], total: int, cpus: int,
@@ -302,24 +284,28 @@ class _DbBlock:
     def __init__(self, db, lo: int, hi: int, preload: bool = False) -> None:
         self.db, self.lo, self.hi, self.last_id, self.n = db, lo, hi, hi - 1, 0
         self.text = db.fasta_chunk(lo, hi, own=False) if preload else None
+        self.weights = db.copies_in(lo, hi, own=False) if preload else None     # representative -> copies (identical proteins)
         self.lazy = not preload                      # nothing is read until a worker calls it
 
     def __call__(self):
-        with _FEED:                      # reading + parsing is quick one block at a time (~0.1 s) but slows down enormously
-            t0 = time.perf_counter()     # when dozens of threads do it at once: the searching threads take turns instead
+        # Reading + parsing takes ~0.1 s for one block but slows down enormously when dozens of threads do it at once:
+        # the searching threads take turns.
+        with _FEED:
             n, text = self.text if self.text is not None else self.db.fasta_chunk(self.lo, self.hi)
-            t1 = time.perf_counter()
+            if self.weights is None:
+                self.weights = self.db.copies_in(self.lo, self.hi)
             self.n, self.text = n, None
             block = _digital_block(text, n)
-            PHASES.add("reading", t1 - t0)
-            PHASES.add("parsing", time.perf_counter() - t1)
         return block
 
 
 def _db_blocks(db, first_id: int, total: int, residues: int, cpus: int) -> Iterator[_DbBlock]:
-    """Blocks of about ``_block_size`` residues (counted by the average protein length) covering the proteins from ``first_id``."""
+    """Blocks of about ``_block_size`` residues covering the proteins from ``first_id``; ``total``/``residues`` are the proteins
+    that are read (representatives only when identical proteins are grouped). A block is a range of ids, so with grouping
+    it holds fewer proteins than ids; the step accounts for that."""
     avg = max(residues / max(total, 1), 1.0)
-    step = max(1, int(_block_size(residues, cpus) / avg))
+    span = max((db.id_span(first_id) if hasattr(db, "id_span") else total) / max(total, 1), 1.0)   # ids per protein read
+    step = max(1, int(_block_size(residues, cpus) / avg * span))
     for lo, hi in db.protein_id_ranges(first_id, step):
         yield _DbBlock(db, lo, hi, preload=not db.reads_from_other_threads)     # an --update is not committed: only this connection sees it
 
@@ -345,24 +331,25 @@ def iter_hits_db(hmms: List, db, evalue: float, cutoff: str, cpus: int,
     count records: Z comes from the database metadata). Yields (profile name, protein id, full-sequence E-value, % of the
     profile covered)."""
     total = db.protein_count()
-    residues = db.residue_count() or total * 350                 # builds without the residue total: ~350 aa per protein
+    searched, residues = db.searched_stats()                     # identical proteins: one of each is read
     if total == 0 or not hmms:
         return
 
     def finished_blocks(bar):
-        for item in _search_parallel(_threshold_groups(hmms, evalue, cutoff), _db_blocks(db, 0, total, residues, cpus),
+        for item in _search_parallel(_threshold_groups(hmms, evalue, cutoff), _db_blocks(db, 0, searched, residues, cpus),
                                      total, cpus, markers=True):
             if item[0] == _MARK:
                 bar.update(item[2])
             else:
                 yield item
 
-    global PHASES
-    PHASES = _PhaseTimes()
-    with Progress(label, total, "proteins") as bar:
+    with Progress(label, searched, "proteins") as bar:
         results = list(_resolve(finished_blocks(bar), evalue))
-    log.debug("%s: %s", label, PHASES.line(cpus))
+    copies = db.copies_of(int(p) for _, p, *_ in results)
     yield from results
+    for name, protein, *stats in results:                        # identical proteins get the same hit
+        for other in copies.get(int(protein), ()):
+            yield (name, str(other), *stats)
 
 
 def classify_modular(fasta: str, hmmdb: str, evalue: float, cpus: int) -> Dict[str, Set[str]]:
@@ -441,12 +428,14 @@ class _ModularAccumulator:
 
 
 def classify_modular_proteins(db, first_id: int, total: int, residues: int, hmmdb: str, evalue: float,
-                              cpus: int, checkpoint=None) -> Dict[str, Set[str]]:
+                              cpus: int, checkpoint=None, searched: Optional[int] = None) -> Dict[str, Set[str]]:
     """Like :func:`classify_modular` for the proteins of a .gatordb from ``first_id`` on (no FASTA file).
 
     ``checkpoint`` (see :class:`gator_gc.search.modular.ModularCheckpoint`) makes the search resumable: its state is saved
     every few minutes and when the run is interrupted, and a later call continues where it stopped (``first_id`` must then
-    be ``checkpoint.done_id + 1``; ``total`` stays the size of the whole database, which fixes the E-values)."""
+    be ``checkpoint.done_id + 1``; ``total`` stays the size of the whole database, which fixes the E-values). ``searched``:
+    how many proteins are actually read (identical proteins grouped: one of each; default ``total``); ``residues`` are theirs.
+    Returns the representatives' domains; the caller copies them to identical proteins."""
     lib = HmmLibrary()
     lib.add_file(hmmdb, with_aliases=False)
     hmms = list(lib.hmms.values())
@@ -454,10 +443,9 @@ def classify_modular_proteins(db, first_id: int, total: int, residues: int, hmmd
         return {}
     groups = _threshold_groups(hmms, evalue, "evalue")
     acc = _ModularAccumulator(checkpoint)
-    global PHASES
-    PHASES = _PhaseTimes()
-    with Progress("NRPS/PKS domain search", total, "proteins", initial=acc.n_done) as bar:
-        blocks = _db_blocks(db, first_id, total, residues, cpus)
+    searched = total if searched is None else searched
+    with Progress("NRPS/PKS domain search", searched, "proteins", initial=acc.n_done) as bar:
+        blocks = _db_blocks(db, first_id, searched, residues, cpus)
         try:
             for item in _search_parallel(groups, blocks, total, cpus, markers=True):
                 if item[0] == _MARK:
@@ -469,7 +457,6 @@ def classify_modular_proteins(db, first_id: int, total: int, residues: int, hmmd
         except BaseException:                                 # Ctrl-C, kill, crash: keep everything that is finished
             acc.save(force=True)
             raise
-        log.debug("NRPS/PKS domain search: %s", PHASES.line(cpus))
         return acc.resolve(evalue)
 
 

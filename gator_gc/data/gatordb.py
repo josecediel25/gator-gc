@@ -5,6 +5,7 @@ is the protein name in the DIAMOND database; indexed by (contig, start) so a win
 (full NRPS/PKS proteins)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -35,6 +36,12 @@ CREATE INDEX IF NOT EXISTS cds_range ON cds(contig_id, start_pos);
 """
 
 
+def fingerprint(seq: str) -> bytes:
+    """128-bit fingerprint of a protein sequence (identical sequences, identical fingerprints; a chance match between two
+    different sequences is about 1e-20 even for billions of proteins)."""
+    return hashlib.blake2b(seq.encode(), digest_size=16).digest()
+
+
 class ContigRow(NamedTuple):
     id: int
     length: int
@@ -61,6 +68,7 @@ class GatorDB:
         self._single_tx = False
         if create:
             self.con = sqlite3.connect(path)
+            self.con.execute("PRAGMA page_size=65536")      # measured: storing 33% faster, grouping/indexes 20% faster, file 6% smaller
             if durable:      # --resume: every committed batch must survive a crash
                 self._durable_pragmas()
             else:            # bulk-load settings: the file is rebuilt from scratch if the run dies, so durability is irrelevant
@@ -69,6 +77,7 @@ class GatorDB:
             self.con.execute("PRAGMA temp_store=MEMORY")
             self.con.execute("PRAGMA cache_size=-262144")
             self.con.executescript(_SCHEMA)
+            self._dup = False                       # (set by deduplicate)
         else:
             try:
                 self.con = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
@@ -77,6 +86,7 @@ class GatorDB:
             except sqlite3.Error as e:
                 raise GatorError(f"Cannot open database {path}: {e}") from e
             self._check_version()
+            self._dup = self._has_dup_table()
 
     def _durable_pragmas(self) -> None:
         self.con.execute("PRAGMA journal_mode=DELETE")
@@ -84,6 +94,16 @@ class GatorDB:
         self.con.execute("PRAGMA temp_store=MEMORY")
         self.con.execute("PRAGMA cache_size=-262144")
         self.con.execute("PRAGMA busy_timeout=120000")       # a save waits for the search threads that are reading blocks
+
+    @classmethod
+    def reader(cls, path: str) -> "GatorDB":
+        """A read-only connection to a database that may still be under construction (no version check): for a thread that
+        reads committed proteins while the build goes on (the background diamond makedb)."""
+        self = cls.__new__(cls)
+        self.path, self._single_tx, self._next_id = path, False, 0
+        self.con = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=120)
+        self._dup = self._has_dup_table()
+        return self
 
     @staticmethod
     def build_state(path: str) -> Optional[dict]:
@@ -108,6 +128,7 @@ class GatorDB:
             self.con = sqlite3.connect(path)
             self._durable_pragmas()
             top = self.con.execute("SELECT MAX(id) FROM cds").fetchone()[0]
+            self._dup = self._has_dup_table()
         except sqlite3.Error as e:
             raise GatorError(f"Cannot resume from {path}: {e}. Delete it and start again.") from e
         self._next_id = (top or 0) + 1
@@ -135,6 +156,7 @@ class GatorDB:
             self._check_version()
             self.con.execute("BEGIN")
             top = self.con.execute("SELECT MAX(id) FROM cds").fetchone()[0]
+            self._dup = self._has_dup_table()
         except sqlite3.Error as e:
             raise GatorError(f"Cannot open database {path} for update: {e}") from e
         self._next_id = (top or 0) + 1
@@ -196,6 +218,46 @@ class GatorDB:
                              ((first + i, contig_id, *r) for i, r in enumerate(rows)))
         return range(first, first + len(rows))
 
+    # ------------------------------------------------------------------ identical proteins
+    def start_fingerprints(self) -> None:
+        """Fingerprints of the proteins stored from now on are recorded (temporary table, dropped by :meth:`deduplicate`)."""
+        self.con.execute("CREATE TABLE IF NOT EXISTS fp_tmp(id INTEGER PRIMARY KEY, fp BLOB NOT NULL, len INTEGER NOT NULL)")
+
+    def add_fingerprints(self, rows: Iterable[Tuple[int, bytes, int]]) -> None:
+        """rows: (protein id, fingerprint, sequence length)."""
+        self.con.executemany("INSERT INTO fp_tmp VALUES (?,?,?)", rows)
+
+    def deduplicate(self, first_id: int = 0) -> Tuple[int, int]:
+        """Group the proteins (from ``first_id``) that have identical sequences. The first one of each group (smallest id) is
+        its representative: only representatives are searched, and their hits are copied to the others. Tables: ``dup``
+        (protein id -> its representative, for every protein that is a copy) and ``rep_copies`` (representative -> size of
+        its group). Copies are only looked for among the proteins from ``first_id`` (an --update groups its new proteins
+        among themselves). Returns (number of copies, their residues). Safe to repeat after an interruption; the caller
+        commits."""
+        con = self.con
+        self._spill_to_disk()
+        con.execute("DROP TABLE IF EXISTS _grp")
+        con.execute("CREATE TABLE IF NOT EXISTS dup(id INTEGER PRIMARY KEY, rep INTEGER NOT NULL)")
+        con.execute("CREATE TABLE IF NOT EXISTS rep_copies(rep INTEGER PRIMARY KEY, copies INTEGER NOT NULL)")
+        con.execute("DELETE FROM dup WHERE id >= ?", (first_id,))
+        con.execute("DELETE FROM rep_copies WHERE rep >= ?", (first_id,))
+        con.execute("CREATE TABLE _grp AS SELECT fp, MIN(id) AS rep, COUNT(*) AS n, MIN(len) AS len FROM fp_tmp "
+                    "WHERE id >= ? GROUP BY fp HAVING COUNT(*) > 1", (first_id,))
+        con.execute("CREATE INDEX _grp_fp ON _grp(fp)")
+        con.execute("INSERT INTO dup(id, rep) SELECT f.id, g.rep FROM fp_tmp f JOIN _grp g ON g.fp = f.fp "
+                    "WHERE f.id >= ? AND f.id != g.rep ORDER BY f.id", (first_id,))
+        con.execute("INSERT INTO rep_copies(rep, copies) SELECT rep, n FROM _grp ORDER BY rep")
+        n_dup, dup_res = con.execute("SELECT COALESCE(SUM(n - 1), 0), COALESCE(SUM((n - 1) * len), 0) FROM _grp").fetchone()
+        con.execute("CREATE INDEX IF NOT EXISTS dup_rep ON dup(rep)")
+        con.execute("DROP TABLE _grp")
+        con.execute("DROP TABLE fp_tmp")
+        meta = self.meta()
+        self.set_meta("dedup", 1)
+        self.set_meta("n_dup", int(meta.get("n_dup") or 0) + n_dup)
+        self.set_meta("n_dup_residues", int(meta.get("n_dup_residues") or 0) + dup_res)
+        self._dup = True
+        return n_dup, dup_res
+
     def add_modular(self, rows: Iterable[Tuple[int, bool, bool]]) -> None:
         self.con.executemany("INSERT INTO modular VALUES (?,?,?)", ((p, int(n), int(k)) for p, n, k in rows))
 
@@ -209,9 +271,21 @@ class GatorDB:
         except sqlite3.Error:
             pass
 
+    def _spill_to_disk(self) -> None:
+        """Big sorts (indexes, finding identical proteins) go to temporary files next to the database, not to memory or
+        /tmp: for billions of proteins they need hundreds of GB."""
+        self.con.execute("PRAGMA temp_store=FILE")
+        self.con.execute(f"PRAGMA threads={min(8, os.cpu_count() or 1)}")   # helper threads for SQLite's sorter (it allows up to 8)
+        try:
+            folder = os.path.dirname(os.path.abspath(self.path)).replace("'", "''")
+            self.con.execute(f"PRAGMA temp_store_directory='{folder}'")
+        except sqlite3.Error:                               # (a SQLite built without this pragma: its default temporary directory)
+            pass
+
     def finalize(self, **meta) -> None:
         """Create indexes (after loading: much faster), store metadata, close."""
         self.con.commit()
+        self._spill_to_disk()
         self.con.executescript(_INDEXES)
         meta = {"schema_version": SCHEMA_VERSION, "created": time.strftime("%Y-%m-%d %H:%M:%S"), **meta}
         self.con.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)", ((k, str(v)) for k, v in meta.items()))
@@ -256,11 +330,12 @@ class GatorDB:
             return int(n)
         return self.con.execute("SELECT COUNT(*) FROM cds").fetchone()[0]
 
-    def iter_proteins(self, first_id: int = 0) -> Iterator[Tuple[int, str]]:
+    def iter_proteins(self, first_id: int = 0, representatives: bool = False) -> Iterator[Tuple[int, str]]:
         """(protein id, sequence) for every CDS (from ``first_id``), in id order, streamed from disk (no FASTA file, constant
         memory)."""
-        cur = self.con.execute("SELECT id, translation FROM cds WHERE id >= ? AND translation IS NOT NULL AND translation != ''",
-                               (first_id,))
+        skip = " AND NOT EXISTS (SELECT 1 FROM dup WHERE dup.id = cds.id)" if representatives and self.dedup_active() else ""
+        cur = self.con.execute("SELECT id, translation FROM cds WHERE id >= ? AND translation IS NOT NULL AND translation != ''"
+                               + skip, (first_id,))
         cur.arraysize = 20000
         while True:
             rows = cur.fetchmany()
@@ -268,10 +343,59 @@ class GatorDB:
                 return
             yield from rows
 
+    def _has_dup_table(self) -> bool:
+        return self.con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dup'").fetchone() is not None
+
+    def dedup_active(self) -> bool:
+        """True when identical proteins were grouped (tables ``dup`` / ``rep_copies``); older databases search everything.
+        Known from the moment the database is opened, so search threads never touch this connection."""
+        return bool(getattr(self, "_dup", False))
+
+    def searched_stats(self) -> Tuple[int, int]:
+        """(proteins, residues) that a search actually reads: everything, minus the copies of identical proteins."""
+        meta = self.meta()
+        total = self.protein_count()
+        residues = self.residue_count() or total * 350
+        if not self.dedup_active():
+            return total, residues
+        return total - int(meta.get("n_dup") or 0), residues - int(meta.get("n_dup_residues") or 0)
+
+    def copies_in(self, lo: int, hi: int, own: bool = True) -> Dict[int, int]:
+        """representative -> number of identical proteins it stands for (itself included), for representatives in [lo, hi)
+        that have copies. Empty without grouping. ``own`` as in :meth:`fasta_chunk`."""
+        if not self.dedup_active():
+            return {}
+        query = "SELECT rep, copies FROM rep_copies WHERE rep >= ? AND rep < ?"
+        if not own:
+            return dict(self.con.execute(query, (lo, hi)))
+        con = sqlite3.connect(f"{Path(self.path).resolve().as_uri()}?mode=ro", uri=True, timeout=120)
+        try:
+            return dict(con.execute(query, (lo, hi)))
+        finally:
+            con.close()
+
+    def copies_of(self, reps: Iterable[int], chunk: int = 900) -> Dict[int, List[int]]:
+        """representative -> ids of the other proteins with the same sequence (only representatives that have copies)."""
+        out: Dict[int, List[int]] = {}
+        if not self.dedup_active():
+            return out
+        reps = sorted(set(int(r) for r in reps))
+        for i in range(0, len(reps), chunk):
+            part = reps[i:i + chunk]
+            for rep, pid in self.con.execute(f"SELECT rep, id FROM dup WHERE rep IN ({','.join('?' * len(part))}) ORDER BY id", part):
+                out.setdefault(rep, []).append(pid)
+        return out
+
     @property
     def reads_from_other_threads(self) -> bool:
         """False while new proteins sit in an uncommitted transaction (``--update``): only this connection can see them."""
         return not self._single_tx
+
+    def id_span(self, first_id: int = 0) -> int:
+        """How many protein ids lie from ``first_id`` to the last one (ids of copies and of CDS without a protein included)."""
+        first = self.con.execute("SELECT id FROM cds WHERE id >= ? ORDER BY id LIMIT 1", (first_id,)).fetchone()
+        last = self.con.execute("SELECT id FROM cds ORDER BY id DESC LIMIT 1").fetchone()
+        return 0 if first is None or last is None else last[0] - first[0] + 1
 
     def protein_id_ranges(self, first_id: int, step: int) -> Iterator[Tuple[int, int]]:
         """``(lo, hi)`` id ranges (``hi`` excluded) of ``step`` ids that together cover every protein from ``first_id``."""
@@ -283,11 +407,13 @@ class GatorDB:
             yield lo, min(lo + max(1, step), last[0] + 1)
 
     def fasta_chunk(self, lo: int, hi: int, own: bool = True) -> Tuple[int, bytes]:
-        """``(number of proteins, FASTA text)`` of the proteins with ``lo <= id < hi``, assembled inside SQLite: no
+        """``(number of proteins, FASTA text)`` of the proteins with ``lo <= id < hi`` (representatives only when identical
+        proteins are grouped), assembled inside SQLite: no
         per-protein Python work, so many threads can read at once. ``own``: use a private read-only connection (safe from any
         thread, sees committed data only); False: this connection (main thread only; needed for an uncommitted ``--update``)."""
         query = ("SELECT COUNT(*), CAST(group_concat('>' || id || char(10) || translation, char(10)) || char(10) AS BLOB) "
-                 "FROM cds WHERE id >= ? AND id < ? AND translation IS NOT NULL AND translation != ''")
+                 "FROM cds WHERE id >= ? AND id < ? AND translation IS NOT NULL AND translation != ''"
+                 + (" AND NOT EXISTS (SELECT 1 FROM dup WHERE dup.id = cds.id)" if self.dedup_active() else ""))
         if not own:
             n, text = self.con.execute(query, (lo, hi)).fetchone()
         else:

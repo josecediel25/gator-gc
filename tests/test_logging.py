@@ -306,3 +306,24 @@ def test_ctrl_c_stops_worker_pools_quickly_and_workers_ignore_sigint():
         return not p.is_alive()
     assert elapsed < 5 and all(gone(p) for p in procs)
     ok = make_pool(2); assert ok.submit(pow, 2, 5).result() == 32; close_pool(ok, failed=False)
+
+
+def test_workers_die_on_terminate_and_forget_the_parents_pools():
+    """Regression: a forked worker inherited the parent's SIGTERM handler and its list of pool threads, so a worker
+    stopped after a failure could hang while exiting, and the program with it (seen about once in ten runs)."""
+    import signal
+    from gator_gc.core.procs import close_pool, make_pool
+    from fakes import worker_state
+    old = signal.signal(signal.SIGTERM, lambda *a: None)          # like run_logged's clean-stop handler
+    first = make_pool(1)
+    try:
+        assert first.submit(pow, 2, 3).result() == 8                # a live pool: its thread is registered in the parent
+        second = make_pool(1)
+        try:
+            dies, inherited = second.submit(worker_state).result()
+        finally:
+            close_pool(second, failed=False)
+    finally:
+        close_pool(first, failed=False)
+        signal.signal(signal.SIGTERM, old)
+    assert dies and inherited == 0

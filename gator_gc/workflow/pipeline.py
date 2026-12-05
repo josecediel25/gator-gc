@@ -48,6 +48,29 @@ def _human_size(n: float) -> str:
     return f"{n:.1f} TB"
 
 
+
+def expand_diamond_hits(path: str, db, max_targets: int) -> int:
+    """The DIAMOND database holds one protein of each group of identical proteins: give every copy the same hit (same
+    identity, coverage, E-value - the search used --dbsize of the whole collection). A -k limit is applied after copying,
+    to the best hits per query, as if every protein had been searched (ties between identical proteins aside).
+    Rewrites ``path``; returns the number of hits added."""
+    with open(path) as fh:
+        rows = [line.rstrip("\n").split("\t") for line in fh if line.strip()]
+    copies = db.copies_of(int(r[1]) for r in rows if len(r) > 1 and r[1].isdigit())
+    out = []
+    for r in rows:
+        out.append(r)
+        for other in copies.get(int(r[1]), ()) if len(r) > 1 and r[1].isdigit() else ():
+            out.append([r[0], str(other), *r[2:]])
+    if max_targets < 10 ** 15 and len(out) > len(rows) and all(len(r) >= 6 for r in out):
+        best: Dict[str, list] = {}
+        for r in out:
+            best.setdefault(r[0], []).append(r)
+        out = [r for q in best for r in sorted(best[q], key=lambda r: (float(r[4]), -float(r[5])))[:max_targets]]
+    with open(path, "w") as fh:
+        fh.writelines("\t".join(r) + "\n" for r in out)
+    return len(out) - len(rows)
+
 class GatorPipeline:
     def __init__(self, cfg: GatorConfig) -> None:
         self.cfg = cfg
@@ -322,7 +345,8 @@ class GatorPipeline:
         missing = [s for s in shards if not os.path.exists(s)]
         if missing:
             raise GatorError(f"DIAMOND database file(s) listed in the index are missing: {', '.join(missing)}")
-        dbsize = self.db.residue_count() if len(shards) > 1 else None
+        grouped = self.db.dedup_active()                  # identical proteins: the .dmnd holds one of each
+        dbsize = self.db.residue_count() if (len(shards) > 1 or grouped) else None
         if len(shards) > 1:
             log.info("Searching %d DIAMOND databases (main + %d delta)%s", len(shards), len(shards) - 1,
                      f"; --dbsize {dbsize}" if dbsize else "; total size unknown, E-values of delta hits are computed per shard")
@@ -351,6 +375,8 @@ class GatorPipeline:
                     with open(part, "rb") as src:
                         shutil.copyfileobj(src, dst)
                     os.remove(part)
+        if grouped:
+            expand_diamond_hits(out, self.db, cfg.max_targets)
         q.add_diamond_hits(out)
 
     def load_hmms(self) -> None:
