@@ -16,11 +16,11 @@ def modular_domain_hits(faa: str, evalue: float, threads: int, tmp_dir: str = ""
     return classify_modular(faa, modular_domains_hmmdb(), evalue, threads)
 
 
-def modular_protein_hits(proteins, total: int, residues: int, evalue: float, threads: int,
+def modular_protein_hits(db, first_id: int, total: int, residues: int, evalue: float, threads: int,
                          checkpoint=None) -> Dict[str, Set[str]]:
-    """Same as :func:`modular_domain_hits` for (id, sequence) pairs streamed from the .gatordb: no FASTA file is written.
+    """Same as :func:`modular_domain_hits` for the proteins of a .gatordb from ``first_id`` on: no FASTA file is written.
     With a :class:`ModularCheckpoint` the search can be resumed after an interruption."""
-    return classify_modular_proteins(proteins, total, residues, modular_domains_hmmdb(), evalue, threads, checkpoint)
+    return classify_modular_proteins(db, first_id, total, residues, modular_domains_hmmdb(), evalue, threads, checkpoint)
 
 
 class ModularCheckpoint:

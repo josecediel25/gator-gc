@@ -6,9 +6,11 @@ Everything here imports pyhmmer lazily, so the rest of the package works without
 from __future__ import annotations
 
 import hashlib
+import io
 import itertools
 import logging
 import os
+import threading
 import time
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
@@ -21,10 +23,34 @@ from ..core.exceptions import GatorError, UnknownDomainError
 log = logging.getLogger(__name__)
 
 MIN_BLOCK_RESIDUES = 250_000        # smallest block worth a thread
-CHUNK_RESIDUES = 32_000_000       # residues per target block; at most (threads + 1) blocks are in memory at once
+FEED_THREADS = 1                  # threads that read and parse blocks at the same time (the rest search; see _DbBlock)
+CHUNK_RESIDUES = 16_000_000       # residues per target block; at most (threads + 1) blocks are in memory at once
 _CUT = {"ga": ("gathering_available", "gathering"),
         "tc": ("trusted_available", "trusted"),
         "nc": ("noise_available", "noise")}
+
+
+class _PhaseTimes:
+    """Seconds spent reading, parsing and searching blocks, summed over all threads (for the DEBUG log line that says what limits a search)."""
+
+    def __init__(self) -> None:
+        self._lock, self.t = threading.Lock(), {"reading": 0.0, "parsing": 0.0, "searching": 0.0}
+        self.start = time.perf_counter()
+
+    def add(self, phase: str, seconds: float) -> None:
+        with self._lock:
+            self.t[phase] += seconds
+
+    def line(self, cpus: int) -> str:
+        wall = time.perf_counter() - self.start
+        busy = sum(self.t.values())
+        return ("time per phase, summed over threads: reading %.1f s, parsing %.1f s, searching %.1f s; %.1f s wall with %d threads "
+                "(threads busy on average: %.1f; a low number means the blocks are not reaching the search fast enough)"
+                % (self.t["reading"], self.t["parsing"], self.t["searching"], wall, cpus, busy / wall if wall else 0.0))
+
+
+PHASES = _PhaseTimes()
+_FEED = threading.BoundedSemaphore(FEED_THREADS)
 
 
 def pyhmmer_available() -> bool:
@@ -195,16 +221,26 @@ def _resolve(items: Iterable, evalue: float) -> Iterator[Tuple[str, str, float, 
             yield name, protein, seq_evalue, max(passing, key=lambda t: t[0])[1]
 
 
+def _work(groups, make, total: int) -> list:
+    block = make()
+    t0 = time.perf_counter()
+    found = _search_block(groups, block, total)
+    PHASES.add("searching", time.perf_counter() - t0)
+    return found
+
+
 def _search_parallel(groups, blocks: Iterable[Callable], total: int, cpus: int,
                      markers: bool = False) -> Iterator[Tuple[str, str, float, float]]:
     """Run ``blocks`` (zero-argument callables returning a digital block) on ``cpus`` threads.
 
-    Parallelism is over blocks of targets, so all cores stay busy even with a single profile. Only cpus + 1
-    blocks are in flight, which bounds memory; results come back in block order (deterministic).
+    Parallelism is over blocks of targets, so all cores stay busy even with a single profile. Blocks that hold their data are
+    limited to cpus + 1 in flight (memory); lazy blocks (``lazy = True``) are queued ahead so that no worker waits for the
+    oldest block to finish. Results come back in block order (deterministic).
     With ``markers`` a ``(_MARK, last protein id, number of proteins)`` record follows the records of every block that
-    carries those attributes (see :class:`_Block`): everything before it belongs to blocks that are completely searched.
+    carries those attributes (see :class:`_DbBlock`): everything before it belongs to blocks that are completely searched.
     """
     workers = max(1, cpus)
+    AHEAD = 4                          # lazy blocks (id ranges, nothing in memory yet) may be queued this many times per worker
 
     def finished(make, found):
         yield from found
@@ -214,8 +250,11 @@ def _search_parallel(groups, blocks: Iterable[Callable], total: int, cpus: int,
     with ThreadPoolExecutor(max_workers=workers) as pool:
         pending: deque = deque()
         for make in blocks:
-            pending.append((pool.submit(lambda m=make: _search_block(groups, m(), total)), make))
-            if len(pending) > workers:
+            pending.append((pool.submit(_work, groups, make, total), make))
+            # Results are collected in order, so one slow block must not stop the others from being replaced: a lazy block costs
+            # nothing until a worker picks it up, so far more of them than workers can be queued; blocks that already hold their
+            # data (a FASTA file, an --update) are limited to workers + 1 to bound the memory.
+            if len(pending) > (workers * AHEAD if getattr(make, "lazy", False) else workers):
                 future, done = pending.popleft()
                 yield from finished(done, future.result())
         while pending:
@@ -241,41 +280,48 @@ def _fasta_blocks(fasta: str, residues: int = CHUNK_RESIDUES) -> Iterator[Callab
             yield lambda b=block: b
 
 
-def _digital_block(records: List[Tuple[int, str]]):
-    from pyhmmer.easel import Alphabet, DigitalSequenceBlock, TextSequence
+def _digital_block(text: bytes, n: int):
+    """``n`` proteins of FASTA text as a digital block (parsed in C)."""
+    from pyhmmer.easel import Alphabet, DigitalSequenceBlock, SequenceFile
 
     abc = Alphabet.amino()
-    return DigitalSequenceBlock(abc, [TextSequence(name=str(i).encode(), sequence=s).digitize(abc) for i, s in records])
+    if n == 0:
+        return DigitalSequenceBlock(abc, [])
+    with SequenceFile(io.BytesIO(text), format="fasta", digital=True, alphabet=abc) as sf:
+        block = sf.read_block(sequences=n)
+    if len(block) != n:
+        raise GatorError(f"internal error: parsed {len(block)} of {n} proteins from the database")
+    return block
 
 
-class _Block:
-    """A group of (id, sequence) records to search. Calling it digitizes them (done in the worker threads);
-    ``last_id`` / ``n`` tell the checkpoint logic how far the search has got once the block is finished."""
+class _DbBlock:
+    """A range of database ids to search. Calling it (in a worker thread) reads the proteins as FASTA text assembled by
+    SQLite and parses it in C, so no thread waits for a single reader. ``last_id`` / ``n`` tell the checkpoint logic how far
+    the search has got once the block is finished. With ``preload`` the text is read now, in the calling (main) thread."""
 
-    def __init__(self, records: List[Tuple[int, str]]) -> None:
-        self.records, self.last_id, self.n = records, records[-1][0], len(records)
+    def __init__(self, db, lo: int, hi: int, preload: bool = False) -> None:
+        self.db, self.lo, self.hi, self.last_id, self.n = db, lo, hi, hi - 1, 0
+        self.text = db.fasta_chunk(lo, hi, own=False) if preload else None
+        self.lazy = not preload                      # nothing is read until a worker calls it
 
     def __call__(self):
-        return _digital_block(self.records)
+        with _FEED:                      # reading + parsing is quick one block at a time (~0.1 s) but slows down enormously
+            t0 = time.perf_counter()     # when dozens of threads do it at once: the searching threads take turns instead
+            n, text = self.text if self.text is not None else self.db.fasta_chunk(self.lo, self.hi)
+            t1 = time.perf_counter()
+            self.n, self.text = n, None
+            block = _digital_block(text, n)
+            PHASES.add("reading", t1 - t0)
+            PHASES.add("parsing", time.perf_counter() - t1)
+        return block
 
 
-def _db_blocks(proteins: Iterable[Tuple[int, str]], residues: int = CHUNK_RESIDUES, on_block=None) -> Iterator[Callable]:
-    """Group streamed (id, sequence) pairs into blocks of about ``residues``; digitizing happens in the worker threads.
-    ``on_block(n_proteins)`` is called as each block is handed to the search (progress reporting)."""
-    batch: List[Tuple[int, str]] = []
-    n = 0
-    for pid, seq in proteins:
-        batch.append((pid, seq))
-        n += len(seq)
-        if n >= residues:
-            if on_block:
-                on_block(len(batch))
-            yield _Block(batch)
-            batch, n = [], 0
-    if batch:
-        if on_block:
-            on_block(len(batch))
-        yield _Block(batch)
+def _db_blocks(db, first_id: int, total: int, residues: int, cpus: int) -> Iterator[_DbBlock]:
+    """Blocks of about ``_block_size`` residues (counted by the average protein length) covering the proteins from ``first_id``."""
+    avg = max(residues / max(total, 1), 1.0)
+    step = max(1, int(_block_size(residues, cpus) / avg))
+    for lo, hi in db.protein_id_ranges(first_id, step):
+        yield _DbBlock(db, lo, hi, preload=not db.reads_from_other_threads)     # an --update is not committed: only this connection sees it
 
 
 def iter_hits(hmms: List, fasta: str, evalue: float, cutoff: str, cpus: int) -> Iterator[Tuple[str, str]]:
@@ -295,22 +341,27 @@ def iter_hits(hmms: List, fasta: str, evalue: float, cutoff: str, cpus: int) -> 
 
 def iter_hits_db(hmms: List, db, evalue: float, cutoff: str, cpus: int,
                  label: str = "HMM search") -> Iterator[Tuple[str, str, float, float]]:
-    """Same as :func:`iter_hits` but the proteins are streamed straight from the .gatordb (no temporary FASTA, no text
-    parsing, no extra pass to count records: Z comes from the database metadata). Yields
-    (profile name, protein id, full-sequence E-value, % of the profile covered)."""
+    """Same as :func:`iter_hits` but the proteins come straight from the .gatordb (no temporary FASTA, no extra pass to
+    count records: Z comes from the database metadata). Yields (profile name, protein id, full-sequence E-value, % of the
+    profile covered)."""
     total = db.protein_count()
     residues = db.residue_count() or total * 350                 # builds without the residue total: ~350 aa per protein
-    yield from iter_hits_proteins(hmms, db.iter_proteins(), total, residues, evalue, cutoff, cpus, label)
-
-
-def iter_hits_proteins(hmms: List, proteins: Iterable[Tuple[int, str]], total: int, residues: int, evalue: float, cutoff: str,
-                       cpus: int, label: str = "HMM search") -> Iterator[Tuple[str, str, float, float]]:
-    """Search streamed (id, sequence) pairs; ``total``/``residues`` are their count and residue total (Z and block size)."""
     if total == 0 or not hmms:
         return
+
+    def finished_blocks(bar):
+        for item in _search_parallel(_threshold_groups(hmms, evalue, cutoff), _db_blocks(db, 0, total, residues, cpus),
+                                     total, cpus, markers=True):
+            if item[0] == _MARK:
+                bar.update(item[2])
+            else:
+                yield item
+
+    global PHASES
+    PHASES = _PhaseTimes()
     with Progress(label, total, "proteins") as bar:
-        blocks = _db_blocks(proteins, _block_size(residues, cpus), bar.update)
-        results = list(_resolve(_search_parallel(_threshold_groups(hmms, evalue, cutoff), blocks, total, cpus), evalue))
+        results = list(_resolve(finished_blocks(bar), evalue))
+    log.debug("%s: %s", label, PHASES.line(cpus))
     yield from results
 
 
@@ -389,13 +440,13 @@ class _ModularAccumulator:
         return out
 
 
-def classify_modular_proteins(proteins: Iterable[Tuple[int, str]], total: int, residues: int, hmmdb: str, evalue: float,
+def classify_modular_proteins(db, first_id: int, total: int, residues: int, hmmdb: str, evalue: float,
                               cpus: int, checkpoint=None) -> Dict[str, Set[str]]:
-    """Like :func:`classify_modular` for proteins streamed from the database (no FASTA file).
+    """Like :func:`classify_modular` for the proteins of a .gatordb from ``first_id`` on (no FASTA file).
 
     ``checkpoint`` (see :class:`gator_gc.search.modular.ModularCheckpoint`) makes the search resumable: its state is saved
-    every few minutes and when the run is interrupted, and a later call continues where it stopped (``proteins`` must then
-    start after ``checkpoint.done_id``; ``total`` stays the size of the whole database, which fixes the E-values)."""
+    every few minutes and when the run is interrupted, and a later call continues where it stopped (``first_id`` must then
+    be ``checkpoint.done_id + 1``; ``total`` stays the size of the whole database, which fixes the E-values)."""
     lib = HmmLibrary()
     lib.add_file(hmmdb, with_aliases=False)
     hmms = list(lib.hmms.values())
@@ -403,8 +454,10 @@ def classify_modular_proteins(proteins: Iterable[Tuple[int, str]], total: int, r
         return {}
     groups = _threshold_groups(hmms, evalue, "evalue")
     acc = _ModularAccumulator(checkpoint)
+    global PHASES
+    PHASES = _PhaseTimes()
     with Progress("NRPS/PKS domain search", total, "proteins", initial=acc.n_done) as bar:
-        blocks = _db_blocks(proteins, _block_size(residues, cpus))
+        blocks = _db_blocks(db, first_id, total, residues, cpus)
         try:
             for item in _search_parallel(groups, blocks, total, cpus, markers=True):
                 if item[0] == _MARK:
@@ -416,6 +469,7 @@ def classify_modular_proteins(proteins: Iterable[Tuple[int, str]], total: int, r
         except BaseException:                                 # Ctrl-C, kill, crash: keep everything that is finished
             acc.save(force=True)
             raise
+        log.debug("NRPS/PKS domain search: %s", PHASES.line(cpus))
         return acc.resolve(evalue)
 
 

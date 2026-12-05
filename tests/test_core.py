@@ -872,6 +872,7 @@ def test_rule_mode_uses_q_and_is_exclusive_with_rq_op():
 
 def test_hmm_search_streams_from_the_database_in_parallel_blocks():
     import threading
+    from concurrent.futures import ThreadPoolExecutor
     import gator_gc.search.hmm_search as hm
     from gator_gc.data.gatordb import GatorDB
     with tempfile.TemporaryDirectory() as d:
@@ -884,16 +885,26 @@ def test_hmm_search_streams_from_the_database_in_parallel_blocks():
         db = GatorDB(path)
         assert db.protein_count() == 25
         assert [i for i, _ in db.iter_proteins()] == list(range(1, 26))
-        blocks = list(hm._db_blocks(db.iter_proteins(), residues=100))
-        assert len(blocks) > 1                                                      # split by residues, ids stay in order
-        seen = []
-        orig_digital = hm._digital_block
-        hm._digital_block = lambda recs: recs                                       # no pyhmmer here: the "block" is the records
+        assert list(db.protein_id_ranges(1, 10)) == [(1, 11), (11, 21), (21, 27)]       # id 26 is the protein-less row: still covered
+        n, text = db.fasta_chunk(1, 4)
+        assert n == 3 and text == b">1\n" + b"M" * 10 + b"\n>2\n" + b"M" * 11 + b"\n>3\n" + b"M" * 12 + b"\n"
+        assert db.fasta_chunk(26, 27) == (0, b"")                                      # no protein in the range
+        assert b"".join(db.fasta_chunks(1, step=7)).count(b">") == 25                 # the DIAMOND pipe sees every protein once
+        assert b"".join(db.fasta_chunks(1, step=7)) == b"".join(db.fasta_chunk(lo, lo + 1)[1] for lo in range(1, 27))
+        orig_digital, orig_size = hm._digital_block, hm._block_size
+        hm._digital_block = lambda text, n: (n, text)                                 # no pyhmmer here: the "block" is what would be parsed
+        hm._block_size = lambda residues, cpus: 100                                   # about 5 proteins of ~22 residues per block
         try:
-            ids = [i for mk in hm._db_blocks(db.iter_proteins(), residues=100) for i, _ in mk()]
-            assert ids == list(range(1, 26))
+            blocks = list(hm._db_blocks(db, 1, 25, 25 * 22, 2))
+            assert len(blocks) > 1 and blocks[0].lo == 1 and blocks[-1].hi == 27 and all(b.text is None for b in blocks)
+            got = [mk() for mk in blocks]                                             # (as the worker threads call them)
+            assert sum(n for n, _ in got) == 25 and [b.n for b in blocks] == [n for n, _ in got]
+            assert b"".join(t for _, t in got) == b"".join(db.fasta_chunks(1))
+            with ThreadPoolExecutor(8) as pool:                                       # own read-only connections: safe from any thread
+                again = list(pool.map(lambda b: b(), list(hm._db_blocks(db, 1, 25, 25 * 22, 2))))
+            assert again == got
         finally:
-            hm._digital_block = orig_digital
+            hm._digital_block, hm._block_size = orig_digital, orig_size
 
         # parallel runner: ordered results, several threads used, bounded in-flight work, errors propagate
         orig_search = hm._search_block
@@ -1492,7 +1503,7 @@ def _fake_pre_env():
             if getattr(FakeDiamond, "no_pipe", False):
                 from gator_gc.core.exceptions import ExternalToolError
                 raise ExternalToolError("no stdin\nsecond line")
-            open(db, "w").write("".join(f">{i}\n{s}\n" for i, s in proteins)); made.append(os.path.basename(db)); return db
+            open(db, "wb").write(b"".join(proteins)); made.append(os.path.basename(db)); return db
     from fakes import fake_index_genome
     saved = (pp.Diamond, pp.check_binaries, pp.pyhmmer_available, pp.modular_protein_hits, pp.modular_domains_hmmdb, pp.index_genome)
     pp.index_genome = fake_index_genome
@@ -1898,7 +1909,7 @@ def _fake_modular_search(hs):
     def fake(groups, blocks, total, cpus, markers=False):
         n = 0
         for b in blocks:
-            ids = [r[0] for r in b.records]
+            ids = list(range(b.lo, b.hi))
             if ctl["die_mid_block"] == n:                                        # dies after part of a block's records
                 yield (hs._COUNT, "PKS_KS", 99)
                 raise KeyboardInterrupt("simulated Ctrl-C")
@@ -1907,7 +1918,7 @@ def _fake_modular_search(hs):
             yield (hs._COUNT, "PKS_KS", len(rep))
             for i in rep:
                 yield (hs._RAW, "PKS_KS", str(i), 1e-9, (((1e-6 if i % 10 == 0 else 1e-5), 80.0, 90.0),))
-            yield (hs._MARK, b.last_id, b.n)
+            yield (hs._MARK, b.last_id, len(ids))
             n += 1
             if ctl["die_after"] == n:
                 raise KeyboardInterrupt("simulated Ctrl-C")
@@ -1927,7 +1938,11 @@ def test_nrps_pks_search_resumes_from_its_checkpoint_and_gives_the_same_hits():
     proteins = [(i, "M" * 10) for i in range(1, 51)]
     try:
         with tempfile.TemporaryDirectory() as d:
-            run = lambda ck, start=1: hs.classify_modular_proteins(iter([p for p in proteins if p[0] >= start]), 50, 500, "x.hmmdb", 5e-5, 2, ck)
+            class FakeDb:                                                       # 50 proteins, ids 1..50
+                reads_from_other_threads = True
+                def protein_id_ranges(self, first_id, step):
+                    for lo in range(max(first_id, 1), 51, step): yield lo, min(lo + step, 51)
+            run = lambda ck, start=1: hs.classify_modular_proteins(FakeDb(), start, 50, 500, "x.hmmdb", 5e-5, 2, ck)
             reference = run(None)
             assert sorted(reference, key=int) == [str(i) for i in range(10, 51, 10)] and set(map(frozenset, reference.values())) == {frozenset({"PKS-KS"})}
 
@@ -1976,8 +1991,8 @@ def test_pre_gator_resumes_the_nrps_pks_search_where_it_stopped():
             mk = lambda: pp.PreGatorPipeline(pp.PreConfig(genomes=[gd], output_dir=out, threads=1, batch_size=2, resume=True))
             calls = []
 
-            def search(proteins, total, residues, evalue, threads, checkpoint=None):
-                ids = [i for i, _ in proteins]; calls.append((ids, checkpoint.n_done if checkpoint else None))
+            def search(db, first_id, total, residues, evalue, threads, checkpoint=None):
+                ids = [i for i, _ in db.iter_proteins(first_id)]; calls.append((ids, checkpoint.n_done if checkpoint else None))
                 half = ids[: len(ids) // 2]
                 if len(calls) == 1:                                              # first run: searches half of the proteins, then is stopped
                     checkpoint.save([("PKS_KS", i, 1e-9) for i in half[:1]], {"PKS_KS": len(half)}, half[-1], len(half))
@@ -2061,10 +2076,10 @@ def test_makedb_stream_pipes_proteins_to_diamond_and_reports_failures():
         old = os.environ.get("PATH", ""); os.environ["PATH"] = d + os.pathsep + old
         try:
             out = os.path.join(d, "x.dmnd")
-            Diamond(1, 2, 0).makedb_stream(iter([(1, "MKV"), (2, "MLL")]), out)
+            Diamond(1, 2, 0).makedb_stream(iter([b">1\nMKV\n", b">2\nMLL\n"]), out)
             assert open(out).read() == ">1\nMKV\n>2\nMLL\n"
             os.environ["FAIL"] = "1"
-            try: Diamond(1, 2, 0).makedb_stream(iter([(1, "MKV")]), out); assert False
+            try: Diamond(1, 2, 0).makedb_stream(iter([b">1\nMKV\n"]), out); assert False
             except ExternalToolError as e: assert "exit 3" in str(e) and "bad input" in str(e)
         finally:
             os.environ["PATH"] = old; os.environ.pop("FAIL", None)
@@ -2362,3 +2377,125 @@ if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
             fn(); print("PASS", name)
+
+
+def test_an_update_searches_its_uncommitted_proteins_through_the_main_connection():
+    import gator_gc.search.hmm_search as hm
+    from gator_gc.data.gatordb import GatorDB
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "x.gatordb")
+        db = GatorDB(path, create=True)
+        g = db.add_genome("G", "g.gbk", 1); c = db.add_contig(g, "c1", 100, 0, 10)
+        db.add_cds(c, [(1, 9, 1, "t%d" % i, "p", "M" * 10) for i in range(4)])
+        db.finalize(n_cds=4)
+        db.close()
+        up = GatorDB.open_update(path)
+        first = up._next_id
+        g = up.add_genome("H", "h.gbk", 1); c = up.add_contig(g, "c2", 100, 0, 10)
+        up.add_cds(c, [(1, 9, 1, "u%d" % i, "p", "K" * 7) for i in range(3)])
+        assert not up.reads_from_other_threads
+        assert up.fasta_chunk(first, first + 3, own=True) == (0, b"")                 # another connection cannot see the open transaction
+        n, text = up.fasta_chunk(first, first + 3, own=False)
+        assert n == 3 and text == (b">%d\nKKKKKKK\n" * 3) % (first, first + 1, first + 2)
+        orig = hm._digital_block
+        hm._digital_block = lambda text, n: (n, text)
+        try:
+            blocks = list(hm._db_blocks(up, first, 3, 21, 2))
+            assert all(b.text is not None for b in blocks)                            # read up front, in the calling thread
+            assert sum(b()[0] for b in blocks) == 3
+            assert b"".join(up.fasta_chunks(first)).count(b">") == 3                  # and the DIAMOND pipe of the update too
+        finally:
+            hm._digital_block = orig
+        up.rollback(); up.close()
+
+
+def test_iter_hits_db_gives_the_same_hits_for_any_block_size_and_reports_progress():
+    import gator_gc.search.hmm_search as hm
+    from gator_gc.data.gatordb import GatorDB
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "x.gatordb")
+        db = GatorDB(path, create=True)
+        g = db.add_genome("G", "g.gbk", 1); c = db.add_contig(g, "c1", 100, 0, 10)
+        db.add_cds(c, [(1, 9, 1, "t%d" % i, "p", "M" * 20) for i in range(40)])
+        db.finalize(n_cds=40, n_residues=800)
+        db = GatorDB(path)
+        saved = (hm._digital_block, hm._search_block, hm._block_size, hm._threshold_groups)
+        hm._digital_block = lambda text, n: text.count(b">") and [int(x[1:]) for x in text.split() if x.startswith(b">")]
+        hm._threshold_groups = lambda hmms, evalue, cutoff: [({}, hmms)]
+        hm._search_block = lambda groups, block, total: [("PF1", str(i), 1e-9, 90.0) for i in block if i % 7 == 0]
+        try:
+            runs = []
+            for size in (40, 100, 10_000):                                            # about 2, 5 or 40 proteins per block
+                hm._block_size = lambda residues, cpus, size=size: size
+                runs.append(sorted(hm.iter_hits_db(["h"], db, 1e-5, "ga", 3), key=lambda t: int(t[1])))
+            assert runs[0] == runs[1] == runs[2] == [("PF1", str(i), 1e-9, 90.0) for i in (7, 14, 21, 28, 35)]
+        finally:
+            hm._digital_block, hm._search_block, hm._block_size, hm._threshold_groups = saved
+        db.close()
+
+
+def test_digital_block_parses_database_fasta_with_real_pyhmmer():
+    pyhmmer = __import__("pytest").importorskip("pyhmmer")
+    import gator_gc.search.hmm_search as hm
+    n, text = 3, b">10\nMKVLA\n>11\nMAAAW\n>12\nMQ*\n"
+    block = hm._digital_block(text, n)
+    assert [s.name for s in block] == [b"10", b"11", b"12"]
+    assert [s.textize().sequence[:5] for s in block][:2] == ["MKVLA", "MAAAW"]
+    assert len(hm._digital_block(b"", 0)) == 0
+    try:
+        hm._digital_block(text, 5)
+        raise AssertionError("a short parse must not pass silently")
+    except hm.GatorError:
+        pass
+
+
+def test_blocks_are_read_and_parsed_one_at_a_time_while_the_searches_run_in_parallel():
+    import threading, time
+    from concurrent.futures import ThreadPoolExecutor
+    import gator_gc.search.hmm_search as hm
+
+    class Db:
+        reads_from_other_threads = True
+        def fasta_chunk(self, lo, hi, own=True):
+            with lock:
+                state["now"] += 1; state["peak"] = max(state["peak"], state["now"])
+            time.sleep(0.01)
+            with lock:
+                state["now"] -= 1
+            return 1, b">1\nM\n"
+    state, lock = {"now": 0, "peak": 0}, threading.Lock()
+    saved = hm._digital_block; hm._digital_block = lambda text, n: n
+    try:
+        with ThreadPoolExecutor(16) as pool:
+            assert list(pool.map(lambda i: hm._DbBlock(Db(), i, i + 1)(), range(32))) == [1] * 32
+    finally:
+        hm._digital_block = saved
+    assert state["peak"] == hm.FEED_THREADS == 1
+
+
+def test_a_slow_block_does_not_stop_the_other_workers():
+    import threading
+    import gator_gc.search.hmm_search as hm
+
+    class Block:
+        lazy = True
+        def __init__(self, i): self.i, self.last_id, self.n = i, i, 1
+        def __call__(self): return self.i
+    done, lock, gate, seen = [], threading.Lock(), threading.Event(), {}
+
+    def search(groups, block, total):
+        if block == 0:
+            seen["others_finished_first"] = gate.wait(5)   # block 0 is slow: it only continues when 12 other blocks are finished
+        else:
+            with lock:
+                done.append(block)
+                if len(done) >= 12:
+                    gate.set()
+        return [("rec", block)]
+    saved = hm._search_block; hm._search_block = search
+    try:
+        out = list(hm._search_parallel([], (Block(i) for i in range(30)), 30, 3))
+    finally:
+        hm._search_block = saved
+    assert out == [("rec", i) for i in range(30)]          # still in block order
+    assert seen["others_finished_first"]                    # 12 blocks were searched while block 0 was still running (3 workers)

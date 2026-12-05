@@ -83,6 +83,7 @@ class GatorDB:
         self.con.execute("PRAGMA synchronous=FULL")
         self.con.execute("PRAGMA temp_store=MEMORY")
         self.con.execute("PRAGMA cache_size=-262144")
+        self.con.execute("PRAGMA busy_timeout=120000")       # a save waits for the search threads that are reading blocks
 
     @staticmethod
     def build_state(path: str) -> Optional[dict]:
@@ -266,6 +267,43 @@ class GatorDB:
             if not rows:
                 return
             yield from rows
+
+    @property
+    def reads_from_other_threads(self) -> bool:
+        """False while new proteins sit in an uncommitted transaction (``--update``): only this connection can see them."""
+        return not self._single_tx
+
+    def protein_id_ranges(self, first_id: int, step: int) -> Iterator[Tuple[int, int]]:
+        """``(lo, hi)`` id ranges (``hi`` excluded) of ``step`` ids that together cover every protein from ``first_id``."""
+        first = self.con.execute("SELECT id FROM cds WHERE id >= ? ORDER BY id LIMIT 1", (first_id,)).fetchone()
+        last = self.con.execute("SELECT id FROM cds ORDER BY id DESC LIMIT 1").fetchone()
+        if first is None or last is None:
+            return
+        for lo in range(first[0], last[0] + 1, max(1, step)):
+            yield lo, min(lo + max(1, step), last[0] + 1)
+
+    def fasta_chunk(self, lo: int, hi: int, own: bool = True) -> Tuple[int, bytes]:
+        """``(number of proteins, FASTA text)`` of the proteins with ``lo <= id < hi``, assembled inside SQLite: no
+        per-protein Python work, so many threads can read at once. ``own``: use a private read-only connection (safe from any
+        thread, sees committed data only); False: this connection (main thread only; needed for an uncommitted ``--update``)."""
+        query = ("SELECT COUNT(*), CAST(group_concat('>' || id || char(10) || translation, char(10)) || char(10) AS BLOB) "
+                 "FROM cds WHERE id >= ? AND id < ? AND translation IS NOT NULL AND translation != ''")
+        if not own:
+            n, text = self.con.execute(query, (lo, hi)).fetchone()
+        else:
+            con = sqlite3.connect(f"{Path(self.path).resolve().as_uri()}?mode=ro", uri=True, timeout=120)
+            try:
+                n, text = con.execute(query, (lo, hi)).fetchone()
+            finally:
+                con.close()
+        return n, text or b""
+
+    def fasta_chunks(self, first_id: int = 0, step: int = 50_000) -> Iterator[bytes]:
+        """The proteins from ``first_id`` as FASTA text, in id order, ``step`` ids at a time (for ``diamond makedb``)."""
+        for lo, hi in self.protein_id_ranges(first_id, step):
+            n, text = self.fasta_chunk(lo, hi, own=self.reads_from_other_threads)
+            if n:
+                yield text
 
     def protein_stats(self, first_id: int = 0) -> Tuple[int, int]:
         """(number of proteins, total residues) from ``first_id`` on, counted in SQL."""

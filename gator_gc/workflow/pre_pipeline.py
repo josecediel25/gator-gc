@@ -311,7 +311,7 @@ class PreGatorPipeline:
         diamond = Diamond(cfg.threads, 2, 0)
         if not cfg.keep_faa:
             try:
-                diamond.makedb_stream(db.iter_proteins(first_id), out)
+                diamond.makedb_stream(db.fasta_chunks(first_id), out)
                 return
             except ExternalToolError as e:
                 log.warning("Piping the proteins into diamond makedb failed (%s); retrying with a temporary FASTA file",
@@ -452,7 +452,7 @@ class PreGatorPipeline:
                 start = ck.done_id + 1
                 log.info("Resuming the NRPS/PKS search: %d of %d proteins (%.1f%%) were already searched", ck.n_done, total,
                          100.0 * ck.n_done / total)
-        hits = modular_protein_hits(db.iter_proteins(start), total, residues, cfg.evalue, cfg.threads, ck)
+        hits = modular_protein_hits(db, start, total, residues, cfg.evalue, cfg.threads, ck)
         rows = [(int(p), NRPS <= d, PKS <= d) for p, d in hits.items() if NRPS <= d or PKS <= d]
         db.add_modular(rows)
         if ck is not None:

@@ -3,8 +3,9 @@
 ## HMM search performance
 
 Custom HMM profiles are searched with pyhmmer directly against the proteins stored in the `.gatordb` (no temporary
-FASTA, no extra counting pass: Z comes from the database). Work is split into blocks of ~32 M residues spread over
-`-t` threads, so all cores are used even with a single profile, and memory stays at about `-t` blocks. Hits are cached
+FASTA, no extra counting pass: Z comes from the database). Work is split into blocks of ~16 M residues (a range of protein ids each) spread over
+`-t` threads, so all cores are used even with a single profile, and memory stays at about `-t` blocks. Every thread reads its own
+block straight from the database (SQLite builds the FASTA text, pyhmmer parses it in C): there is no single reader feeding the threads. Hits are cached
 per HMM file, E-value and database.
 
 ## Reproducible HMM E-values

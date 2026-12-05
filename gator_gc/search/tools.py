@@ -88,20 +88,20 @@ class Diamond:
         _run([diamond_command(), "makedb", "--in", fasta, "--db", db, "--quiet", "--threads", str(self.threads)])
         return db
 
-    def makedb_stream(self, proteins, db: str) -> str:
+    def makedb_stream(self, chunks, db: str) -> str:
         """``diamond makedb`` reading the FASTA from stdin (documented: with --in omitted the input is read from stdin), so
-        no FASTA file is written. ``proteins`` yields (id, sequence)."""
+        no FASTA file is written. ``chunks`` yields FASTA text as bytes."""
         import tempfile
 
         with tempfile.TemporaryFile("w+") as err:
             try:
                 proc = subprocess.Popen([diamond_command(), "makedb", "--db", db, "--quiet", "--threads", str(self.threads)],
-                                        stdin=subprocess.PIPE, stderr=err, text=True, bufsize=1 << 20)
+                                        stdin=subprocess.PIPE, stderr=err, bufsize=1 << 20)
             except FileNotFoundError as e:
                 raise ExternalToolError("'diamond' not found on PATH") from e
             try:
-                for pid, seq in proteins:
-                    proc.stdin.write(f">{pid}\n{seq}\n")
+                for chunk in chunks:
+                    proc.stdin.write(chunk)
                 proc.stdin.close()
             except BrokenPipeError:                      # diamond stopped reading: its exit code and message explain why
                 pass

@@ -5,6 +5,9 @@
 Faster, smaller and easier to run; same method. **Databases built with 1.x must be rebuilt** with `pre-gator-gc`.
 See [docs/migrating-from-1.x.md](docs/migrating-from-1.x.md) for the full list.
 
+### Changed
+- pyhmmer searches (NRPS/PKS in `pre-gator-gc`, custom HMMs in `gator-gc`): every thread reads and parses its own range of proteins from the database, instead of one reader feeding all threads; blocks are 16 M residues. `diamond makedb` receives FASTA text built by SQLite in large chunks instead of one write per protein.
+
 ### Added
 - `.gatordb` SQLite genome index replaces `.domtblout` + FASTA: GenBank files are parsed once.
 - Rule mode: `-q FILES -rule "A and (B or C)"`, optional queries with `-ro`, antiSMASH-style `cds(...)` same-gene scope; HMM profiles (pyhmmer) as queries, Pfam-size libraries.
