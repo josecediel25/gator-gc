@@ -3,6 +3,7 @@
 The protein FASTA is deleted unless --keep-faa; GenBank files are never renamed or modified."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sys
@@ -16,6 +17,7 @@ from ..core.config import NRPS, PKS, genome_id, modular_domains_hmmdb
 from ..core.exceptions import ExternalToolError, GatorError
 from ..data.fileio import create_directory, list_genomes
 from ..data.gatordb import GatorDB, fingerprint
+from ..data.protein_groups import FingerprintFiles
 from ..search.hmm_search import file_digest, pyhmmer_available
 from ..core.procs import close_pool, make_pool
 from ..data.indexing import IndexedGenome, index_genome
@@ -70,7 +72,8 @@ class PreGatorPipeline:
         self._base_cds = self._base_res = 0         # proteins / residues committed by earlier sessions of a --resume build
         self.shard_name = ""
         self.n_skipped_existing = 0
-        self.dedup = False                          # fingerprints are being recorded in this run
+        self.dedup = False                          # identical proteins are grouped in this run
+        self.fp: "FingerprintFiles | None" = None   # where their fingerprints are collected while indexing
         self.n_dup = self.dup_residues = 0          # identical copies found (this build, or this update's new proteins)
 
     def run(self) -> None:
@@ -162,7 +165,7 @@ class PreGatorPipeline:
             first_id = db._next_id
             self.dedup = cfg.dedup and db.dedup_active()        # a database built without grouping stays that way
             if self.dedup:
-                db.start_fingerprints()
+                self.fp = FingerprintFiles(os.path.join(cfg.output_dir, f"{self.shard_name}.fingerprints"), fresh=True)
             try:
                 with self.timer.stage("index new genomes"):
                     n_cds = self.n_cds = self.index_genomes(new, db)
@@ -171,7 +174,7 @@ class PreGatorPipeline:
                     raise GatorError("No protein sequences were extracted from the new genomes.")
                 if self.dedup:
                     with self.timer.stage("group identical proteins"):
-                        self.n_dup, self.dup_residues = db.deduplicate(first_id)
+                        self.n_dup, self.dup_residues = db.deduplicate(self.fp, cfg.threads, first_id)
                     self._log_dedup()
                 with self.timer.stage("modular domains (NRPS/PKS)"):
                     self.classify_modular(db, first_id)
@@ -183,6 +186,8 @@ class PreGatorPipeline:
             except BaseException:
                 db.rollback()
                 db.close()
+                if self.fp is not None:
+                    self.fp.remove()
                 if os.path.exists(dmnd):
                     os.remove(dmnd)
                 raise
@@ -247,23 +252,31 @@ class PreGatorPipeline:
             todo = [t for t in tasks if t[1] not in known]
             log.info("Resuming the interrupted build: %d of %d genome files are already indexed", len(tasks) - len(todo), len(tasks))
             self._load_build_totals(db, state)
-            self.dedup = cfg.dedup and state.get("build_dedup") == "1"
+            self.dedup = cfg.dedup and state.get("build_dedup") == "files"
             if cfg.dedup and not self.dedup:
-                log.info("This build was started without protein fingerprints: identical proteins are not grouped (every protein is searched)")
+                log.info("This build was started without protein fingerprints (or by an older version): identical proteins are "
+                         "not grouped (every protein is searched)")
+                db.con.execute("DROP TABLE IF EXISTS fp_tmp")
+                db.commit()
             if self.dedup and state.get("stage_dedup") and todo:
                 db.close()
                 raise GatorError("New genome files were given after this build had finished indexing; resume it with the original "
                                  "files, then add the new ones with --update.")
-            if self.dedup and not state.get("stage_dedup"):
-                db.start_fingerprints()
+            fp_dir = os.path.join(cfg.output_dir, f"{cfg.name}.fingerprints")
+            if self.dedup and not state.get("stage_dedup"):        # keep exactly the fingerprints of committed proteins
+                self.fp = FingerprintFiles(fp_dir, fresh=False)
+                saved = state.get("fp_sizes")
+                self.fp.truncate(json.loads(saved) if saved else None)
+            elif os.path.isdir(fp_dir):
+                FingerprintFiles(fp_dir, fresh=False).remove()
         else:
             db = GatorDB(cfg.gatordb, create=True, durable=cfg.resume)
             self.dedup = cfg.dedup
             if self.dedup:
-                db.start_fingerprints()
+                self.fp = FingerprintFiles(os.path.join(cfg.output_dir, f"{cfg.name}.fingerprints"), fresh=True)
             if cfg.resume:
                 db.set_meta("build_skip_compound", int(cfg.skip_compound))
-                db.set_meta("build_dedup", int(self.dedup))
+                db.set_meta("build_dedup", "files" if self.dedup else "0")
                 db.commit()
             todo = tasks
         try:
@@ -287,10 +300,13 @@ class PreGatorPipeline:
                 else:
                     self._stage = "grouping identical proteins"
                     with self.timer.stage("group identical proteins"):
-                        self.n_dup, self.dup_residues = db.deduplicate()
+                        self.n_dup, self.dup_residues = db.deduplicate(self.fp, cfg.threads)
                         if cfg.resume:
                             db.set_meta("stage_dedup", 1)          # committed together with the groups
+                            db.con.execute("DELETE FROM meta WHERE key = 'fp_sizes'")
                         db.commit()
+                    self.fp.remove()                               # (only once the groups are committed)
+                    self.fp = None
                 self._log_dedup()
             part = os.path.join(cfg.output_dir, f"{cfg.name}.part.dmnd")        # a half-written .dmnd never carries the final name
             need_makedb = not (resumed and state.get("stage_makedb") and os.path.exists(cfg.dmnd))
@@ -358,6 +374,8 @@ class PreGatorPipeline:
         finally:
             if not cfg.keep_faa and os.path.exists(cfg.faa):
                 os.remove(cfg.faa)
+            if self.fp is not None and not cfg.resume:     # a build without --resume cannot continue: its fingerprints are useless
+                self.fp.remove()
         if self.failed:
             log.warning("%d genome file(s) were skipped because of errors: %s", len(self.failed), ", ".join(self.failed))
         log.info("Database ready: %s and %s", cfg.dmnd, cfg.gatordb)
@@ -464,6 +482,9 @@ class PreGatorPipeline:
         if self.cfg.resume and not self.cfg.update:
             db.set_meta("build_n_cds", self._base_cds + n_cds_session)
             db.set_meta("build_n_residues", self._base_res + self.n_residues)
+            if self.fp is not None:                        # fingerprint files: their committed length, for a resume
+                self.fp.flush()
+                db.set_meta("fp_sizes", json.dumps(self.fp.sizes()))
         db.commit()
 
     def _load_build_totals(self, db: GatorDB, state: dict) -> None:
@@ -496,18 +517,15 @@ class PreGatorPipeline:
             cid = db.add_contig(gid, c.name, c.length, c.byte_offset, c.nbytes)
             ids = db.add_cds(cid, c.cds)
             fps = getattr(c, "fps", None) or [None] * len(c.cds)        # (made by the worker; computed here if missing)
-            prints = []
             for cds_id, row, fp in zip(ids, c.cds, fps):
                 seq = row[5]
                 if seq:
                     self.n_residues += len(seq)
                     if faa is not None:
                         faa.write(f">{cds_id}\n{seq}\n")          # header = integer id; the .gatordb maps it to everything else
-                    if self.dedup:
-                        prints.append((cds_id, fp or fingerprint(seq), len(seq)))
+                    if self.fp is not None:
+                        self.fp.add(cds_id, fp or fingerprint(seq), len(seq))
                     n += 1
-            if prints:
-                db.add_fingerprints(prints)
         return n
 
     def _log_dedup(self) -> None:

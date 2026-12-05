@@ -77,8 +77,15 @@ The results are the same as searching every protein:
   identical proteins can be chosen differently).
 
 Measured on 1,000 genomes (3.6 M proteins, 36% copies): identical pyhmmer and DIAMOND hits, 1.8x less HMM search work, a 36%
-smaller `.dmnd`, `makedb` 1.8x and `blastp` 1.3x faster. Indexing costs one extra sort at the end (temporary files next to the
-database).
+smaller `.dmnd`, `makedb` 1.8x and `blastp` 1.3x faster.
+
+How the grouping scales: while indexing, each fingerprint (with the protein id and length, 28 bytes) is appended to one of
+1,024 files in `<name>.fingerprints/`, chosen by its first bits, so identical sequences always share a file. After indexing,
+every file is sorted in memory (`-t` processes; at 7 billion proteins each file holds ~7 M records, ~200 MB) and the copies
+are loaded into the database in id order; the folder is then deleted. Plan for about 30 bytes per protein of temporary disk
+in the output folder (~200 GB at 7 billion proteins). With `--resume` the file sizes are saved at every commit, and a
+resumed build cuts the files back to them, so they always match the committed proteins. `tools/bench_grouping.py` times the
+grouping at any size with synthetic proteins.
 
 Tables: `dup` (copy -> representative) and `rep_copies` (representative -> group size). `pre-gator-gc --no-protein-dedup`
 builds a database without them (every protein is searched); databases built before this feature work as before. An

@@ -6,7 +6,8 @@ Faster, smaller and easier to run; same method. **Databases built with 1.x must 
 See [docs/migrating-from-1.x.md](docs/migrating-from-1.x.md) for the full list.
 
 ### Changed
-- Fixed: a run could occasionally hang at exit after a failure or Ctrl-C (a stopped worker process could not exit). Workers now die at once when stopped and no longer inherit the parent's pool bookkeeping. SQLite's sorter uses up to 8 helper threads for the big sorts.
+- Identical proteins are grouped from fingerprints written to 1,024 hash-split files while indexing; each file is sorted in memory on `-t` processes and the result is loaded in id order. Same groups as one SQLite GROUP BY, about 15x faster (measured on 100M and 300M synthetic proteins), and recording the fingerprints costs the indexing writer about a third as much. `--resume` keeps exactly the fingerprints of committed proteins.
+- Fixed: a run could occasionally hang at exit after a failure or Ctrl-C (a stopped worker process could not exit). Workers now die at once when stopped and no longer inherit the parent's pool bookkeeping.
 - New `.gatordb` files use 64 KB SQLite pages (measured on 1,000 genomes: storing 33% faster, grouping and final indexes about 20% faster, file 6% smaller). Existing databases are unchanged.
 - `pre-gator-gc` builds the DIAMOND database in the background while the NRPS/PKS search runs (normal builds with `-t` > 1); a `--resume` keeps a finished `.dmnd`.
 - Identical proteins are searched once: `pre-gator-gc` groups identical sequences while indexing; the NRPS/PKS search, custom HMM searches and the DIAMOND database use one protein per group and copy the hits (same results; `--no-protein-dedup` to search everything). Big sorts now spill to files next to the database instead of memory.

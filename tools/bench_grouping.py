@@ -1,34 +1,28 @@
 #!/usr/bin/env python3
-"""How does grouping identical proteins scale? Synthetic fingerprints, no genomes needed.
+"""How long does grouping identical proteins take at a given size? Synthetic fingerprints, no genomes needed.
 
-    python tools/bench_grouping.py -n 200000000 --tmpdir /mnt/samsung_8tb_2/bench -w 44
+    python tools/bench_grouping.py -n 300000000 --tmpdir /mnt/samsung_8tb_2/bench -w 44
 
-Makes ``-n`` protein fingerprints (``--copies`` of them copies of earlier proteins) and groups them twice:
-
-  sqlite     what pre-gator-gc does now: a fingerprint table, then one SQLite GROUP BY (with and without SQLite's sorter
-             threads, see --sqlite-threads)
-  split      the alternative: fingerprints appended to 256 files by their first byte, each file grouped in memory with
-             numpy on -w processes, the copies loaded into SQLite in id order
-
-Both must find the same groups (checked). Times are printed per phase. Run it at two or three sizes (e.g. 100M, 300M,
-1B) to see how each method grows. Note: while the data fits in RAM the operating system caches it, so a test smaller
-than your memory cannot show the slowdown of random disk reads that a 7-billion-protein build would hit.
-Disk: about 60 bytes per protein in --tmpdir; deleted at the end.
+Runs pre-gator-gc's own code on ``-n`` synthetic proteins (``--copies`` of them copies of earlier ones):
+  record   fingerprints appended to the hash-split files, one protein at a time (what the single writer pays while indexing)
+  group    each file grouped in memory on -w processes, then copies and group sizes loaded into SQLite in id order
+``--compare-sqlite`` also runs the previous method (one SQLite GROUP BY) and checks that both find the same groups; it is
+about 15x slower. Disk: about 60 bytes per protein in --tmpdir, deleted at the end.
 """
 import argparse
 import os
-import shutil
 import sqlite3
 import sys
 import time
-from multiprocessing import Pool
 
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
+from gator_gc.data.gatordb import GatorDB  # noqa: E402
+from gator_gc.data.protein_groups import FingerprintFiles  # noqa: E402
+
 CHUNK = 5_000_000
-REC = np.dtype([("hi", "<u8"), ("lo", "<u8"), ("id", "<i8"), ("len", "<i4")])
 M = np.uint64(0xFFFFFFFFFFFFFFFF)
 
 
@@ -41,14 +35,17 @@ def mix(x):
 
 
 def chunks(n, copies, seed=7):
-    """(ids, fp_hi, fp_lo, length) in id order; the first n*(1-copies) ids are distinct, the rest copy a random earlier one."""
+    """(ids, 16-byte fingerprints as bytes, lengths) in id order; the first n*(1-copies) ids are distinct."""
     distinct = max(1, int(n * (1 - copies)))
     rng = np.random.default_rng(seed)
     for lo in range(1, n + 1, CHUNK):
         ids = np.arange(lo, min(lo + CHUNK, n + 1), dtype=np.int64)
         group = np.where(ids <= distinct, ids, rng.integers(1, distinct + 1, size=len(ids))).astype(np.uint64)
         with np.errstate(over="ignore"):
-            yield ids, mix(group), mix(group ^ np.uint64(0x5DEECE66D)), (100 + group % np.uint64(500)).astype(np.int32)
+            fp = np.empty((len(ids), 2), dtype=">u8")
+            fp[:, 0], fp[:, 1] = mix(group), mix(group ^ np.uint64(0x5DEECE66D))
+        raw = fp.tobytes()
+        yield ids.tolist(), [raw[i:i + 16] for i in range(0, len(raw), 16)], (100 + group % np.uint64(500)).astype(int).tolist()
 
 
 def summary(con):
@@ -57,130 +54,62 @@ def summary(con):
     return int(n), int(s_id), int(s_rep), int(g), int(s_c)
 
 
-def new_db(path):
+def run_now(n, copies, tmpdir, workers):
+    path = os.path.join(tmpdir, "now.gatordb")
+    for p in (path, path + "-journal"):
+        if os.path.exists(p):
+            os.remove(p)
+    db = GatorDB(path, create=True)
+    db.con.execute("INSERT INTO cds VALUES (?, 0, 0, 0, 1, '', '', NULL)", (n,))      # the highest id, as after indexing
+    files = FingerprintFiles(os.path.join(tmpdir, "now.fingerprints"), fresh=True)
+    record = 0.0
+    for ids, fps, lens in chunks(n, copies):
+        t0 = time.perf_counter()
+        for i, fp, ln in zip(ids, fps, lens):
+            files.add(i, fp, ln)
+        record += time.perf_counter() - t0
+    t0 = time.perf_counter()
+    files.flush()
+    record += time.perf_counter() - t0
+    t0 = time.perf_counter()
+    n_dup, _ = db.deduplicate(files, workers)
+    db.commit()
+    grouping = time.perf_counter() - t0
+    files.remove()
+    result = summary(db.con)
+    db.con.close()
+    os.remove(path)
+    return record, grouping, n_dup, result
+
+
+def run_sqlite(n, copies, tmpdir):
+    """The previous method, for comparison: a fingerprint table and one GROUP BY."""
+    path = os.path.join(tmpdir, "sqlite.gatordb")
     if os.path.exists(path):
         os.remove(path)
     con = sqlite3.connect(path)
-    con.execute("PRAGMA page_size=65536")
-    con.execute("PRAGMA journal_mode=OFF")
-    con.execute("PRAGMA synchronous=OFF")
-    con.execute("PRAGMA cache_size=-262144")
-    con.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
-    return con
-
-
-# ---------------------------------------------------------------------------------------------------- current method
-def run_sqlite(n, copies, tmpdir, threads):
-    from gator_gc.data.gatordb import GatorDB
-    path = os.path.join(tmpdir, "sqlite.gatordb")
-    con = new_db(path)
-    db = GatorDB.__new__(GatorDB)
-    db.path, db.con, db._next_id, db._single_tx, db._dup = path, con, 1, False, False
-    db.start_fingerprints()
+    for pragma in ("page_size=65536", "journal_mode=OFF", "synchronous=OFF", "cache_size=-262144", "temp_store=FILE"):
+        con.execute(f"PRAGMA {pragma}")
+    con.execute("CREATE TABLE fp_tmp(id INTEGER PRIMARY KEY, fp BLOB NOT NULL, len INTEGER NOT NULL)")
     t0 = time.perf_counter()
-    for ids, hi, lo, ln in chunks(n, copies):
-        fp = np.empty((len(ids), 2), dtype=">u8")
-        fp[:, 0], fp[:, 1] = hi, lo
-        raw = fp.tobytes()
-        db.add_fingerprints(zip(ids.tolist(), (raw[i:i + 16] for i in range(0, len(raw), 16)), ln.tolist()))
+    for ids, fps, lens in chunks(n, copies):
+        con.executemany("INSERT INTO fp_tmp VALUES (?,?,?)", zip(ids, fps, lens))
     con.commit()
-    t_write = time.perf_counter() - t0
-    spill = db._spill_to_disk
-
-    def spill_with_threads():
-        spill()
-        con.execute(f"PRAGMA threads={threads}")
-    db._spill_to_disk = spill_with_threads
+    record = time.perf_counter() - t0
     t0 = time.perf_counter()
-    db.deduplicate()
-    con.commit()
-    t_group = time.perf_counter() - t0
-    result = summary(con)
-    con.close()
-    os.remove(path)
-    return t_write, t_group, result
-
-
-# ---------------------------------------------------------------------------------------------------- split method
-def group_part(args):
-    """One fingerprint file: sort in memory, return (copy ids, their representative) and (representative, group size)."""
-    path, = args
-    a = np.fromfile(path, dtype=REC)
-    os.remove(path)
-    if len(a) == 0:
-        return np.empty(0, np.int64), np.empty(0, np.int64), np.empty(0, np.int64), np.empty(0, np.int64)
-    a = a[np.lexsort((a["id"], a["lo"], a["hi"]))]
-    new = np.empty(len(a), bool)
-    new[0] = True
-    new[1:] = (a["hi"][1:] != a["hi"][:-1]) | (a["lo"][1:] != a["lo"][:-1])
-    start = np.maximum.accumulate(np.where(new, np.arange(len(a)), 0))
-    rep = a["id"][start]
-    copy = ~new
-    sizes = np.diff(np.append(np.flatnonzero(new), len(a)))
-    reps = a["id"][new]
-    keep = sizes > 1
-    return a["id"][copy], rep[copy], reps[keep], sizes[keep]
-
-
-def run_split(n, copies, tmpdir, workers, parts=256, buckets=64):
-    d = os.path.join(tmpdir, "split")
-    shutil.rmtree(d, ignore_errors=True)
-    os.makedirs(d)
-    t0 = time.perf_counter()
-    files = [open(os.path.join(d, f"fp{p:03d}.bin"), "wb") for p in range(parts)]
-    for ids, hi, lo, ln in chunks(n, copies):
-        rec = np.empty(len(ids), dtype=REC)
-        rec["hi"], rec["lo"], rec["id"], rec["len"] = hi, lo, ids, ln
-        part = (hi >> np.uint64(56)).astype(np.int64) % parts
-        order = np.argsort(part, kind="stable")
-        rec, part = rec[order], part[order]
-        cuts = np.searchsorted(part, np.arange(parts + 1))
-        for p in range(parts):
-            if cuts[p + 1] > cuts[p]:
-                rec[cuts[p]:cuts[p + 1]].tofile(files[p])
-    for f in files:
-        f.close()
-    t_write = time.perf_counter() - t0
-
-    t0 = time.perf_counter()
-    span = n // buckets + 1
-    dup_files = [open(os.path.join(d, f"dup{b:03d}.bin"), "wb") for b in range(buckets)]
-    rep_files = [open(os.path.join(d, f"rep{b:03d}.bin"), "wb") for b in range(buckets)]
-    with Pool(workers) as pool:
-        for cid, crep, reps, sizes in pool.imap_unordered(group_part, [(os.path.join(d, f"fp{p:03d}.bin"),) for p in range(parts)]):
-            for arr_a, arr_b, out in ((cid, crep, dup_files), (reps, sizes, rep_files)):
-                pairs = np.stack([arr_a, arr_b], axis=1)
-                b = pairs[:, 0] // span
-                order = np.argsort(b, kind="stable")
-                pairs, b = pairs[order], b[order]
-                cuts = np.searchsorted(b, np.arange(buckets + 1))
-                for k in range(buckets):
-                    if cuts[k + 1] > cuts[k]:
-                        pairs[cuts[k]:cuts[k + 1]].tofile(out[k])
-    for f in dup_files + rep_files:
-        f.close()
-    t_group = time.perf_counter() - t0
-
-    t0 = time.perf_counter()
-    path = os.path.join(tmpdir, "split.gatordb")
-    con = new_db(path)
+    con.execute("CREATE TABLE _grp AS SELECT fp, MIN(id) AS rep, COUNT(*) AS n FROM fp_tmp GROUP BY fp HAVING COUNT(*) > 1")
+    con.execute("CREATE INDEX _grp_fp ON _grp(fp)")
     con.execute("CREATE TABLE dup(id INTEGER PRIMARY KEY, rep INTEGER NOT NULL)")
     con.execute("CREATE TABLE rep_copies(rep INTEGER PRIMARY KEY, copies INTEGER NOT NULL)")
-    for name, table in (("dup", "dup"), ("rep", "rep_copies")):
-        for k in range(buckets):
-            f = os.path.join(d, f"{name}{k:03d}.bin")
-            pairs = np.fromfile(f, dtype=np.int64).reshape(-1, 2)
-            os.remove(f)
-            pairs = pairs[np.argsort(pairs[:, 0], kind="stable")]
-            con.executemany(f"INSERT INTO {table} VALUES (?,?)", pairs.tolist())
+    con.execute("INSERT INTO dup SELECT f.id, g.rep FROM fp_tmp f JOIN _grp g ON g.fp = f.fp WHERE f.id != g.rep ORDER BY f.id")
+    con.execute("INSERT INTO rep_copies SELECT rep, n FROM _grp ORDER BY rep")
     con.execute("CREATE INDEX dup_rep ON dup(rep)")
     con.commit()
-    t_load = time.perf_counter() - t0
+    grouping = time.perf_counter() - t0
     result = summary(con)
     con.close()
     os.remove(path)
-    shutil.rmtree(d, ignore_errors=True)
-    return t_write, t_group, t_load, result
+    return record, grouping, result
 
 
 def main():
@@ -189,24 +118,19 @@ def main():
     ap.add_argument("--copies", type=float, default=0.36, help="share of copies (default 0.36, as in your test)")
     ap.add_argument("--tmpdir", default=".")
     ap.add_argument("-w", "--workers", type=int, default=os.cpu_count())
-    ap.add_argument("--sqlite-threads", type=int, nargs="+", default=[0, 8], help="SQLite sorter threads to try (0 = as before)")
-    ap.add_argument("--skip-sqlite", action="store_true")
+    ap.add_argument("--compare-sqlite", action="store_true", help="also run the previous method (slow) and compare the groups")
     a = ap.parse_args()
     os.makedirs(a.tmpdir, exist_ok=True)
     print(f"{a.n:,} proteins, {a.copies:.0%} copies", flush=True)
-    results = {}
-    if not a.skip_sqlite:
-        for th in a.sqlite_threads:
-            w, g, r = run_sqlite(a.n, a.copies, a.tmpdir, th)
-            results[f"sqlite threads={th}"] = r
-            print(f"  sqlite (sorter threads {th}): write {w:8.1f} s   group {g:8.1f} s   total {w + g:8.1f} s", flush=True)
-    w, g, ld, r = run_split(a.n, a.copies, a.tmpdir, a.workers)
-    results["split"] = r
-    print(f"  split  ({a.workers} processes):  write {w:8.1f} s   group {g:8.1f} s   load {ld:8.1f} s   total {w + g + ld:8.1f} s")
-    print(f"  copies found: {r[0]:,} in {r[3]:,} groups")
-    same = len(set(results.values())) == 1
-    print("  same groups with every method: " + ("YES" if same else f"NO {results}"))
-    return 0 if same else 1
+    rec, grp, n_dup, now = run_now(a.n, a.copies, a.tmpdir, a.workers)
+    print(f"  pre-gator-gc ({a.workers} processes): record {rec:8.1f} s   group + load {grp:8.1f} s   total {rec + grp:8.1f} s", flush=True)
+    print(f"  copies found: {n_dup:,} in {now[3]:,} groups", flush=True)
+    if a.compare_sqlite:
+        rec, grp, old = run_sqlite(a.n, a.copies, a.tmpdir)
+        print(f"  previous (SQLite GROUP BY):   record {rec:8.1f} s   group + load {grp:8.1f} s   total {rec + grp:8.1f} s")
+        print("  same groups: " + ("YES" if old == now else f"NO {old} vs {now}"))
+        return 0 if old == now else 1
+    return 0
 
 
 if __name__ == "__main__":

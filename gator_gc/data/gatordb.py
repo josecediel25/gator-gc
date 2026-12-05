@@ -219,38 +219,29 @@ class GatorDB:
         return range(first, first + len(rows))
 
     # ------------------------------------------------------------------ identical proteins
-    def start_fingerprints(self) -> None:
-        """Fingerprints of the proteins stored from now on are recorded (temporary table, dropped by :meth:`deduplicate`)."""
-        self.con.execute("CREATE TABLE IF NOT EXISTS fp_tmp(id INTEGER PRIMARY KEY, fp BLOB NOT NULL, len INTEGER NOT NULL)")
-
-    def add_fingerprints(self, rows: Iterable[Tuple[int, bytes, int]]) -> None:
-        """rows: (protein id, fingerprint, sequence length)."""
-        self.con.executemany("INSERT INTO fp_tmp VALUES (?,?,?)", rows)
-
-    def deduplicate(self, first_id: int = 0) -> Tuple[int, int]:
-        """Group the proteins (from ``first_id``) that have identical sequences. The first one of each group (smallest id) is
-        its representative: only representatives are searched, and their hits are copied to the others. Tables: ``dup``
-        (protein id -> its representative, for every protein that is a copy) and ``rep_copies`` (representative -> size of
-        its group). Copies are only looked for among the proteins from ``first_id`` (an --update groups its new proteins
-        among themselves). Returns (number of copies, their residues). Safe to repeat after an interruption; the caller
-        commits."""
+    def deduplicate(self, files, workers: int = 1, first_id: int = 0) -> Tuple[int, int]:
+        """Group the proteins (from ``first_id``) that have identical sequences, from their fingerprints in ``files`` (a
+        :class:`~gator_gc.data.protein_groups.FingerprintFiles`). The first one of each group (smallest id) is its
+        representative: only representatives are searched, and their hits are copied to the others. Tables: ``dup`` (protein
+        id -> its representative, for every protein that is a copy) and ``rep_copies`` (representative -> size of its group).
+        An --update passes only its new proteins (they are grouped among themselves). Returns (number of copies, their
+        residues). Safe to repeat after an interruption; the caller commits and then removes ``files``."""
+        from .protein_groups import group_files, iter_loaded
         con = self.con
         self._spill_to_disk()
-        con.execute("DROP TABLE IF EXISTS _grp")
+        files.flush()
+        last = con.execute("SELECT MAX(id) FROM cds").fetchone()[0] or first_id
         con.execute("CREATE TABLE IF NOT EXISTS dup(id INTEGER PRIMARY KEY, rep INTEGER NOT NULL)")
         con.execute("CREATE TABLE IF NOT EXISTS rep_copies(rep INTEGER PRIMARY KEY, copies INTEGER NOT NULL)")
         con.execute("DELETE FROM dup WHERE id >= ?", (first_id,))
         con.execute("DELETE FROM rep_copies WHERE rep >= ?", (first_id,))
-        con.execute("CREATE TABLE _grp AS SELECT fp, MIN(id) AS rep, COUNT(*) AS n, MIN(len) AS len FROM fp_tmp "
-                    "WHERE id >= ? GROUP BY fp HAVING COUNT(*) > 1", (first_id,))
-        con.execute("CREATE INDEX _grp_fp ON _grp(fp)")
-        con.execute("INSERT INTO dup(id, rep) SELECT f.id, g.rep FROM fp_tmp f JOIN _grp g ON g.fp = f.fp "
-                    "WHERE f.id >= ? AND f.id != g.rep ORDER BY f.id", (first_id,))
-        con.execute("INSERT INTO rep_copies(rep, copies) SELECT rep, n FROM _grp ORDER BY rep")
-        n_dup, dup_res = con.execute("SELECT COALESCE(SUM(n - 1), 0), COALESCE(SUM((n - 1) * len), 0) FROM _grp").fetchone()
+        n_dup, dup_res = group_files(files, first_id, last, workers)
+        for rows in iter_loaded(files, "dup"):
+            con.executemany("INSERT INTO dup VALUES (?,?)", rows)
+        for rows in iter_loaded(files, "rep"):
+            con.executemany("INSERT INTO rep_copies VALUES (?,?)", rows)
         con.execute("CREATE INDEX IF NOT EXISTS dup_rep ON dup(rep)")
-        con.execute("DROP TABLE _grp")
-        con.execute("DROP TABLE fp_tmp")
+        con.execute("DROP TABLE IF EXISTS fp_tmp")                  # (left by builds of an intermediate version)
         meta = self.meta()
         self.set_meta("dedup", 1)
         self.set_meta("n_dup", int(meta.get("n_dup") or 0) + n_dup)
@@ -272,10 +263,9 @@ class GatorDB:
             pass
 
     def _spill_to_disk(self) -> None:
-        """Big sorts (indexes, finding identical proteins) go to temporary files next to the database, not to memory or
-        /tmp: for billions of proteins they need hundreds of GB."""
+        """Big sorts (the final indexes) go to temporary files next to the database, not to memory or /tmp: for billions of
+        proteins they need hundreds of GB."""
         self.con.execute("PRAGMA temp_store=FILE")
-        self.con.execute(f"PRAGMA threads={min(8, os.cpu_count() or 1)}")   # helper threads for SQLite's sorter (it allows up to 8)
         try:
             folder = os.path.dirname(os.path.abspath(self.path)).replace("'", "''")
             self.con.execute(f"PRAGMA temp_store_directory='{folder}'")

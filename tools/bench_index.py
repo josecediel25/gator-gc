@@ -21,6 +21,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from gator_gc.data.gatordb import _SCHEMA, GatorDB, fingerprint  # noqa: E402
+from gator_gc.data.protein_groups import FingerprintFiles  # noqa: E402
 
 
 def load(source):
@@ -58,8 +59,7 @@ def run(genomes, fps, path, page, durable, with_fp, batch):
     if os.path.exists(path):
         os.remove(path)
     db = make_db(path, page, durable)
-    if with_fp:
-        db.start_fingerprints()
+    files = FingerprintFiles(path + ".fingerprints", fresh=True) if with_fp else None
     t0 = time.perf_counter()
     k = 0
     for gi, (name, gpath, size, contigs) in enumerate(genomes):
@@ -67,8 +67,10 @@ def run(genomes, fps, path, page, durable, with_fp, batch):
         for ci, (_, cname, length, off, nb, cds) in enumerate(contigs):
             cid = db.add_contig(gid, cname, length, off, nb)
             ids = db.add_cds(cid, cds)
-            if with_fp:
-                db.add_fingerprints((i, f, n) for i, (f, n) in zip(ids, fps[gi][ci]) if f is not None)
+            if files is not None:
+                for i, (f, n) in zip(ids, fps[gi][ci]):
+                    if f is not None:
+                        files.add(i, f, n)
         k += 1
         if k >= batch:
             db.commit()
@@ -76,9 +78,10 @@ def run(genomes, fps, path, page, durable, with_fp, batch):
     db.commit()
     t_store = time.perf_counter() - t0
     t0 = time.perf_counter()
-    if with_fp:
-        db.deduplicate()
+    if files is not None:
+        db.deduplicate(files, workers=os.cpu_count() or 1)
         db.commit()
+        files.remove()
     t_group = time.perf_counter() - t0
     t0 = time.perf_counter()
     db.finalize()

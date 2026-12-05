@@ -12,15 +12,18 @@ SEQS = ["MKVWLLA", "MSTNPKPQRW", "MKVWLLA", "MAAAGGG", "", "MSTNPKPQRW", "MKVWLL
 def _db(path, seqs, grouped):
     """A database whose proteins are ``seqs`` (ids 1..n, empty = no protein), with or without grouping."""
     from gator_gc.data.gatordb import GatorDB, fingerprint
+    from gator_gc.data.protein_groups import FingerprintFiles
     db = GatorDB(path, create=True)
-    if grouped:
-        db.start_fingerprints()
     g = db.add_genome("G", "g.gbk", 1)
     c = db.add_contig(g, "c1", 1000, 0, 10)
     ids = db.add_cds(c, [(1, 9, 1, f"t{i}", "p", s) for i, s in enumerate(seqs)])
     if grouped:
-        db.add_fingerprints([(i, fingerprint(s), len(s)) for i, s in zip(ids, seqs) if s])
-        db.deduplicate()
+        files = FingerprintFiles(path + ".fp", fresh=True)
+        for i, s in zip(ids, seqs):
+            if s:
+                files.add(i, fingerprint(s), len(s))
+        db.deduplicate(files, workers=1)
+        files.remove()
     db.finalize(n_cds=sum(1 for s in seqs if s), n_residues=sum(len(s) for s in seqs))
     return GatorDB(path)
 
@@ -32,6 +35,7 @@ def test_identical_proteins_are_grouped_and_only_one_of_each_is_read():
         assert dict(db.con.execute("SELECT id, rep FROM dup")) == {3: 1, 6: 2, 7: 1}
         assert dict(db.con.execute("SELECT rep, copies FROM rep_copies")) == {1: 3, 2: 2}
         assert db.con.execute("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('fp_tmp', '_grp')").fetchone()[0] == 0
+        assert not os.path.exists(os.path.join(d, "g.gatordb.fp"))
         assert db.searched_stats() == (4, sum(map(len, SEQS)) - 2 * 7 - 10)      # 7 proteins, 3 copies
         n, text = db.fasta_chunk(1, 9)
         assert n == 4 and [line for line in text.split(b"\n") if line.startswith(b">")] == [b">1", b">2", b">4", b">8"]
@@ -192,7 +196,8 @@ def test_pre_gator_builds_and_updates_a_grouped_database_with_the_same_answers_a
             assert open(os.path.join(d, "on", "on.dmnd")).read().count(">") == 2   # one of each distinct protein
             assert open(os.path.join(d, "off", "off.dmnd")).read().count(">") == 6
             assert on.searched_stats()[0] == 2 and off.searched_stats()[0] == 6
-            assert "stage_dedup" in res.meta() and res.meta().get("build_dedup") == "1"
+            assert "stage_dedup" in res.meta() and res.meta().get("build_dedup") == "files" and "fp_sizes" not in res.meta()
+            assert not [f for n in ("on", "res") for f in os.listdir(os.path.join(d, n)) if f.endswith(".fingerprints")]
             params = open(os.path.join(d, "off", "pre_gator_gc_parameters.txt")).read()
             assert "off (--no-protein-dedup)" in params
             for db in (on, off, res):
@@ -252,3 +257,128 @@ def test_a_database_without_grouping_is_searched_from_threads_on_first_use():
                 db.close()
     finally:
         restore()
+
+
+def _expected_groups(rows):
+    """Plain-dictionary grouping: (sorted copy -> representative pairs, representative -> group size, copy residues)."""
+    by_seq = {}
+    for pid, seq in rows:
+        by_seq.setdefault(seq, []).append(pid)
+    dups, reps, res = [], {}, 0
+    for seq, ids in by_seq.items():
+        ids.sort()
+        if len(ids) > 1:
+            reps[ids[0]] = len(ids)
+            dups += [[i, ids[0]] for i in ids[1:]]
+            res += len(seq) * (len(ids) - 1)
+    return sorted(dups), reps, res
+
+
+def _grouped(rows, folder, workers):
+    from gator_gc.data.gatordb import fingerprint
+    from gator_gc.data.protein_groups import FingerprintFiles, group_files, iter_loaded
+    files = FingerprintFiles(folder, fresh=True)
+    for pid, seq in rows:
+        files.add(pid, fingerprint(seq), len(seq))
+    files.flush()
+    n, res = group_files(files, min(p for p, _ in rows), max(p for p, _ in rows), workers)
+    dups = [r for batch in iter_loaded(files, "dup") for r in batch]
+    reps = {r[0]: r[1] for batch in iter_loaded(files, "rep") for r in batch}
+    files.remove()
+    return n, res, dups, reps
+
+
+def test_split_grouping_matches_a_plain_dictionary():
+    import random
+    import gator_gc.data.protein_groups as pg
+    rng = random.Random(3)
+    pool = ["".join(rng.choice("ACDEFGHIKLMNPQRSTVWY") for _ in range(rng.randint(5, 40))) for _ in range(400)]
+    rows, pid = [], 1000
+    for _ in range(3000):
+        pid += rng.randint(1, 3)                                                 # ids with gaps (CDS without a protein)
+        rows.append((pid, rng.choice(pool)))
+    dups, reps, res = _expected_groups(rows)
+    with tempfile.TemporaryDirectory() as d:
+        saved = (pg.FLUSH_ROWS, pg.BUCKETS, pg.LOAD_ROWS)
+        pg.FLUSH_ROWS, pg.BUCKETS, pg.LOAD_ROWS = 97, 7, 50                        # many flushes, buckets and batches
+        try:
+            got = _grouped(rows, os.path.join(d, "a"), workers=1)
+        finally:
+            pg.FLUSH_ROWS, pg.BUCKETS, pg.LOAD_ROWS = saved
+        assert got[2] == dups and got[3] == reps and got[:2] == (len(dups), res)
+        assert [r[0] for r in got[2]] == sorted(r[0] for r in got[2])          # loaded in id order
+        assert _grouped(rows, os.path.join(d, "b"), workers=2)[1:] == (res, dups, reps)   # several processes: same answer
+
+
+def test_fingerprint_files_go_back_to_the_last_commit():
+    from gator_gc.data.gatordb import fingerprint
+    from gator_gc.data.protein_groups import REC, FingerprintFiles
+    with tempfile.TemporaryDirectory() as d:
+        f = FingerprintFiles(os.path.join(d, "fp"), fresh=True)
+        count = lambda: sum(size for size in f.sizes()) // REC.itemsize
+        for i in range(10):
+            f.add(i + 1, fingerprint(f"M{i}"), 2)
+        f.flush()
+        committed = f.sizes()
+        for i in range(10, 15):
+            f.add(i + 1, fingerprint(f"M{i}"), 2)
+        f.flush()
+        assert count() == 15
+        again = FingerprintFiles(os.path.join(d, "fp"), fresh=False)          # (what a resumed build opens)
+        again.truncate(committed)
+        assert count() == 10
+        again.truncate(None)                                                   # nothing was committed
+        assert count() == 0
+
+
+def test_an_interrupted_grouped_build_resumes_with_exactly_the_committed_fingerprints():
+    import gator_gc.data.protein_groups as pg
+    from gator_gc.data.gatordb import GatorDB
+    pp, FakeDiamond, made, restore = _fake_pre_env()
+    pp.modular_protein_hits = lambda *a, **k: {}
+    saved_flush = pg.FLUSH_ROWS
+    pg.FLUSH_ROWS = 1                                    # every fingerprint reaches the files at once, committed or not
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            gd = _genomes(d, 4, same_gene_twice=True)
+            mk = lambda out: pp.PreGatorPipeline(pp.PreConfig(genomes=[gd], output_dir=os.path.join(d, out), threads=1,
+                                                             batch_size=2, resume=True))
+            mk("clean").run()
+            real, calls = pp.index_genome, []
+
+            def flaky(task):
+                calls.append(task)
+                if len(calls) == 4:                      # g2 is stored (not committed) when g3 fails
+                    raise KeyboardInterrupt("simulated crash")
+                return real(task)
+            pp.index_genome = flaky
+            try:
+                mk("crash").run()
+                raise AssertionError("expected the simulated crash")
+            except KeyboardInterrupt:
+                pass
+            pp.index_genome = real
+            assert os.path.isdir(os.path.join(d, "crash", "crash.fingerprints"))
+            mk("crash").run()                                                    # resume
+            groups = lambda n: (sorted(GatorDB(os.path.join(d, n, f"{n}.gatordb")).con.execute("SELECT id, rep FROM dup")),
+                                sorted(GatorDB(os.path.join(d, n, f"{n}.gatordb")).con.execute("SELECT rep, copies FROM rep_copies")))
+            assert groups("crash") == groups("clean") and groups("clean")[0]
+            assert not os.path.exists(os.path.join(d, "crash", "crash.fingerprints"))
+    finally:
+        pg.FLUSH_ROWS = saved_flush
+        restore()
+
+
+def test_fingerprints_that_differ_only_in_their_second_half_are_different_proteins():
+    import numpy as np
+    from gator_gc.data.protein_groups import REC, group_file
+    with tempfile.TemporaryDirectory() as d:
+        a = np.zeros(4, dtype=REC)
+        a["hi"] = 7                                                            # same first 8 bytes for all four
+        a["lo"] = [1, 2, 1, 2]                                                 # two different sequences, twice each
+        a["id"] = [10, 11, 12, 13]
+        a["len"] = 5
+        path = os.path.join(d, "fp.bin")
+        a.tofile(path)
+        dups, reps, res = group_file(path)
+        assert sorted(dups.tolist()) == [[12, 10], [13, 11]] and sorted(reps.tolist()) == [[10, 2], [11, 2]] and res == 10
