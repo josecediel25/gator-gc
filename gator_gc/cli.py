@@ -202,6 +202,10 @@ def _main(argv: Optional[List[str]] = None) -> int:
     except GatorError as e:
         logging.getLogger("gator_gc").error("%s", e)
         return 1
+    except FileExistsError as e:            # the output folder is there from an earlier run
+        logging.getLogger("gator_gc").error("%s. Delete it, choose another -o, or add --resume to continue a run "
+                                            "that was started with --resume.", e)
+        return 1
     except OSError as e:                    # read-only file system, disk full, I/O error, ...
         logging.getLogger("gator_gc").error("File system error: %s. %s", e, "Fix the disk, then repeat the same command (with --resume if the run was started with it).")
         return 1

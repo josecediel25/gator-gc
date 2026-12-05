@@ -1,6 +1,6 @@
 GATOR-GC run parameters
 =======================
-  Started                 : 2026-12-04 10:54:39
+  Started                 : 2026-12-05 15:39:19
   Command                 : gator-gc -rq proteins/req.faa -op proteins/opt.faa -d output_name_gator_databases/ -o results -t 4
   Working directory       : /var/home/jcb/Documents/gator-gc/example
   Versions                : gator-gc 2.0.0 | python 3.11.18 | diamond 2.2.9 | pyhmmer 0.12.3 | biopython 1.88 | numpy 2.4.6 | pandas 3.1.2 | scipy 1.17.1 | matplotlib 3.11.2 | pygenomeviz 1.7.0
@@ -55,10 +55,13 @@ DEDUPLICATION
 DATABASE
 --------
   Directory (-d)          : /var/home/jcb/Documents/gator-gc/example/output_name_gator_databases
-  DIAMOND database        : output_name_gator_databases/output_name_gator_databases.dmnd  (17.0 MB)
-  Genome index            : output_name_gator_databases/output_name_gator_databases.gatordb  (21.4 MB)
+  DIAMOND database        : output_name_gator_databases/output_name_gator_databases.dmnd  (14.4 MB)
+  Genome index            : output_name_gator_databases/output_name_gator_databases.gatordb  (21.3 MB)
+    dedup                 : 1
+    n_dup                 : 7764
+    n_dup_residues        : 2512557
     schema_version        : 2
-    created               : 2026-12-04 10:54:17
+    created               : 2026-12-05 15:39:18
     version               : 1.0.0
     evalue                : 0.0001
     skip_compound         : 0
@@ -82,7 +85,7 @@ OUTPUT OPTIONS
 
 RESULTS
 -------
-  Finished                : 2026-12-04 10:54:42
+  Finished                : 2026-12-05 15:39:22
   Status                  : completed
   Windows found           : 6
   Genomes with windows    : 6

@@ -9,7 +9,9 @@ them inside a README, so a short GIF of a real hover is the next best thing. Dev
         -o images/hover_demo.gif
 
 By default it hovers the named genes (``gene`` column) of the first track, then one homology link between the first two
-tracks. Choose the genes with ``--genes pigC pigE`` (matches the gene name or the protein id).
+tracks, then the first gene's row in the features table below the figure (``--no-table`` to leave the table out). Choose the
+genes with ``--genes pigC pigE`` (matches the gene name or the protein id). It records at twice the screen's pixel density
+(``--scale 2``) and writes a 1200-pixel-wide GIF: sharp on high-resolution screens.
 """
 from __future__ import annotations
 
@@ -55,6 +57,7 @@ def _pick_targets(page, genes, n_genes: int, with_link: bool):
     if not chosen:
         sys.exit("no gene to hover: this figure has no gene names; use --genes with protein ids")
     out = [("feature", f["gid"], f["gene"] if f["gene"] != "na" else f["protein_id"]) for f in chosen]
+    _pick_targets.first_protein = chosen[0]["protein_id"]
     if links and len(tracks) > 1:
         wanted = [(a, b) for (_, l) in links for a, b in [(l["track1"], l["track2"])] if {a, b} == {tracks[0], tracks[1]}]
         mid = (chosen[0]["start"] + chosen[-1]["end"]) / 2
@@ -65,7 +68,17 @@ def _pick_targets(page, genes, n_genes: int, with_link: bool):
     return out
 
 
-def record(html: Path, out: Path, genes, n_genes: int, with_link: bool, width: int, fps: int, hold: int, scale: float) -> int:
+def _row_point(page, protein_id: str):
+    """The middle of the features-table row of ``protein_id`` (None if the table or the row is not there)."""
+    return page.evaluate(
+        """(pid) => { for (const row of document.querySelectorAll('.tabulator-row')) {
+            const c = row.querySelector('[tabulator-field="protein_id"]');
+            if (c && c.textContent.trim() === pid) { const r = row.getBoundingClientRect(); return [r.x + r.width * 0.35, r.y + r.height / 2]; } }
+            return null; }""", protein_id)
+
+
+def record(html: Path, out: Path, genes, n_genes: int, with_link: bool, width: int, fps: int, hold: int, scale: float,
+           table: bool = True) -> int:
     from PIL import Image
     from playwright.sync_api import sync_playwright
 
@@ -76,9 +89,18 @@ def record(html: Path, out: Path, genes, n_genes: int, with_link: bool, width: i
         page.goto(html.resolve().as_uri())
         page.wait_for_selector("svg g[id^=Feature]", timeout=15000)
         page.wait_for_timeout(500)
+        if table and page.locator("#tabulator").count():                 # make the whole page visible: figure and table
+            page.set_viewport_size({"width": 1500, "height": page.evaluate("() => document.body.scrollHeight") + 20})
+            page.wait_for_timeout(300)
+        else:
+            table = False
         targets = _pick_targets(page, genes, n_genes, with_link)
         box = page.evaluate("""() => { const s = [...document.querySelectorAll('svg')].filter(e => e.getBoundingClientRect().width > 400)[0];
                                        const r = s.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }""")
+        if table:
+            t = page.evaluate("() => { const r = document.querySelector('#tabulator').getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }")
+            x0, y0 = min(box[0], t[0]), min(box[1], t[1])
+            box = [x0, y0, max(box[0] + box[2], t[0] + t[2]) - x0, max(box[1] + box[3], t[1] + t[3]) - y0]
         clip = {"x": max(box[0] - 4, 0), "y": max(box[1] - 4, 0), "width": box[2] + 8, "height": box[3] + 8}
         page.evaluate("""(svg) => { const c = document.createElement('div'); c.id = 'demo-cursor';
             c.style.cssText = 'position:fixed;left:0;top:0;width:22px;height:22px;pointer-events:none;z-index:2147483647';
@@ -118,6 +140,13 @@ def record(html: Path, out: Path, genes, n_genes: int, with_link: bool, width: i
             for _ in range(hold):
                 snap()
             print(f"  hovered {kind}: {label}")
+        row = _row_point(page, _pick_targets.first_protein) if table else None
+        if row is not None:                                                  # the same gene in the features table
+            pos = move(row[0], row[1], 10)
+            page.wait_for_timeout(150)
+            for _ in range(hold):
+                snap()
+            print(f"  hovered its table row: {_pick_targets.first_protein}")
         pos = move(clip["x"] + 40, clip["y"] + 40, 6)
         for _ in range(3):
             snap()
@@ -125,10 +154,11 @@ def record(html: Path, out: Path, genes, n_genes: int, with_link: bool, width: i
 
     height = round(frames[0].height * width / frames[0].width)
     small = [f.resize((width, height), Image.LANCZOS) for f in frames]
-    sample = Image.new("RGB", (width, height * min(len(small), 6)))
-    for i, f in enumerate(small[:: max(len(small) // 6, 1)][:6]):
+    picks = small[:: max(len(small) // 12, 1)][:12]                      # one palette for all frames, from 12 of them
+    sample = Image.new("RGB", (width, height * len(picks)))
+    for i, f in enumerate(picks):
         sample.paste(f, (0, i * height))
-    palette = sample.quantize(colors=96, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    palette = sample.quantize(colors=256, method=Image.Quantize.MAXCOVERAGE, dither=Image.Dither.NONE)
     quant = [f.quantize(palette=palette, dither=Image.Dither.NONE) for f in small]
     out.parent.mkdir(parents=True, exist_ok=True)
     quant[0].save(out, save_all=True, append_images=quant[1:], duration=round(1000 / fps), loop=0, optimize=True, disposal=1)
@@ -143,17 +173,18 @@ def main() -> int:
     ap.add_argument("--genes", nargs="+", help="genes to hover (gene name or protein id); default: the named genes of the first track")
     ap.add_argument("-n", type=int, default=4, help="how many named genes to hover by default (4)")
     ap.add_argument("--no-link", action="store_true", help="do not hover a homology link")
-    ap.add_argument("--width", type=int, default=900, help="width of the GIF in pixels (900)")
+    ap.add_argument("--width", type=int, default=1200, help="width of the GIF in pixels (1200)")
+    ap.add_argument("--no-table", action="store_true", help="record the figure only, without the features table")
     ap.add_argument("--fps", type=int, default=8, help="frames per second (8)")
     ap.add_argument("--hold", type=int, default=9, help="frames to stay on each gene (9)")
-    ap.add_argument("--scale", type=float, default=1.0, help="browser pixel ratio (1.0; 2 is sharper and slower)")
+    ap.add_argument("--scale", type=float, default=2.0, help="browser pixel ratio (2: sharp on high-resolution screens)")
     a = ap.parse_args()
     try:
         import PIL  # noqa: F401
         import playwright  # noqa: F401
     except ImportError:
         sys.exit("needs playwright and pillow:  pip install playwright pillow && playwright install chromium")
-    return record(a.html, a.output, a.genes, a.n, not a.no_link, a.width, a.fps, a.hold, a.scale)
+    return record(a.html, a.output, a.genes, a.n, not a.no_link, a.width, a.fps, a.hold, a.scale, not a.no_table)
 
 
 if __name__ == "__main__":

@@ -1,10 +1,10 @@
 # GATOR-GC
-<img src="images/gator_gc_logo.jpg">
-
 [![tests](https://github.com/josecediel25/gator-gc/actions/workflows/tests.yml/badge.svg?branch=v2)](https://github.com/josecediel25/gator-gc/actions/workflows/tests.yml)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)](https://www.python.org)
 [![Paper](https://img.shields.io/badge/paper-NAR%202025-blue)](https://doi.org/10.1093/nar/gkaf606)
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue)](license.txt)
+
+<img src="images/gator_gc_logo.jpg">
 
 **Give it the genes of a cluster; it finds every matching region in your genomes and scores how similar the regions are.**
 Built for gene clusters of any kind (biosynthetic, defence, metabolic) across thousands of genomes.

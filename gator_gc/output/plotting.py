@@ -5,6 +5,7 @@ import json
 import logging
 import multiprocessing
 import os
+import re
 import sys
 from concurrent.futures import as_completed
 from typing import Dict, List, Optional, Set, Tuple
@@ -160,18 +161,23 @@ class FigureMaker:
         gv.add_feature_track(name, 1000, labelmargin=0.03, line_kws=dict(color="white", lw=0))
 
     @staticmethod
-    def _bar_ratio(windows: int, n_tracks: int, track_height: float) -> float:
-        """Colorbar height as a fraction of the figure height: 0.3 in + 0.05 in per window, at most 2 in (and 90% of the
-        figure), so it stays a compact legend next to the tracks instead of spanning the whole plot."""
-        return round(min(0.9, min(2.0, 0.3 + 0.05 * windows) / (track_height * max(n_tracks, 1))), 3)
+    def _figure_inches(n_tracks: int, track_height: float) -> float:
+        """Approximate height of a figure before labels: the tracks plus the scale bar (measured on rendered figures)."""
+        return track_height * max(n_tracks, 1) + 0.5
 
-    def _colorbar(self, gv: GenomeViz, windows: int = 1, n_tracks: Optional[int] = None, track_height: float = 0.5,
-                  centered: bool = False) -> None:
-        label = "Conservation (all windows)" if self.cfg.conservation_plot == "weighted" else "Conservation (unique windows)"
+    @classmethod
+    def _bar_ratio(cls, windows: int, n_tracks: int, track_height: float) -> float:
+        """Colorbar height as a fraction of the figure: about 1.5 in (as in GATOR-GC 1.x), a little taller with many
+        windows (at most 3 in), and never more than 90% of the figure so it is not cut."""
+        target = min(3.0, 1.4 + 0.1 * windows)
+        return round(min(0.9, target / cls._figure_inches(n_tracks, track_height)), 3)
+
+    def _colorbar(self, gv: GenomeViz, windows: int = 1, n_tracks: Optional[int] = None, track_height: float = 0.5) -> None:
+        """Legend of the gene colours (required, optional, other) by conservation, centred next to the tracks."""
         ratio = self._bar_ratio(windows, n_tracks or windows, track_height)
         gv.set_colorbar(["#7570B3ff", "#C87137ff", "#008423ff"], alpha=1, vmin=0, vmax=100, bar_height=ratio,
-                        bar_bottom=round((1 - ratio) / 2, 3) if centered else 0, bar_width=0.012,
-                        bar_label=label, bar_labelsize=12, tick_labelsize=8)
+                        bar_bottom=round((1 - ratio) / 2, 3), bar_width=0.012,
+                        bar_label="Conservation", bar_labelsize=13, tick_labelsize=11)
 
     @staticmethod
     def _label(c: CDSMeta) -> str:
@@ -267,7 +273,7 @@ class FigureMaker:
         self._add_cds(track, True, info.cds)
         track.add_sublabel(text=f"{round(info.record_length / 1000, 2)} Kb", ymargin=1.5)
         self._spacer(gv, "  ")
-        self._colorbar(gv, 1, 3, 0.5, centered=True)
+        self._colorbar(gv, 1, 3, 0.5)
         self._save_html(gv, os.path.join(self.cfg.conservation_plots_dir, f"{info.track_name}.html"),
                         self._sequences([(info.track_name, info.cds)]))
 
@@ -288,12 +294,24 @@ var tag=cell('protein_id'),rec=SEQ[cell('track')+'|'+tag]||SEQ[tag];if(rec)copy(
 </script>"""
 
     @staticmethod
+    def _drop_segment(html: str) -> str:
+        """pygenomeviz shows each feature's and link's 'segment' (always 'seg1' here: one segment per track) in the
+        tooltips and as a table column; remove the tooltip rows and hide the column."""
+        html = re.sub(r"\n\s*`<tr><td><b>segment </b></td>[^`\n]*`,", "", html)
+        html = re.sub(r'(targetFieldList = \[[^\]]*?)"segment",\s*', r"\1", html)          # the table's filter menu
+        return re.sub(r'(title:\s*"segment",\s*field:\s*"segment",)(?!\s*visible)', r"\1 visible: false,", html)
+
+    @staticmethod
     def _widen_tooltips(path: str, seqs: Optional[Dict[str, str]] = None) -> None:
         """Post-process a saved HTML figure: (1) tooltips (Tippy.js) are capped at 350 px, so long names overflow the dark
-        box; let it grow to the longest string. (2) click a row of the features table to copy that protein as FASTA."""
+        box; let it grow to the longest string. (2) click a row of the features table to copy that protein as FASTA.
+        (3) no 'segment' rows or column."""
         with open(path, encoding="utf-8") as fh:
             html = fh.read()
+        html = FigureMaker._drop_segment(html)
         if "gator-tooltip-fix" in html:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(html)
             return
         extra = FigureMaker.TOOLTIP_CSS
         if seqs:

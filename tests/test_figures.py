@@ -45,8 +45,10 @@ def test_figures_use_the_pygenomeviz_1x_api_and_font_fallback():
         text = open(html).read(); assert text.count("gator-tooltip-fix") == 1 and "max-width:none" in text and "</style></head>" in text
         FM = plotting.FigureMaker
         gv_calls_ok = not any(c[0] == "feature" and c[1] in (" ", "  ") for c in calls)      # spacer tracks stay empty
-        ab = lambda w, n: FM._bar_ratio(w, n, 0.5) * 0.5 * n                                           # absolute bar height, inches
-        assert ab(1, 3) < ab(2, 2) < ab(5, 5) < ab(10, 10) and FM._bar_ratio(2, 2, 0.5) <= 0.9        # grows with the windows
+        inches = lambda w, n: FM._bar_ratio(w, n, 0.5) * FM._figure_inches(n, 0.5)                # bar height in inches
+        assert inches(1, 3) >= 1.4 and inches(5, 5) >= 1.4                         # readable, as in GATOR-GC 1.x
+        assert inches(5, 5) < inches(20, 20) <= 3.01                               # a little taller with many windows
+        assert all(FM._bar_ratio(w, n, 0.5) <= 0.9 for w, n in ((1, 1), (2, 2), (1, 3), (50, 50)))   # never cut
         assert gv_calls_ok
         from gator_gc.data.gatordb import GatorDB
         dbp = os.path.join(tempfile.mkdtemp(), "t.gatordb"); gdb = GatorDB(dbp, create=True)
@@ -126,3 +128,41 @@ def test_neighborhood_figures_list_every_unique_window():
             if saved is None: del sys.modules["gator_gc.output.plotting"]
             else: sys.modules["gator_gc.output.plotting"] = saved
         assert got["A.win"] == ["A.win", "B.win", "C.win"] and got["C.win"][0] == "C.win" and len(got["C.win"]) == 3
+
+
+def test_html_figures_do_not_show_the_segment_field():
+    import types
+    sys.modules.setdefault("pygenomeviz", types.SimpleNamespace(GenomeViz=object))
+    from gator_gc.output.plotting import FigureMaker
+    page = """<html><head></head><body><script>
+function convertFeatureJsonToHtmlTable(featureJson) {
+  let tableLines = [
+      `<table>`,
+      `<tr><td><b>segment </b></td><td>${segment}</td></tr>`,
+      `<tr><td><b>location </b></td><td>${location}</td></tr>`,
+  ]
+}
+function convertLinkJsonToHtmlTable(linkJson) {
+  return [
+    `<tr><td><b>track </b></td><td>${linkJson.track1}</td><td>${linkJson.track2}</td></tr>`,
+    `<tr><td><b>segment </b></td><td>${linkJson.segment1}</td><td>${linkJson.segment2}</td></tr>`,
+  ]
+}
+const targetFieldList = ["track", "segment", "type", "gene", "product"]
+const cols = [
+      {
+        title: "segment",
+        field: "segment",
+        headerSort: false,
+      },
+]
+</script></body></html>"""
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "f.html")
+        open(path, "w").write(page)
+        FigureMaker._widen_tooltips(path)
+        FigureMaker._widen_tooltips(path)                                       # (twice: nothing changes the second time)
+        html = open(path).read()
+    assert "<b>segment </b>" not in html and "<b>location </b>" in html and "<b>track </b>" in html
+    assert 'targetFieldList = ["track", "type", "gene", "product"]' in html
+    assert html.count('field: "segment", visible: false,') == 1

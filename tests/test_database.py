@@ -229,3 +229,31 @@ def test_new_databases_use_64_kb_pages():
             db = GatorDB(path, create=True, durable=durable)
             db.finalize(n_cds=0)
             assert GatorDB(path).con.execute("PRAGMA page_size").fetchone()[0] == 65536
+
+
+def test_an_existing_output_folder_gets_a_helpful_message():
+    import logging
+    from helpers import GBK, _fake_pre_env
+    from gator_gc import pre_cli
+    pp, FakeDiamond, made, restore = _fake_pre_env()
+    pp.modular_protein_hits = lambda *a, **k: {}
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            gd = os.path.join(d, "g")
+            os.makedirs(gd)
+            open(os.path.join(gd, "g0.gbk"), "w").write(GBK)
+            out = os.path.join(d, "db")
+            assert pre_cli.main(["-g", gd, "-o", out, "-t", "1"]) == 0
+            seen = []
+            h = logging.Handler(level=logging.ERROR)
+            h.emit = lambda r: seen.append(r.getMessage())
+            logging.getLogger("gator_gc").addHandler(h)
+            try:
+                assert pre_cli.main(["-g", gd, "-o", out, "-t", "1"]) == 1     # same command again
+            finally:
+                logging.getLogger("gator_gc").removeHandler(h)
+            text = " ".join(seen)
+            assert "already exists" in text and "Delete it, choose another -o, or add --resume" in text
+            assert "Fix the disk" not in text
+    finally:
+        restore()
