@@ -210,12 +210,19 @@ class FigureMaker:
                         bar_bottom=round((1 - ratio) / 2, 3), bar_width=0.012,
                         bar_label="Conservation", bar_labelsize=13, tick_labelsize=11)
 
-    @staticmethod
-    def _label(c: CDSMeta) -> str:
+    _HYPO = re.compile(r"(hypo)(thetical)", re.IGNORECASE)
+
+    @classmethod
+    def _label(cls, c: CDSMeta) -> str:
         if c.gator_hit:
-            return f"[{c.gator_query}:{c.gator_hit}] {c.product}"
-        kind = "gator_nrps_pks" if c.gator_nrps and c.gator_pks else "gator_nrps" if c.gator_nrps else "gator_pks"
-        return f"[{c.gator_query}:{kind}] {c.product}"
+            text = f"[{c.gator_query}:{c.gator_hit}] {c.product}"
+        else:
+            kind = "gator_nrps_pks" if c.gator_nrps and c.gator_pks else "gator_nrps" if c.gator_nrps else "gator_pks"
+            text = f"[{c.gator_query}:{kind}] {c.product}"
+        # pygenomeviz silently drops any label containing "hypothetical" (checked with pygenomeviz in the gator-gc2 env):
+        # a query gene whose product is "hypothetical protein" lost its label. A zero-width space inside the word looks
+        # the same on screen and in the SVG but no longer matches.
+        return cls._HYPO.sub("\\1\u200b\\2", text)
 
     _ROLE = {"req": "required", "opt": "optional"}
 

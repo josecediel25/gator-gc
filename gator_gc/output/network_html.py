@@ -107,6 +107,9 @@ select,input[type=text]{width:100%;padding:4px 6px;border:1px solid #bbb;border-
 #panel a{color:#1a5fb4}
 #stats{position:absolute;left:12px;bottom:10px;color:#666;font-size:12px;background:#fffc;padding:2px 6px;border-radius:4px}
 #bench{font-size:12px}#bench table{border-collapse:collapse}#bench td,#bench th{padding:1px 6px;text-align:right}#bench tr.best{font-weight:700}
+ .sty{display:flex;align-items:center;gap:6px;margin:3px 0} .sty span{width:92px;font-size:12px;color:#444}
+ .sty input[type=range]{flex:1;min-width:60px} .sty input[type=color]{width:30px;height:22px;padding:0;border:1px solid #bbb}
+ .sty select{flex:1;font-size:12px}
 </style></head><body>
 <div id="app">
 <div id="side">
@@ -114,6 +117,14 @@ select,input[type=text]{width:100%;padding:4px 6px;border:1px solid #bbb;border-
  <div class="box"><label class="t">Family cutoff (average GFS within a family)</label><div class="cuts" id="cuts"></div></div>
  <div class="box"><label class="t">Colour by</label><select id="colorby"></select></div>
  <div class="box"><label class="t">Layout</label><select id="layout"><option value="force">force-directed (related families close)</option><option value="rows">families in rows (largest first)</option></select></div>
+ <div class="box"><label class="t">Style</label>
+  <div class="sty"><span>node outline</span><input type="range" id="nodeW" min="0" max="4" step="0.2" value="0.8"><input type="color" id="nodeC" value="#555555"></div>
+  <div class="sty"><span>representative</span><input type="range" id="repW" min="0" max="6" step="0.2" value="2.4"><input type="color" id="repC" value="#111111"></div>
+  <div class="sty"><span>edge width</span><input type="range" id="edgeW" min="0.2" max="4" step="0.1" value="1"></div>
+  <div class="sty"><span>edge opacity</span><input type="range" id="edgeA" min="0.1" max="1.5" step="0.05" value="1"></div>
+  <div class="sty"><span>edge colour</span><select id="edgeMode"><option value="family">family (grey between)</option><option value="one">one colour</option><option value="sim">by similarity</option><option value="grey">grey</option></select><input type="color" id="edgeC" value="#3b6fb6"></div>
+  <button id="styleReset">Reset style</button>
+ </div>
  <div class="box"><label class="t">Search window, genome or metadata</label><input type="text" id="search" placeholder="type, then Enter to zoom"></div>
  <div class="box chk">
   <label><input type="checkbox" id="edges" checked> edges</label>
@@ -183,13 +194,23 @@ function dimmed(i) {
   if (found.size) return !found.has(i);
   return false;
 }
+// style controls (outline, edges): read once per draw; the edge layer is redrawn when they change
+const STYLE_IDS = ["nodeW", "nodeC", "repW", "repC", "edgeW", "edgeA", "edgeMode", "edgeC"];
+const STYLE0 = Object.fromEntries(STYLE_IDS.map(id => [id, document.getElementById(id).value]));
+const style = () => Object.fromEntries(STYLE_IDS.map(id => [id, document.getElementById(id).value]));
+function simColor(w, c) {                       // light to dark blue with the similarity above the cutoff
+  const t = Math.max(0, Math.min(1, (w - c) / Math.max(1e-6, 1 - c)));
+  const a = [198, 219, 239], b = [8, 48, 107], m = a.map((v, k) => Math.round(v + (b[k] - v) * t));
+  return "#" + m.map(v => v.toString(16).padStart(2, "0")).join("");
+}
 const ec = document.createElement("canvas");
 let ctx = cv.getContext("2d"), ectx = ec.getContext("2d");      // swapped for a recorder during SVG export
 let edgeKey = "";
 function drawEdges() {
   // the edge layer only changes with the view, the cutoff, the selection or the switches: hovering reuses it
   const c = D.cutoffs[cut], showE = document.getElementById("edges").checked, between = document.getElementById("between").checked;
-  const key = [W, H, dpr, sc, ox, oy, cut, colorBy, selFam, selNode, showE, between, document.getElementById("single").checked, [...found].join(",")].join("|");
+  const st = style();
+  const key = [W, H, dpr, sc, ox, oy, cut, colorBy, selFam, selNode, showE, between, document.getElementById("single").checked, [...found].join(","), STYLE_IDS.map(k => st[k]).join(",")].join("|");
   if (key === edgeKey) return;
   edgeKey = key; ec.width = W * dpr; ec.height = H * dpr;
   ectx.setTransform(dpr, 0, 0, dpr, 0, 0); ectx.clearRect(0, 0, W, H);
@@ -200,9 +221,10 @@ function drawEdges() {
     const same = fam(i) === fam(j);
     if (!same && !between) continue;
     const dim = dimmed(i) || dimmed(j), strength = 0.15 + 0.6 * (w - c) / Math.max(1e-6, 1 - c);
-    ectx.strokeStyle = same && famMode ? D.colors[cut][fam(i)] : "#8a8a8a";
-    ectx.globalAlpha = dim ? 0.05 : (same ? (famMode ? strength : strength * 0.45) : strength * 0.35);
-    ectx.lineWidth = same ? 0.6 + 2.2 * w : 0.5 + w;
+    const mode = st.edgeMode, coloured = mode === "one" || mode === "sim" || (mode === "family" && same && famMode);
+    ectx.strokeStyle = mode === "one" ? st.edgeC : mode === "sim" ? simColor(w, c) : coloured ? D.colors[cut][fam(i)] : "#8a8a8a";
+    ectx.globalAlpha = Math.min(1, (dim ? 0.05 : (same ? (coloured ? strength : strength * 0.45) : strength * (coloured ? 0.8 : 0.35))) * +st.edgeA);
+    ectx.lineWidth = (same ? 0.6 + 2.2 * w : 0.5 + w) * +st.edgeW;
     ectx.beginPath(); ectx.moveTo(X(i), Y(i)); ectx.lineTo(X(j), Y(j)); ectx.stroke();
   }
 }
@@ -212,12 +234,13 @@ function draw() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const c = D.cutoffs[cut];
   ctx.globalAlpha = 1;
-  const reps = new Set(D.fams[cut].filter(f => f.size > 1).map(f => f.rep));
+  const reps = new Set(D.fams[cut].filter(f => f.size > 1).map(f => f.rep)), st = style();
   for (let i = 0; i < N.length; i++) {
     if (!visible(i)) continue;
     const r = radius(i), dim = dimmed(i);
     ctx.globalAlpha = dim ? 0.18 : 1; ctx.fillStyle = color(i); ctx.beginPath(); ctx.arc(X(i), Y(i), r, 0, 6.2832); ctx.fill();
-    ctx.lineWidth = reps.has(i) ? 2.4 : 0.8; ctx.strokeStyle = reps.has(i) ? "#111" : "#0007"; ctx.stroke();
+    const lw = reps.has(i) ? +st.repW : +st.nodeW;
+    if (lw > 0) { ctx.lineWidth = lw; ctx.strokeStyle = reps.has(i) ? st.repC : st.nodeC; ctx.stroke(); }
     if (i === hover || i === selNode || found.has(i)) { ctx.lineWidth = 2.5; ctx.strokeStyle = "#e00"; ctx.beginPath(); ctx.arc(X(i), Y(i), r + 3, 0, 6.2832); ctx.stroke(); }
   }
   ctx.globalAlpha = 1;
@@ -372,6 +395,8 @@ function buildControls() {
   sel.innerHTML = o; sel.onchange = () => setColorBy(sel.value);
   document.getElementById("layout").onchange = e => setLayout(e.target.value);
   ["edges", "between", "labels", "names", "size"].forEach(id => document.getElementById(id).onchange = draw);
+  STYLE_IDS.forEach(id => document.getElementById(id).oninput = draw);
+  document.getElementById("styleReset").onclick = () => { STYLE_IDS.forEach(id => document.getElementById(id).value = STYLE0[id]); draw(); };
   document.getElementById("single").onchange = () => { legend(); draw(); };
   document.getElementById("fit").onclick = () => fit();
   document.getElementById("clear").onclick = () => { selFam = null; selNode = null; found = new Set(); document.getElementById("search").value = ""; panel.style.display = "none"; legend(); draw(); };

@@ -203,3 +203,12 @@ def test_tooltips_and_features_table_show_query_role_and_hit_statistics():
     for field in ('"Query"', '"Role"', '"Identity (%)"', '"E-value"', '"NRPS/PKS"', '"Contig edge"'):
         assert field in html
     assert '["gene","type","pseudo","segment"]' in html                                  # hidden columns
+
+
+def test_query_gene_labels_survive_pygenomeviz_hypothetical_filter():
+    """pygenomeviz drops labels containing 'hypothetical'; a query gene's label must keep its text but not match."""
+    from gator_gc.output.plotting import FigureMaker
+    from gator_gc.core.models import CDSMeta
+    for product in ("hypothetical protein", "Conserved Hypothetical protein"):
+        label = FigureMaker._label(CDSMeta(0, 9, 1, "t1", product, "req", False, False, "PTPS", False))
+        assert "hypothetical" not in label.lower() and label.replace("​", "") == f"[req:PTPS] {product}"
