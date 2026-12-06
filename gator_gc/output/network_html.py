@@ -86,7 +86,8 @@ TEMPLATE = r"""<!DOCTYPE html>
 <style>
 *{box-sizing:border-box}html,body{margin:0;height:100%;font:13px/1.35 -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#222;background:#fff}
 #app{display:flex;height:100%}
-#side{width:330px;min-width:330px;border-right:1px solid #ddd;display:flex;flex-direction:column;background:#fafafa}
+#side{width:330px;min-width:330px;border-right:1px solid #ddd;display:flex;flex-direction:column;background:#fafafa;overflow-y:auto}
+#side>*{flex:none}
 #side h1{font-size:15px;margin:12px 14px 2px}#side .sub{margin:0 14px 8px;color:#666;font-size:12px}
 .box{padding:8px 14px;border-top:1px solid #e6e6e6}.box label.t{display:block;font-weight:600;margin-bottom:4px;color:#444}
 .cuts button{border:1px solid #bbb;background:#fff;border-radius:4px;padding:3px 9px;margin:0 4px 4px 0;cursor:pointer}
@@ -94,7 +95,7 @@ TEMPLATE = r"""<!DOCTYPE html>
 select,input[type=text]{width:100%;padding:4px 6px;border:1px solid #bbb;border-radius:4px;background:#fff}
 .chk{display:flex;flex-wrap:wrap;gap:4px 12px}.chk label{white-space:nowrap;cursor:pointer}
 .btns button{border:1px solid #bbb;background:#fff;border-radius:4px;padding:3px 8px;margin:0 4px 4px 0;cursor:pointer}
-#legend{flex:1;overflow:auto;padding:4px 8px 10px 14px;border-top:1px solid #e6e6e6}
+#legend{padding:4px 8px 10px 14px;border-top:1px solid #e6e6e6}
 .lg{display:flex;align-items:center;gap:7px;padding:3px 4px;border-radius:4px;cursor:pointer}
 .lg:hover{background:#eee}.lg.on{background:#e3ecf7}.lg .sw{width:13px;height:13px;border-radius:50%;flex:none;border:1px solid #0003}
 .lg .tx{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.lg .nm{color:#777;font-size:11px}
