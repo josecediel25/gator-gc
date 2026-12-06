@@ -95,7 +95,12 @@ class HmmLibrary:
                 if with_aliases:
                     for alias in {name, acc, acc.split(".")[0] if acc else None} - {None}:
                         if self.aliases.setdefault(alias, name) != name:
-                            raise GatorError(f"HMM identifier '{alias}' is ambiguous ({self.aliases[alias]} vs {name})")
+                            other = self.aliases[alias]
+                            raise GatorError(
+                                f"HMM identifier '{alias}' matches two different profiles: '{other}' "
+                                f"(accession {self.accession.get(other) or 'none'}, in {self.source[other]}) and '{name}' "
+                                f"(accession {acc or 'none'}, in {path}). Keep only one of them in the files you give, "
+                                f"or name the one you mean in -rule by its profile name ('{other}' or '{name}').")
                 n += 1
         if scanned == 0 or (n == 0 and wanted is None):
             raise GatorError(f"No HMM profiles found in {path}")

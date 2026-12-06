@@ -159,6 +159,9 @@ class GatorPipeline:
         ck, first = self._open_checkpoints(stages)
         if self._nothing_to_do:
             return
+        self.before_search = first <= 3              # run_parameters.txt says "search running" instead of 0 hits
+        if not os.path.exists(self.cfg.params_file):  # right away: command line and output folder, rule to follow
+            safe_write(self.cfg.params_file, lambda: gator_parameters_text(self, partial=True), "w")
         try:
             for i, (name, stage) in enumerate(stages):
                 if i < first:
@@ -166,6 +169,10 @@ class GatorPipeline:
                 self._stage, self._stage_no, self._stage_total = name, i + 1, len(stages)
                 with self.timer.stage(name, f"{i + 1}/{len(stages)}"):
                     stage()
+                if name == "search genome database":
+                    self.before_search = False
+                if name == "check query overlaps" and not self.cfg.dry_run:
+                    self._early_parameters()
                 if ck is not None and name in self.CHECKPOINT_STAGES:
                     self._saved = name
                     kind = SEARCH if name in self.SEARCH_STAGES else WINDOWS if name in self.WINDOWS_STAGES else FULL
@@ -486,6 +493,17 @@ class GatorPipeline:
         self.req_hits, _ = group_hits_by_contig(self.queries, "req", self.db, self.cfg.threads)
         self.opt_hits, _ = group_hits_by_contig(self.queries, "opt", self.db, self.cfg.threads)
         self.final_windows = WindowFinder(self.cfg.required_distance_kb * KB, self.rule).find(self.req_hits)
+
+    def _early_parameters(self) -> None:
+        """The rule and roles are known once the queries are loaded (as in -n): write run_parameters.txt before the long
+        search; 'find windows' writes it again with the hit counts. A problem here is left to that stage to report."""
+        try:
+            self.resolve_roles()
+        except Exception as e:                       # noqa: BLE001 - same error is raised (and reported) at 'find windows'
+            log.debug("run_parameters.txt: rule not resolved before the search (%s)", e)
+            self.rule = None
+            return
+        self.write_parameters()
 
     def write_parameters(self) -> None:
         safe_write(self.cfg.params_file, lambda: gator_parameters_text(self), "w")

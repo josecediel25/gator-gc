@@ -330,3 +330,36 @@ def test_workers_die_on_terminate_and_forget_the_parents_pools():
         close_pool(first, failed=False)
         signal.signal(signal.SIGTERM, old)
     assert dies and inherited == 0
+
+
+def test_run_parameters_written_before_the_genome_search():
+    """The file exists from the start, holds the rule and queries before the long search, and says the search is
+    running instead of reporting 0 hits."""
+    import gator_gc.workflow.pipeline as pl
+    from gator_gc.data.gatordb import GatorDB
+    pl.check_binaries = lambda *a: None
+    pl.pyhmmer_available = lambda: True
+    with tempfile.TemporaryDirectory() as d:
+        db = GatorDB(os.path.join(d, "x.gatordb"), create=True)
+        db.finalize(n_cds=1)
+        open(os.path.join(d, "x.dmnd"), "w").write("")
+        qf = os.path.join(d, "q.faa")
+        open(qf, "w").write(">pigC synthase\nMKKLLV\n>pigG carrier\nMRRLLA\n")
+        cfg = GatorConfig(db_dir=d, output_dir=os.path.join(d, "out"), required_faa=[qf], threads=1)
+        p = pl.GatorPipeline(cfg)
+        seen = {}
+
+        def search():
+            seen["text"] = open(cfg.params_file).read()                  # what a user sees during the search
+            raise RuntimeError("stop here")
+        p.classify_queries = lambda: p.queries.add_fasta(qf, "req")
+        p.load_hmms = lambda: None
+        p.check_query_overlaps = lambda: None
+        p.search_genome_database = search
+        try:
+            p.run()
+            assert False
+        except RuntimeError:
+            pass
+    text = seen["text"]
+    assert "pigC_synthase and pigG_carrier" in text and "genome search running" in text and "0 database proteins" not in text

@@ -93,7 +93,8 @@ def gator_parameters_text(p, partial: bool = False) -> str:
     _header(lines, "GATOR-GC run parameters", cfg.command_line)
     _kv(lines, "Output directory", os.path.abspath(cfg.output_dir))
     if partial:
-        lines.append("\n  (run ended before the window rule was resolved; see gator_gc.log)")
+        lines.append("\n  (the window rule and queries are added once the queries are loaded, within seconds of the start;"
+                     "\n   if this is all there is, the run stopped before that: see gator_gc.log)")
         return "\n".join(lines) + "\n"
 
     _section(lines, "Window definition")
@@ -106,15 +107,17 @@ def gator_parameters_text(p, partial: bool = False) -> str:
     _kv(lines, "Window extension (-we)", f"{cfg.window_extension_kb:g} kb on each side")
     terms = sorted(p.rule.terms) if p.rule else []
     for name in terms:
+        searched = not cfg.dry_run and not getattr(p, "before_search", False)
         _kv(lines, "  term hits", f"{name}: " + ("not searched (dry run)" if cfg.dry_run
-                                                    else f"{len(q.proteins[name].hits)} database proteins"))
+                                                    else f"{len(q.proteins[name].hits)} database proteins" if searched
+                                                    else "genome search running (filled in when it ends)"))
 
     _section(lines, "Query features")
     for label, paths in (("Required protein files (-rq)", cfg.required_faa), ("Optional protein files (-op)", cfg.optional_faa)):
         for path in paths:
             _kv(lines, label, f"{os.path.abspath(path)}  ({_sha(path)})")
     lines.append("")
-    searched = not cfg.dry_run
+    searched = not cfg.dry_run and not getattr(p, "before_search", False)
     lines.append(f"  {'name':<28}{'source':<22}{'kind':<9}{'given':<7}{'in rule':<9}{'length':<8}{'modular':<9}{'db hits'}")
     for name, f in q.proteins.items():
         modular = "hybrid" if f.is_nrps and f.is_pks else "NRPS" if f.is_nrps else "PKS" if f.is_pks else "-"
