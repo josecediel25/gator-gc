@@ -24,7 +24,7 @@ _IGNORED = {"output_dir", "threads", "verbose", "keep_tmp", "command_line", "res
 
 
 # options that only affect what happens AFTER the searches (windows, scoring, deduplication, outputs)
-_DEDUP_ONLY = {"dedup_batch", "dedup_exact", "dedup_method", "conservation_plot", "no_neighborhood_figs"}
+_DEDUP_ONLY = {"score_tables", "dedup_batch", "dedup_exact", "dedup_method", "conservation_plot", "no_neighborhood_figs"}
 _DOWNSTREAM = {"rule", "rule_optional", "required_distance_kb", "window_extension_kb", "no_genbanks"} | _DEDUP_ONLY
 SEARCH, WINDOWS, FULL = "search", "windows", "full"
 

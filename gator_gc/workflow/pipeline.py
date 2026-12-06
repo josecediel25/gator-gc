@@ -205,7 +205,7 @@ class GatorPipeline:
         level = ck.claim(self._wipe_downstream)
         self._output_fp = output_fingerprint(cfg, db_stamp)
         finished = ck.done_at(self._output_fp)
-        if finished and not cfg.force and os.path.isdir(cfg.scores_dir) and os.path.isdir(cfg.concatenated_dir):
+        if finished and not cfg.force and os.path.isdir(cfg.concatenated_dir):
             log.info("Nothing to do: this run already finished (%s) with exactly these options. Results are in %s. "
                      "Change an option to recompute what depends on it, or add --force to redo the scores and figures.",
                      finished, cfg.output_dir)
@@ -313,7 +313,8 @@ class GatorPipeline:
         create_directory(out, exist_ok=self.cfg.resume)
         if self.cfg.resume:
             os.makedirs(self.cfg.checkpoint_dir, exist_ok=True)      # marks the directory as resumable from the first moment
-        attach_log_file(self.cfg.log_file)          # from here on everything is also written to <out>/gator_gc.log
+        attach_log_file(self.cfg.log_file,          # from here on everything is also written to <out>/gator_gc.log;
+                        append=self.cfg.resume and os.path.exists(self.cfg.log_file))   # a resume adds to it
         os.makedirs(self.cfg.tmp_dir, exist_ok=True)
         self.dmnd_db, gatordb = find_databases(self.cfg.db_dir)
         self.db = GatorDB(gatordb)

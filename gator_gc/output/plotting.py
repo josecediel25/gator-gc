@@ -14,9 +14,7 @@ import matplotlib
 
 matplotlib.use("Agg")  # headless: no display needed
 import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
-import seaborn as sns  # noqa: E402
 from pygenomeviz import GenomeViz  # noqa: E402  (pygenomeviz >= 1.0)
 from scipy.cluster.hierarchy import dendrogram, linkage  # noqa: E402
 from scipy.spatial.distance import pdist  # noqa: E402
@@ -36,7 +34,6 @@ plt.rcParams["font.sans-serif"] = ["Arial", "Helvetica", "Liberation Sans", "Nim
 logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
 
 HEATMAP_MAX = 4000          # default --max-heatmap: interactive heatmap (measured: 43 MB page, opens in ~4 s)
-STATIC_SVG_MAX = 300        # static clustermap_gfs.svg (measured: 300 windows = 16 MB; 600 ran out of memory)
 _ACTIVE: Optional["FigureMaker"] = None   # inherited by forked workers
 
 
@@ -44,7 +41,7 @@ def _render_worker(task: Tuple[str, str]) -> None:
     kind, window = task
     assert _ACTIVE is not None
     if kind == "heat":
-        _ACTIVE.clustermap(_ACTIVE.cfg.concatenated_gfs, _ACTIVE.cfg.clustermap_svg)
+        _ACTIVE.clustermap(_ACTIVE.cfg.concatenated_gfs, _ACTIVE.cfg.clustermap_html)
     else:
         (_ACTIVE._render_conservation if kind == "cons" else _ACTIVE._render_neighborhood)(window)
 
@@ -129,7 +126,9 @@ class FigureMaker:
         log.info("Gator neighborhood figures generated")
 
     # ------------------------------------------------------------------ clustermap
-    def clustermap(self, concatenated_csv: str, out_svg: str) -> None:
+    def clustermap(self, concatenated_csv: str, out_html: str) -> None:
+        """The clustered heatmap of the focal scores as an interactive page (hover values, zoom, PNG/SVG/CSV export).
+        No static SVG: the page's SVG export gives one, for any size it can show."""
         df = pd.read_csv(concatenated_csv)
         n_win = df["Gator Focal Window"].nunique()
         limit = self.cfg.max_heatmap or HEATMAP_MAX
@@ -144,30 +143,7 @@ class FigureMaker:
         names = sorted(set(m.index) | set(m.columns))
         m = m.reindex(index=names, columns=names, fill_value=0)       # force a square matrix
         link = linkage(pdist(m, metric="euclidean"), method="complete")
-        self._heatmap_html(m, link, os.path.join(os.path.dirname(out_svg), "clustermap_gfs.html"))
-        if len(m) > STATIC_SVG_MAX:
-            log.info("Static clustermap_gfs.svg skipped: %d unique windows > %d (it would be huge and can run out of "
-                     "memory); open clustermap_gfs.html, which also exports SVG", len(m), STATIC_SVG_MAX)
-            return
-        size = max(10 * len(m) / 30, 10)
-        fig = plt.figure(figsize=(size, size))
-        ax_d = fig.add_axes([0.028, 0.05, 0.24, 0.65])
-        dend = dendrogram(link, labels=m.index.tolist(), link_color_func=lambda _: "black",
-                          color_threshold=np.inf, orientation="left", ax=ax_d)
-        ax_d.axis("off")
-        ax_d.invert_yaxis()
-        ax_h = fig.add_axes([0.27, 0.05, 0.68, 0.65])
-        leaves = dend["leaves"]
-        hm = sns.heatmap(m.iloc[leaves, leaves], ax=ax_h, linewidths=1, linecolor="black", cmap="viridis",
-                         xticklabels=False, cbar=False)
-        ax_h.yaxis.tick_right()
-        ax_h.yaxis.set_label_position("right")
-        ax_h.set_yticklabels(ax_h.get_yticklabels(), rotation=0)
-        cbar = fig.colorbar(hm.collections[0], cax=fig.add_axes([0, 0.7, 0.02, 0.2]))
-        cbar.set_label("Gator Focal Scores")
-        fig.savefig(out_svg, bbox_inches="tight")
-        plt.close(fig)
-        log.info("Clustered heatmap saved to %s", out_svg)
+        self._heatmap_html(m, link, out_html)
 
     def _heatmap_html(self, m: pd.DataFrame, link, path: str) -> None:
         """Interactive version of the clustered heatmap (same tree), with hover values and PNG/SVG export."""

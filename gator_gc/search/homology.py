@@ -123,50 +123,54 @@ class AllVsAllParser:
         return PresenceAbsence(focal, loci, matrix)
 
     def parse(self, dmnd_out: str) -> HomologyResult:
+        with open(dmnd_out) as fh:
+            return self.parse_rows(line.rstrip("\n").split("\t") for line in fh)
+
+    def parse_rows(self, rows, presence: bool = True) -> HomologyResult:
+        """Rows of a DIAMOND table (lists of columns; ids '<window>|<cds id>'). ``presence=False``: links and hits only
+        (the deduplication builds presence from distinct-sequence marks instead)."""
         info = self.windows.info
         need = 7 if self.collect_links else 2         # the 8th column (pident) is optional
         marks: Dict[str, Tuple[List[int], List[int]]] = {}
         links: Dict[str, Dict[str, List[Homology]]] = {}
         hits: Dict[str, Set[str]] = defaultdict(set)
 
-        with open(dmnd_out) as fh:
-            for line in fh:
-                c = line.rstrip("\n").split("\t")
-                if len(c) < need:
+        for c in rows:
+            if len(c) < need:
+                continue
+            qn, _, qi = c[0].partition("|")
+            hn, _, hi = c[1].partition("|")
+            try:
+                qw, hw = self.by_number[int(qn)], self.by_number[int(hn)]
+                qid, hid = int(qi), int(hi)
+            except (KeyError, ValueError):
+                log.debug("Skipping alignment with unknown window/id: %s / %s", c[0], c[1])
+                continue
+            q_info, col = info[qw], self.win_index[hw]
+            ql = q_info.id_to_locus.get(qid)
+            row = q_info.locus_index.get(ql) if ql is not None else None
+            if row is not None and presence:
+                m_rows, m_cols = marks.setdefault(qw, ([], []))
+                m_rows.append(row)
+                m_cols.append(col)
+            if self.collect_links and ql is not None:
+                h_info = info[hw]
+                hl = h_info.id_to_locus.get(hid)
+                if hl is None:
                     continue
-                qn, _, qi = c[0].partition("|")
-                hn, _, hi = c[1].partition("|")
-                try:
-                    qw, hw = self.by_number[int(qn)], self.by_number[int(hn)]
-                    qid, hid = int(qi), int(hi)
-                except (KeyError, ValueError):
-                    log.debug("Skipping alignment with unknown window/id: %s / %s", c[0], c[1])
-                    continue
-                q_info, col = info[qw], self.win_index[hw]
-                ql = q_info.id_to_locus.get(qid)
-                row = q_info.locus_index.get(ql) if ql is not None else None
-                if row is not None:
-                    rows, cols = marks.setdefault(qw, ([], []))
-                    rows.append(row)
-                    cols.append(col)
-                if self.collect_links and ql is not None:
-                    h_info = info[hw]
-                    hl = h_info.id_to_locus.get(hid)
-                    if hl is None:
-                        continue
-                    qc, hc = q_info.by_locus[ql], h_info.by_locus[hl]
-                    links.setdefault(qw, {}).setdefault(hw, []).append(Homology(
-                        q_info.track_name, h_info.track_name, ql, qc.gator_nrps, qc.gator_pks,
-                        qc.start, qc.end, qc.strand, int(c[2]), int(c[3]),
-                        hc.start, hc.end, hc.strand, int(c[4]), int(c[5]),
-                        q_info.record_length, h_info.record_length, float(c[6]),
-                        float(c[7]) if len(c) > 7 else None,
-                    ))
-                    hits[ql].add(hl)
+                qc, hc = q_info.by_locus[ql], h_info.by_locus[hl]
+                links.setdefault(qw, {}).setdefault(hw, []).append(Homology(
+                    q_info.track_name, h_info.track_name, ql, qc.gator_nrps, qc.gator_pks,
+                    qc.start, qc.end, qc.strand, int(c[2]), int(c[3]),
+                    hc.start, hc.end, hc.strand, int(c[4]), int(c[5]),
+                    q_info.record_length, h_info.record_length, float(c[6]),
+                    float(c[7]) if len(c) > 7 else None,
+                ))
+                hits[ql].add(hl)
 
         result = HomologyResult(links=links, hits=dict(hits))
-        for qw, (rows, cols) in marks.items():
+        for qw, (m_rows, m_cols) in marks.items():
             matrix = np.zeros((len(info[qw].loci), len(self.win_names)))
-            matrix[rows, cols] = 1
+            matrix[m_rows, m_cols] = 1
             result.presence[qw] = PresenceAbsence(qw, info[qw].loci, matrix)
         return result

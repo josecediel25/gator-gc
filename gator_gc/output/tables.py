@@ -77,8 +77,8 @@ class TableWriter:
                 w.writerow([win_names[j]] + score.weighted[:, j].tolist() + [float(score.gfs[j])])      # the focal is the file name
 
     def append_dedup_gfs(self, pa: PresenceAbsence, score: FocalScore, win_names: List[str]) -> None:
-        os.makedirs(self.cfg.dedup_dir, exist_ok=True)
         path = self.cfg.dedup_gfs
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         new = not os.path.exists(path) or os.stat(path).st_size == 0
         with open(path, "a", newline="") as fh:
             w = csv.writer(fh)

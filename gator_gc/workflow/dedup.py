@@ -14,6 +14,7 @@ import numpy as np
 
 from ..core.config import WINDOW_EXT, GatorConfig, strip_ext
 from ..data.fileio import FastaDB, remove_files
+from ..search.window_proteins import WindowProteins
 from ..search.homology import AllVsAllParser, HomologyResult
 from ..core.log import Progress
 from ..core.models import Homology, PresenceAbsence, WindowSet
@@ -107,6 +108,48 @@ class Deduplicator:
         size = self.windows.info[window].record_length
         return size, window.split("--", 1)[1] if "--" in window else window
 
+    # ------------------------------------------------------------------ distinct-protein searches
+    def _proteins(self) -> WindowProteins:
+        """Identical window proteins grouped once (see search/window_proteins.py); every DIAMOND search below runs on
+        distinct sequences and is expanded back to windows, with the same presence marks and links as before."""
+        if getattr(self, "_wp", None) is None:
+            self._wp = WindowProteins(self.proteome.path, os.path.join(self.cfg.tmp_dir, "distinct_proteins.faa"))
+            self._wp.attach(*self.parser._key_index())
+            self._number = {strip_ext(n): i.number for n, i in self.windows.info.items()}
+            self._n_row = max((len(i.loci) for i in self.windows.info.values()), default=0) + 1
+        return self._wp
+
+    def _records(self, windows) -> np.ndarray:
+        wp = self._proteins()
+        return wp.mask({self._number[w] for w in windows if w in self._number})
+
+    def _distinct_db(self, windows, tag: str):
+        """A DIAMOND database of the distinct proteins of ``windows``: (dmnd, its records, --dbsize, fasta)."""
+        recs = self._records(windows)
+        faa = os.path.join(self.cfg.tmp_dir, f"{tag}.faa")
+        n, residues = self._proteins().write_distinct(recs, faa)
+        log.debug("%s: %d windows, %d proteins, %d distinct", tag, len(windows), int(recs.sum()), n)
+        return self.diamond.makedb(faa, os.path.join(self.cfg.tmp_dir, f"{tag}.dmnd")), recs, residues, faa
+
+    def _distinct_search(self, query_windows, dmnd: str, subject: np.ndarray, dbsize: int, tag: str,
+                         query_faa: str = None, links: bool = None):
+        """DIAMOND of the query windows' distinct proteins against a distinct database; returns (presence marks, links
+        and hits as HomologyResult). Same marks as searching every copy: identical sequences align identically, and
+        --dbsize keeps E-values those of the full database."""
+        cfg, wp = self.cfg, self._proteins()
+        links = self.parser.collect_links if links is None else links
+        query = self._records(query_windows)
+        qfaa = query_faa or os.path.join(cfg.tmp_dir, f"{tag}.faa")
+        if query_faa is None:
+            wp.write_distinct(query, qfaa)
+        table = os.path.join(cfg.tmp_dir, f"{tag}.tsv")
+        cols = self.parser.columns if links else ("qseqid", "sseqid")
+        self.diamond.blastp(qfaa, dmnd, table, cfg.query_cover, cfg.identity, columns=cols, dbsize=dbsize)
+        marks = wp.marks(table, query, subject, len(self.parser.win_names), self._n_row)
+        hom = self.parser.parse_rows(wp.expanded_rows(table, query, subject), presence=False) if links else HomologyResult()
+        remove_files([table] + ([] if query_faa else [qfaa]))
+        return marks, hom
+
     # ------------------------------------------------------------------ driver
     def run(self) -> DedupResult:
         cfg = self.cfg
@@ -163,13 +206,9 @@ class Deduplicator:
 
     def _unique_marks(self, unique: List[str]):
         """One small DIAMOND run of the unique windows against each other (all of them were in every round's database)."""
-        cfg, tmp = self.cfg, self.cfg.tmp_dir
-        small = self.proteome.subset(set(self.proteome.index) - set(unique), os.path.join(tmp, "final_unique.faa"))
-        dmnd = self.diamond.makedb(small.path, os.path.join(tmp, "final_unique.dmnd"))
-        out = os.path.join(tmp, "final_unique.tsv")
-        self.diamond.blastp(small.path, dmnd, out, cfg.query_cover, cfg.identity, columns=("qseqid", "sseqid"))
-        marks = self.parser.parse_marks(out)
-        remove_files([small.path, dmnd, out])
+        dmnd, recs, dbsize, faa = self._distinct_db(unique, "final_unique")
+        marks, _ = self._distinct_search(unique, dmnd, recs, dbsize, "final_unique_q", query_faa=faa, links=False)
+        remove_files([faa, dmnd])
         return marks
 
     # ------------------------------------------------------------------ pieces
@@ -214,9 +253,9 @@ class Deduplicator:
         if score is None:
             log.warning("Focal %s has no required/optional loci to score", pa.focal)
             return
-        if cfg.verbose:
+        if cfg.score_tables:                                      # per-focal tables only on request (--score-tables)
             self.tables.write_presence_absence(pa, win_names)
-        self.tables.write_gfs(pa, score, win_names)
+            self.tables.write_gfs(pa, score, win_names)
         self.tables.append_dedup_gfs(pa, score, win_names)
         focal = strip_ext(pa.focal)
         for j in np.flatnonzero(score.gfs == 1.0):
@@ -237,30 +276,28 @@ class Deduplicator:
 
     # ------------------------------------------------------------------ method 1: iterative (default)
     def _iterative(self, st: _State, remaining: List[str], db: FastaDB) -> None:
-        cfg, tmp = self.cfg, self.cfg.tmp_dir
-        dmnd = self.diamond.makedb(db.path, os.path.join(tmp, "allvall.dmnd"))
+        cfg = self.cfg
+        current = set(db.index)                     # windows in the current DIAMOND database
+        dmnd, subject, dbsize, faa = self._distinct_db(current, "allvall")
         absent: Set[str] = set()                    # removed windows that are physically missing from the current database
-        temp_subsets: List[str] = []
+        temp: List[str] = [faa, dmnd]
         batch_no, size = 0, max(1, cfg.dedup_batch)
 
         while remaining and not st.finished:
             batch, remaining = remaining[:size], remaining[size:]
             batch_no += 1
-            qfile = os.path.join(tmp, f"focal_batch_{batch_no}.faa")
-            present = db.extract_windows(batch, qfile)
+            present = [w for w in batch if w in db]
             for w in set(batch) - set(present):
                 log.debug("Window %s has no proteins; skipping", w)
             if present:
-                table = qfile[:-4] + ".tsv"
-                self.diamond.blastp(qfile, dmnd, table, cfg.query_cover, cfg.identity, columns=self.parser.columns)
-                hom = self.parser.parse(table)
+                marks, hom = self._distinct_search(present, dmnd, subject, dbsize, f"focal_batch_{batch_no}")
                 for rep in present:
                     if rep in st.removed:           # resolved by an earlier focal of this batch: never a focal itself
                         continue
                     st.reps.add(rep)
                     st.rounds += 1
                     focal = rep + WINDOW_EXT
-                    pa = hom.presence.get(focal)
+                    pa = self.parser.presence_from_marks(focal, marks)
                     if pa is not None:
                         self._mask(pa, hom, focal, st)
                         self._record(pa, st)
@@ -269,28 +306,24 @@ class Deduplicator:
                     self._finish_focal(rep, st)
                     if st.finished:
                         break
-            remove_files([qfile, qfile[:-4] + ".tsv"])
             if st.finished:
                 break
             remaining = [w for w in remaining if w not in st.removed]
             stale = len(st.removed) - len(absent)
-            if remaining and stale and stale >= REBUILD_FRACTION * len(db.index):
-                subset = db.subset(st.removed, os.path.join(tmp, f"subset_{batch_no}.faa"))
-                new_dmnd = self.diamond.makedb(subset.path, os.path.join(tmp, f"subset_{batch_no}.dmnd"))
-                remove_files(temp_subsets)
-                temp_subsets = [subset.path, new_dmnd]
-                db, dmnd, absent = subset, new_dmnd, set(st.removed)
-        remove_files(temp_subsets)
+            if remaining and stale and stale >= REBUILD_FRACTION * len(current):
+                current -= st.removed
+                remove_files(temp)
+                dmnd, subject, dbsize, faa = self._distinct_db(current, f"subset_{batch_no}")
+                temp, absent = [faa, dmnd], set(st.removed)
+        remove_files(temp)
 
     # ------------------------------------------------------------------ method 2: one all-vs-all run
     def _all_vs_all(self, st: _State, remaining: List[str], db: FastaDB) -> None:
-        cfg, tmp = self.cfg, self.cfg.tmp_dir
-        dmnd = self.diamond.makedb(db.path, os.path.join(tmp, "allvall.dmnd"))
-        table = os.path.join(tmp, "allvall_full.tsv")
         log.info("All-vs-all deduplication: one DIAMOND run over %d windows", len(db.index))
-        self.diamond.blastp(db.path, dmnd, table, cfg.query_cover, cfg.identity, columns=("qseqid", "sseqid"))
-        marks = st.marks = self.parser.parse_marks(table)
-        remove_files([table])
+        dmnd, recs, dbsize, faa = self._distinct_db(set(db.index), "allvall")
+        marks = st.marks = self._distinct_search(set(db.index), dmnd, recs, dbsize, "allvall_full", query_faa=faa,
+                                                 links=False)[0]
+        remove_files([faa, dmnd])
 
         for rep in remaining:
             if st.finished:
@@ -308,12 +341,8 @@ class Deduplicator:
 
         unique = {w for m in (st.dup_to_focal, st.reassigned) for w in m.values()}
         if self.parser.collect_links and len(unique) > 1:        # alignments for the neighborhood figures: unique windows only
-            small = db.subset(set(db.index) - unique, os.path.join(tmp, "unique_windows.faa"))
-            small_dmnd = self.diamond.makedb(small.path, os.path.join(tmp, "unique_windows.dmnd"))
-            out = os.path.join(tmp, "unique_windows.tsv")
-            self.diamond.blastp(small.path, small_dmnd, out, cfg.query_cover, cfg.identity, columns=self.parser.columns)
-            hom = self.parser.parse(out)
+            small_dmnd, recs, dbsize, faa = self._distinct_db(unique, "unique_windows")
+            _, hom = self._distinct_search(unique, small_dmnd, recs, dbsize, "unique_windows_q", query_faa=faa, links=True)
             st.result.links.update(hom.links)
             st.result.hits.update(hom.hits)
-            remove_files([small.path, small_dmnd, out])
-        remove_files([dmnd])
+            remove_files([faa, small_dmnd])

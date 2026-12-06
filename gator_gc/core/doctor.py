@@ -21,7 +21,7 @@ ENV_DIAMOND = "GATOR_GC_DIAMOND"
 
 # (distribution name, minimum version as a tuple, needed for)
 REQUIRED = [("numpy", (1, 24), "scoring"), ("pandas", (2, 0), "heatmap table"), ("scipy", (1, 10), "heatmap clustering"),
-            ("matplotlib", (3, 8), "figures"), ("seaborn", (0, 12), "heatmap"), ("biopython", (1, 81), "GenBank parsing"),
+            ("matplotlib", (3, 8), "figures"), ("biopython", (1, 81), "GenBank parsing"),
             ("pygenomeviz", (1, 0), "gene-cluster figures"), ("pyhmmer", (0, 10), "HMM searches")]
 OPTIONAL = [("isal", "faster .gz genomes: pip install 'gator-gc[fast-gzip]'")]
 

@@ -272,3 +272,47 @@ def test_conservation_counts_query_genes_by_their_query_but_scores_stay_diamond(
     gfs_ab = [float(r[2]) for r in rows if r[0].startswith("window_1--A") and r[1].startswith("window_2--B")]
     assert gfs_ab and gfs_ab[0] < 1.0                                            # scores: DIAMOND for every gene
     assert table[0][-1] == "Matched by" and {r[0]: r[-1] for r in table[1:]} == {"A_q": "query/HMM hit", "A_n": "DIAMOND"}
+
+
+
+def test_per_focal_tables_only_with_score_tables():
+    """Default: only concatenated scores and unq_comp.tsv (the source of the concatenated scores lives in tmp/, or in
+    checkpoint/ with --resume). --score-tables adds gator_scores/, presence_absence/ and deduplication_gfs.csv."""
+    import gator_gc.workflow.dedup as dedup_mod
+    from gator_gc.core.models import CDSMeta
+    from gator_gc.workflow.dedup import Deduplicator
+
+    class FakeDiamond:
+        def __init__(self, *a, **k): pass
+        def makedb(self, fasta, db):
+            open(db, "wb").write(open(fasta, "rb").read()); return db
+        def blastp(self, query, db, out, *a, **k):              # every protein matches every protein
+            heads = lambda p: [line[1:].strip() for line in open(p) if line.startswith(">")]   # noqa: E731
+            with open(out, "w") as fh:
+                for h in heads(query):
+                    for g in heads(db):
+                        fh.write("\t".join([h, g, "100", "30", "0", "0", "1", "30", "1", "30", "0", "50"]) + "\n")
+
+    saved = dedup_mod.Diamond
+    dedup_mod.Diamond = FakeDiamond
+    try:
+        for flags, kept in ((dict(), False), (dict(score_tables=True), True), (dict(resume=True), False)):
+            d = tempfile.mkdtemp()
+            out = os.path.join(d, "out"); os.makedirs(os.path.join(out, "tmp"))
+            cfg = GatorConfig(required_faa=["x"], genomes=[], db_dir="x", output_dir=out, threads=1,
+                              no_neighborhood_figs=True, **flags)
+            ws, writer = WindowSet(), FastaDBWriter(os.path.join(out, "tmp", "db.faa"))
+            for n, k in enumerate("AB", 1):
+                name = f"window_{n}--{k}.gbff"
+                q = CDSMeta(0, 90, 1, f"{k}_q|_|{k}", "p", "req", False, False, "q", False, 10 * n)
+                ws.info[name] = WindowInfo(name, 1000 + n, [q])
+                writer.write(name, f"{n}|{q.cds_id}", "MKKLLV" + k)
+            tw = TableWriter(cfg)
+            res = Deduplicator(cfg, ws, writer.close(), {"A_q|_|A", "B_q|_|B"}, tw).run()
+            tw.write_concatenated(res.unique_windows)
+            assert os.path.exists(cfg.concatenated_gfs) and os.path.exists(cfg.unq_comp_tsv), flags
+            assert os.path.isdir(cfg.scores_dir) == kept and os.path.isdir(cfg.pa_dir) == kept, flags
+            where = "deduplication_data" if kept else "checkpoint" if flags.get("resume") else "tmp"
+            assert os.path.basename(os.path.dirname(cfg.dedup_gfs)) == where and os.path.exists(cfg.dedup_gfs), flags
+    finally:
+        dedup_mod.Diamond = saved

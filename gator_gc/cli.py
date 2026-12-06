@@ -31,7 +31,7 @@ def config_from_args(a) -> GatorConfig:
         required_hmms=rq_hmm, optional_hmms=op_hmm, rule=a.rule,
         rule_optional=list(getattr(a, "ro", None) or []),
         hmm_evalue=a.he, query_overlap=a.qo,
-        dedup_batch=a.dedup_batch, dedup_exact=a.dedup_exact, dedup_method=a.dedup_method, conservation_plot=a.conservation_plot,
+        dedup_batch=a.dedup_batch, dedup_exact=a.dedup_exact, score_tables=a.score_tables, dedup_method=a.dedup_method, conservation_plot=a.conservation_plot,
         max_neighbors=a.max_neighbors, max_heatmap=a.max_heatmap,
         no_network=a.no_network, network_cutoffs=tuple(a.network_cutoffs), network_metadata=a.network_metadata,
         network_max_pairs=a.network_max_pairs,
@@ -166,6 +166,11 @@ def build_parser() -> argparse.ArgumentParser:
                         "repeat the SAME command with --resume (same -o) and it continues from the last checkpoint. The saved search is kept after a\n"
                         "successful run: repeat the command with --resume and a different -rule (naming the same or fewer queries), -rd, -we, dedup or\n"
                         "figure options to skip the searches. Other changes (query files, thresholds, database) need a new -o.")
+    o.add_argument("--score-tables", action="store_true", dest="score_tables",
+                   help="Also write the per-focal tables: gator_scores/ (each gene's weighted contribution to every window's\n"
+                        "focal score) and presence_absence/ (gene x window, 1/0), plus deduplication_data/deduplication_gfs.csv.\n"
+                        "Off by default: concatenated_scores/concatenated_gfs.csv and deduplication_data/unq_comp.tsv are always\n"
+                        "written. One file per unique window each, so they add up on big runs.")
     o.add_argument("--force", action="store_true",
                    help="With --resume: redo the score tables and figures even when the finished run used exactly the same options\n"
                         "(otherwise 'nothing to do' is reported and the saved results are left alone).")

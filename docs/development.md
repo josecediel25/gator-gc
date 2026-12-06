@@ -59,7 +59,7 @@ What the unit tests **cannot** prove, and should be checked on a small real data
 * the real HTML written by `pygenomeviz`.
 
 The `example/` folder is the integration test: run it with `example/run_example.sh` and compare `gator_hits.tsv`,
-`deduplication_gfs.csv` and `concatenated_gfs.csv` with the previous release.
+`concatenated_gfs.csv` (and, with `--score-tables`, `deduplication_gfs.csv`) with the previous release.
 
 ## Releasing
 

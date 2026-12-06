@@ -107,6 +107,7 @@ class GatorConfig:
     dry_run: bool = False                                    # resolve queries, rule and roles, then stop before the genome search
     dedup_batch: int = 8                                     # focal windows per DIAMOND call (same results as 1)
     dedup_exact: bool = False                                # collapse windows with identical proteins before aligning
+    score_tables: bool = False                              # also write gator_scores/ and presence_absence/
     dedup_method: str = "iterative"                          # iterative | all-vs-all
     conservation_plot: str = "weighted"                      # figures colour genes by: weighted (all windows) | unique
     query_overlap: str = "warn"                              # warn | error | off  (pre-flight check of overlapping queries)
@@ -159,8 +160,6 @@ class GatorConfig:
     def concatenated_dir(self) -> str: return self._p("concatenated_scores")
     @property
     def concatenated_gfs(self) -> str: return self._p("concatenated_scores", "concatenated_gfs.csv")
-    @property
-    def clustermap_svg(self) -> str: return self._p("concatenated_scores", "clustermap_gfs.svg")
 
     @property
     def clustermap_html(self) -> str: return self._p("concatenated_scores", "clustermap_gfs.html")
@@ -175,6 +174,12 @@ class GatorConfig:
     @property
     def dedup_dir(self) -> str: return self._p("deduplication_data")
     @property
-    def dedup_gfs(self) -> str: return self._p("deduplication_data", "deduplication_gfs.csv")
+    def dedup_gfs(self) -> str:
+        """Every focal score, duplicates included: the source of concatenated_gfs.csv. Kept in deduplication_data/ with
+        --score-tables; otherwise an intermediate (checkpoint/ with --resume, so a resumed run can rebuild the scores;
+        tmp/ without)."""
+        if self.score_tables:
+            return self._p("deduplication_data", "deduplication_gfs.csv")
+        return os.path.join(self.checkpoint_dir if self.resume else self.tmp_dir, "deduplication_gfs.csv")
     @property
     def unq_comp_tsv(self) -> str: return self._p("deduplication_data", "unq_comp.tsv")

@@ -12,8 +12,8 @@ bugs that were fixed. The paper describes 1.0.0; to reproduce its results exactl
 | `gator-gc -g genomes/` was required | `-g` is optional (paths are stored in the index); pass it only if the files moved |
 | `-rq FASTA` required, `-op FASTA` optional | `-rq/-op` accept protein FASTA **and HMM files**; new rule mode `-q files -rule "A and (B or C)"` with `-ro` for optional queries |
 | NRPS/PKS classification used `hmmsearch` and `.domtblout` | in-process `pyhmmer`; HMMER does not need to be installed |
-| conservation and neighborhood figures as SVG | interactive HTML (pan/zoom, tooltips, features table); the heatmap is still SVG |
-| presence-absence and score tables had `locus_tag\|_\|genome` headers | locus tag only (smaller tables); the focal-window column is dropped from `*_GFS.csv` |
+| conservation and neighborhood figures and the heatmap as SVG | interactive HTML (pan/zoom, tooltips, features table); export SVG from each page |
+| `gator_scores/` and `presence_absence/` (with `-v`) were always written | only with `--score-tables`; all scores are in `concatenated_scores/concatenated_gfs.csv`. The tables have locus tag only headers (not `locus_tag\|_\|genome`), and the focal-window column is dropped from `*_GFS.csv` |
 | install: `conda env create` + `pip install .` (setup.py + `bin/` scripts) | same still works, and `pip install gator-gc` works without conda (DIAMOND still needs to be on PATH; see [installation](installation.md)) |
 | spliced (`join`) CDS with a `/translation` were missing from the database | included; use `pre-gator-gc --skip-compound` for the old behaviour |
 

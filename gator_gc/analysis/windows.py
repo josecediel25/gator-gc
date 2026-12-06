@@ -187,7 +187,8 @@ class WindowBuilder:
             result.locus_to_window[locus] = number
 
         result.info[name] = WindowInfo(name, max_end - min_start, cds_list)
-        log.debug("Processed window %d (%s: %d CDS)", number, name, len(cds_list))
+        if number % 100 == 0:                       # one line per 100 windows (a big run has hundreds of thousands)
+            log.debug("Built %d windows (latest: %s, %d CDS)", number, name, len(cds_list))
         return WindowSpec(number, min_start, max_end, annotations)
 
 
