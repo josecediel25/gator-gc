@@ -102,7 +102,8 @@ class GatorDB:
         reads committed proteins while the build goes on (the background diamond makedb)."""
         self = cls.__new__(cls)
         self.path, self._single_tx, self._next_id = path, False, 0
-        self.con = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=120)
+        self.con = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=120,
+                                   check_same_thread=False)               # used by one thread at a time, closed by another
         self._dup = self._has_dup_table()
         return self
 

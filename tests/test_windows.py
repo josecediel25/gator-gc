@@ -388,3 +388,38 @@ def test_protein_hit_by_two_queries_keeps_both_names():
     wb._hit_index = [{"c": {"L1": [hit("AMP-binding"), hit("PP-binding")], "L2": [hit("PKS_KS")]}}, {}]
     assert wb._annotate("c", "L1") == ("req", False, False, "AMP-binding, PP-binding")
     assert wb._annotate("c", "L2")[3] == "PKS_KS" and wb._annotate("c", "L3") == (None, False, False, None)
+
+
+def test_window_rows_read_ahead_on_threads_give_identical_windows():
+    """Many windows: the database rows are read by several connections in batches; numbering, CDS and the protein
+    FASTA must be exactly those of reading one window at a time."""
+    from gator_gc.data.gatordb import GatorDB
+    from gator_gc.analysis.windows import WindowBuilder
+    with tempfile.TemporaryDirectory() as d:
+        w = GatorDB(os.path.join(d, "x.gatordb"), create=True)
+        jobs, hits_by = [], {}
+        for g in range(30):
+            gid = w.add_genome(f"G{g}.gbk", f"/nowhere/G{g}.gbk", 1)
+            for c in range(3):
+                cid = w.add_contig(gid, f"c{c}", 90_000, 0, 1)
+                w.add_cds(cid, [(k * 1000, k * 1000 + 600, 1 if k % 2 else -1, f"t{g}_{c}_{k}", f"p{k}", "MK" + "A" * (k % 7))
+                                for k in range(80)])
+                for start in (5000, 60_000):
+                    h = Hit("qA", "req", False, False, start, start + 600, f"t{g}_{c}_{start // 1000}|_|G{g}.gbk", f"G{g}.gbk|-|c{c}")
+                    hits_by.setdefault(h.genome_contig_id, []).append(h)
+                    jobs.append([h])
+        w.finalize()
+        db = GatorDB(os.path.join(d, "x.gatordb"))
+        out = {}
+        for threads in (1, 4):
+            o = os.path.join(d, f"out{threads}")
+            os.makedirs(o)
+            cfg = GatorConfig(db_dir="x", output_dir=o, threads=threads, window_extension_kb=3, no_genbanks=True)
+            writer = FastaDBWriter(os.path.join(o, "p.faa"))
+            b = WindowBuilder(cfg, db, hits_by, {}, writer)
+            b.BATCH = 7                                                    # many batches, two in flight
+            ws = b.build([list(j) for j in jobs])
+            writer.close()
+            out[threads] = ({k: (v.record_length, [(c.locus, c.start, c.end, c.strand, c.product) for c in v.cds])
+                             for k, v in ws.info.items()}, dict(ws.locus_to_window), open(os.path.join(o, "p.faa")).read())
+        assert len(out[1][0]) == 180 and out[1] == out[4]

@@ -87,18 +87,13 @@ class WindowBuilder:
         bar = Progress("Building windows", len(jobs), "windows")
         done = 0
         try:
-            for genome_id, genome_group in groupby(jobs, key=lambda j: j[0]):
+            for genome_id, genome_group in groupby(self._prefetch(jobs), key=lambda j: j[0]):
                 to_write = []
                 for contig, group in groupby(genome_group, key=lambda j: j[1]):
-                    ctg = self.db.contig(genome_id, contig)
-                    if ctg is None:
-                        raise GenomeProcessingError(
-                            f"Contig '{contig}' of genome '{genome_id}' is not in the database index; "
-                            "were the hits and the index built from the same genomes?")
                     specs = []
-                    for _, _, hits in group:
+                    for _, _, hits, ctg, lo, hi, rows in group:
                         number += 1
-                        specs.append(self._build_one(number, genome_id, contig, ctg, hits, result))
+                        specs.append(self._build_one(number, genome_id, ctg, hits, result, lo, hi, rows))
                     to_write.append((contig, ctg, specs))
                 n_windows = sum(len(specs) for _, _, specs in to_write)
                 if pool is not None and to_write:             # genomes are independent: write them in parallel
@@ -120,6 +115,51 @@ class WindowBuilder:
             bar.close(summary=sys.exc_info()[0] is None)
         return result
 
+    BATCH = 2048                                     # windows read ahead per batch (two batches in flight)
+
+    def _fetch(self, db: GatorDB, job):
+        """The database part of one window: its contig and the CDS in its range (runs on a reader thread)."""
+        genome_id, contig, hits = job
+        ctg = db.contig(genome_id, contig)
+        if ctg is None:
+            raise GenomeProcessingError(f"Contig '{contig}' of genome '{genome_id}' is not in the database index; "
+                                        "were the hits and the index built from the same genomes?")
+        lo = max(0, min(h.start_position for h in hits) - self.ext_bp)
+        hi = min(max(h.end_position for h in hits) + self.ext_bp, ctg.length)
+        return genome_id, contig, hits, ctg, lo, hi, db.cds_in_range(ctg.id, lo, hi)
+
+    def _prefetch(self, jobs):
+        """Every window's database rows, in job order. Windows of a common query are spread over the whole database
+        (about one random disk read each), so with many windows several read-only connections read ahead in batches
+        while this thread builds the windows in order: numbering and output are identical to reading one by one."""
+        threads = min(self.cfg.threads, 32)
+        if threads <= 1 or len(jobs) < 2 * self.BATCH or not getattr(self.db, "path", None):
+            for job in jobs:
+                yield self._fetch(self.db, job)
+            return
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        local, readers = threading.local(), []
+
+        def fetch(job):
+            db = getattr(local, "db", None)
+            if db is None:
+                db = local.db = GatorDB.reader(self.db.path)
+                readers.append(db)
+            return self._fetch(db, job)
+        batches = [jobs[i:i + self.BATCH] for i in range(0, len(jobs), self.BATCH)]
+        try:
+            with ThreadPoolExecutor(max_workers=threads) as ex:
+                ahead = deque(ex.map(fetch, b) for b in batches[:2])
+                for k in range(len(batches)):
+                    results = ahead.popleft()
+                    if k + 2 < len(batches):
+                        ahead.append(ex.map(fetch, batches[k + 2]))
+                    yield from results
+        finally:
+            for db in readers:
+                db.con.close()
+
     @staticmethod
     def _finished(pending: deque) -> int:
         future, n = pending.popleft()
@@ -127,17 +167,15 @@ class WindowBuilder:
         return n
 
     # ------------------------------------------------------------------ internals
-    def _build_one(self, number: int, genome_id: str, contig: str, ctg: ContigRow,
-                   hits: List[Hit], result: WindowSet) -> WindowSpec:
-        min_start = max(0, min(h.start_position for h in hits) - self.ext_bp)
-        max_end = min(max(h.end_position for h in hits) + self.ext_bp, ctg.length)
+    def _build_one(self, number: int, genome_id: str, ctg: ContigRow, hits: List[Hit], result: WindowSet,
+                   min_start: int, max_end: int, rows) -> WindowSpec:
         name = f"window_{number}--{os.path.splitext(genome_id)[0]}{WINDOW_EXT}"
         contig_id = hits[0].genome_contig_id
         suffix = f"{GENOME_SEP}{genome_id}"
 
         cds_list: List[CDSMeta] = []
         annotations: Dict[str, Annotation] = {}
-        for row in self.db.cds_in_range(ctg.id, min_start, max_end):
+        for row in rows:
             locus = row.locus_tag + suffix
             ann = annotations[locus] = self._annotate(contig_id, locus)
             cds_list.append(CDSMeta(
