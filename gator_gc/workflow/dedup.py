@@ -16,7 +16,7 @@ from ..core.config import WINDOW_EXT, GatorConfig, strip_ext
 from ..data.fileio import FastaDB, remove_files
 from ..search.homology import AllVsAllParser, HomologyResult
 from ..core.log import Progress
-from ..core.models import Homology, WindowSet
+from ..core.models import Homology, PresenceAbsence, WindowSet
 from ..analysis.scoring import FocalScorer, conservation_measures
 from ..output.tables import TableWriter
 from ..search.tools import Diamond
@@ -33,6 +33,7 @@ class DedupResult:
     conservation_unique: Dict[str, Dict[str, float]] = field(default_factory=dict)   # focal -> locus -> share of unique windows
     conservation_weighted: Dict[str, Dict[str, float]] = field(default_factory=dict)  # focal -> locus -> share of all windows
     conservation_n: Dict[str, tuple] = field(default_factory=dict)                 # focal -> (unique windows, all windows) compared
+    query_loci: Set[str] = field(default_factory=set)                              # loci whose conservation counts query/HMM hits
     links: Dict[str, Dict[str, List[Homology]]] = field(default_factory=dict)
     hits: Dict[str, Set[str]] = field(default_factory=dict)
 
@@ -62,6 +63,45 @@ class Deduplicator:
         self.scorer = FocalScorer(req_opt_loci)
         self.diamond = Diamond(cfg.threads, cfg.block_size, cfg.max_targets)
         self.parser = AllVsAllParser(windows, collect_links=not cfg.no_neighborhood_figs)
+        self._features = self._feature_index()
+
+    # ------------------------------------------------------------------ query genes
+    @staticmethod
+    def _gene_features(c) -> Set[str]:
+        """The query features a gene carries: the names of the queries/HMMs that hit it, or its NRPS/PKS class."""
+        if c.gator_query not in ("req", "opt"):
+            return set()
+        if c.gator_hit:
+            return {n.strip() for n in str(c.gator_hit).split(",") if n.strip()}
+        return {k for k, on in (("#NRPS", c.gator_nrps), ("#PKS", c.gator_pks)) if on}
+
+    def _feature_index(self) -> Dict[str, np.ndarray]:
+        """query feature -> columns (windows) that hold a gene carrying it."""
+        cols: Dict[str, List[int]] = {}
+        for name, j in self.parser.win_index.items():
+            info = self.windows.info.get(name) or self.windows.info.get(strip_ext(name))
+            if info is None:
+                continue
+            for f in {f for c in info.cds for f in self._gene_features(c)}:
+                cols.setdefault(f, []).append(j)
+        return {f: np.array(sorted(v), dtype=np.int64) for f, v in cols.items()}
+
+    def _with_query_genes(self, pa: PresenceAbsence) -> PresenceAbsence:
+        """The presence table for CONSERVATION only: a required/optional gene of the focal also counts as present in
+        every window holding a gene hit by the same query/HMM (or of the same NRPS/PKS class), on top of DIAMOND - the
+        definition that found the windows (HMM hits can be too divergent for DIAMOND at -idt/-qc). Focal scores,
+        deduplication and the network keep the DIAMOND-only table, as in GATOR-GC 1.x."""
+        info = self.windows.info.get(pa.focal) or self.windows.info.get(strip_ext(pa.focal))
+        if info is None:
+            return pa
+        matrix = pa.matrix.copy()
+        for i, locus in enumerate(pa.loci):
+            c = info.by_locus.get(locus)
+            for f in (self._gene_features(c) if c is not None else ()):
+                cols = self._features.get(f)
+                if cols is not None:
+                    matrix[i, cols] = 1
+        return PresenceAbsence(pa.focal, pa.loci, matrix)
 
     def _sort_key(self, window: str):
         size = self.windows.info[window].record_length
@@ -114,7 +154,10 @@ class Deduplicator:
             pa = self.parser.presence_from_marks(u + WINDOW_EXT, marks)
             if pa is None:
                 continue
-            uniq, weighted, n_u, n_all = conservation_measures(pa, cols, weights)
+            uniq, weighted, n_u, n_all = conservation_measures(self._with_query_genes(pa), cols, weights)
+            info = self.windows.info.get(u + WINDOW_EXT) or self.windows.info.get(u)
+            if info is not None:
+                res.query_loci.update(c.locus for c in info.cds if self._gene_features(c))
             res.conservation_unique[u], res.conservation_weighted[u], res.conservation_n[u] = uniq, weighted, (n_u, n_all)
         res.conservation = res.conservation_unique if cfg.conservation_plot == "unique" else res.conservation_weighted
 
@@ -167,7 +210,7 @@ class Deduplicator:
     def _record(self, pa, st: _State) -> None:
         """Conservation, score tables and duplicate assignment of one focal window."""
         cfg, win_names = self.cfg, self.parser.win_names
-        score = self.scorer.score(pa)
+        score = self.scorer.score(pa)                             # DIAMOND for every gene (scores, duplicates)
         if score is None:
             log.warning("Focal %s has no required/optional loci to score", pa.focal)
             return

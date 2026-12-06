@@ -107,7 +107,25 @@ Report writing never stops a run: if a report cannot be written, you get a warni
 For every unique window, each of its loci gets two conservation values (both in `gator_conservation_tables/*_percentages.csv`,
 with the number of windows they are based on):
 
-* **unique windows:** the share of the *unique* windows that contain a homolog of the locus (each distinct window counts once);
+**When a window counts as containing a gene:**
+
+* **Required/optional genes (your queries):** the window has a gene hit by the same query or HMM (or, for NRPS/PKS genes
+  found by domains, a gene of the same class), or DIAMOND all-vs-all matches the gene at `-idt`/`-qc`. This is the same
+  definition that found the windows. HMMs in particular find family members too divergent for DIAMOND to link, and those
+  genes would otherwise show near 0% although the rule put them in every window.
+* **Neighbour genes:** DIAMOND all-vs-all at `-idt`/`-qc` (a protein of the window matches the gene).
+
+The tables have a `Matched by` column (`query/HMM hit` or `DIAMOND`), and the figure tooltips and features table say
+"(by query hit)" or "(by DIAMOND)" next to the value.
+
+**Conservation and focal scores can disagree for query genes, by design.** The Gator focal scores, deduplication, the
+network and the heatmap use DIAMOND for every gene, as in GATOR-GC 1.x. So a required gene can be 100% conserved while
+the score between two windows is low, because their versions of that gene are too different for DIAMOND: the windows
+share the gene, not the protein.
+
+The two values:
+
+* **unique windows:** the share of the *unique* windows that contain the locus (each distinct window counts once);
 * **all windows, weighted:** the same, but each unique window counts once for every window it represents (the groups in
   `unq_comp.tsv`), i.e. the share of *all* windows, assuming windows removed as duplicates have their representative's content.
 

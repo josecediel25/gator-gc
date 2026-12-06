@@ -98,6 +98,10 @@ select,input[type=text]{width:100%;padding:4px 6px;border:1px solid #bbb;border-
 .lg{display:flex;align-items:center;gap:7px;padding:3px 4px;border-radius:4px;cursor:pointer}
 .lg:hover{background:#eee}.lg.on{background:#e3ecf7}.lg .sw{width:13px;height:13px;border-radius:50%;flex:none;border:1px solid #0003}
 .lg .tx{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.lg .nm{color:#777;font-size:11px}
+.lg input.swc{width:16px;height:16px;padding:0;border:1px solid #0003;border-radius:50%;flex:none;cursor:pointer;background:none}
+.lg input.swc::-webkit-color-swatch-wrapper{padding:0}.lg input.swc::-webkit-color-swatch{border:none;border-radius:50%}
+.lg .ed{border:none;background:none;cursor:pointer;color:#888;padding:0 2px;font-size:12px;visibility:hidden}.lg:hover .ed{visibility:visible}
+.lg input.lbl{flex:1;font-size:12px;padding:1px 3px}
 #main{flex:1;position:relative;overflow:hidden}canvas{display:block;width:100%;height:100%;cursor:grab}
 #tip{position:absolute;pointer-events:none;background:#222;color:#fff;padding:7px 9px;border-radius:5px;font-size:12px;max-width:440px;display:none;z-index:5;box-shadow:0 2px 8px #0004}
 #tip b{color:#fff}#tip .k{color:#bbb}
@@ -135,6 +139,9 @@ select,input[type=text]{width:100%;padding:4px 6px;border:1px solid #bbb;border-
   <label><input type="checkbox" id="size" checked> size = copies</label>
  </div>
  <div class="box btns"><button id="fit">Fit</button><button id="png">PNG</button><button id="svg">SVG</button><button id="csv">Table (CSV)</button><button id="clear">Clear selection</button></div>
+ <div class="box btns" id="famtools"><label class="t">Families: click a colour dot to recolour, ✎ to rename</label>
+  <button id="famExport">Export colours/labels</button><button id="famImport">Import</button><button id="famReset">Reset families</button>
+  <input type="file" id="famFile" accept=".json" style="display:none"></div>
  <div class="box" id="bench" style="display:none"></div>
  <div id="legend"></div>
 </div>
@@ -318,12 +325,48 @@ function exportSVG() {
   const a = document.createElement("a"); a.download = "gator_gc_network.svg";
   a.href = URL.createObjectURL(new Blob([svg], {type: "image/svg+xml"})); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+// ---- family colours and labels the user changes (kept in this browser; export/import as JSON to reuse or share)
+const ORIG = {colors: D.colors.map(c => c.slice()), labels: D.fams.map(fs => fs.map(f => f.label))};
+const STORE = "gator-gc-network:" + document.title;
+function famEdits() {                                   // {cutoff: {F#: {color, label}}}: only what differs from the original
+  const out = {};
+  D.cutoffs.forEach((c, ci) => D.fams[ci].forEach((f, k) => {
+    const e = {};
+    if (D.colors[ci][k] !== ORIG.colors[ci][k]) e.color = D.colors[ci][k];
+    if (f.label !== ORIG.labels[ci][k]) e.label = f.label;
+    if (Object.keys(e).length) (out[c] = out[c] || {})["F" + (k + 1)] = e;
+  }));
+  return out;
+}
+function applyEdits(edits) {
+  let n = 0;
+  D.cutoffs.forEach((c, ci) => Object.entries((edits || {})[c] || {}).forEach(([fid, e]) => {
+    const k = parseInt(String(fid).replace(/^F/, ""), 10) - 1;
+    if (!(k >= 0 && k < D.fams[ci].length)) return;
+    if (e.color && /^#[0-9a-f]{6}$/i.test(e.color)) { D.colors[ci][k] = e.color; n++; }
+    if (typeof e.label === "string" && e.label.trim()) { D.fams[ci][k].label = e.label.trim(); n++; }
+  }));
+  return n;
+}
+function famChanged() {
+  try { localStorage.setItem(STORE, JSON.stringify(famEdits())); } catch (e) { /* storage may be unavailable */ }
+  edgeKey = ""; legend(); draw();
+}
+const hex6 = c => /^#[0-9a-f]{6}$/i.test(c) ? c : /^#[0-9a-f]{3}$/i.test(c) ? "#" + [...c.slice(1)].map(x => x + x).join("") : "#888888";
+function editLabel(row, k) {
+  const tx = row.querySelector(".tx"), inp = document.createElement("input");
+  inp.className = "lbl"; inp.value = D.fams[cut][k].label; tx.replaceWith(inp); inp.focus(); inp.select();
+  let done = false;
+  const finish = save => { if (done) return; done = true; if (save && inp.value.trim()) D.fams[cut][k].label = inp.value.trim(); famChanged(); };
+  inp.onkeydown = e => { e.stopPropagation(); if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); };
+  inp.onblur = () => finish(true); inp.onclick = e => e.stopPropagation(); inp.ondblclick = e => e.stopPropagation();
+}
 function legend() {
   const el = document.getElementById("legend"); let h = "";
   if (colorBy === "family") {
     D.fams[cut].forEach((f, k) => {
       if (f.size < 2 && !document.getElementById("single").checked) return;
-      h += `<div class="lg${selFam === k ? " on" : ""}" data-f="${k}" title="${esc(f.label)}\nmean similarity ${f.mean}${f.var.length ? "\nalso in some: " + esc(f.var.join(", ")) : ""}"><span class="sw" style="background:${D.colors[cut][k]}"></span><span class="tx">${esc(f.label)}</span><span class="nm">${f.size}${f.all > f.size ? " (" + f.all + ")" : ""}</span></div>`;
+      h += `<div class="lg${selFam === k ? " on" : ""}" data-f="${k}" title="${esc(f.label)}\nmean similarity ${f.mean}${f.var.length ? "\nalso in some: " + esc(f.var.join(", ")) : ""}"><input type="color" class="swc" value="${hex6(D.colors[cut][k])}" title="change this family's colour"><span class="tx">${esc(f.label)}</span><button class="ed" title="rename this family">✎</button><span class="nm">${f.size}${f.all > f.size ? " (" + f.all + ")" : ""}</span></div>`;
     });
   } else if (colorBy.startsWith("m:")) {
     Object.entries(catMap).forEach(([k, c]) => h += `<div class="lg"><span class="sw" style="background:${c}"></span><span class="tx">${esc(k)}</span></div>`);
@@ -335,6 +378,9 @@ function legend() {
   el.querySelectorAll(".lg[data-f]").forEach(d => {
     d.onclick = () => { const f = +d.dataset.f; selFam = selFam === f ? null : f; selNode = null; panel.style.display = "none"; legend(); draw(); };
     d.ondblclick = () => { selFam = +d.dataset.f; legend(); fit(N.map((_, i) => i).filter(i => fam(i) === selFam)); };
+    const sw = d.querySelector("input.swc"), ed = d.querySelector(".ed"), k = +d.dataset.f;
+    if (sw) { sw.onclick = e => e.stopPropagation(); sw.oninput = () => { D.colors[cut][k] = sw.value; edgeKey = ""; draw(); }; sw.onchange = () => famChanged(); }
+    if (ed) ed.onclick = e => { e.stopPropagation(); editLabel(d, k); };
   });
 }
 function nearest(mx, my) {
@@ -404,6 +450,21 @@ function buildControls() {
   s.oninput = () => { const t = s.value.trim().toLowerCase(); found = new Set(); if (t) N.forEach((n, i) => { if ((n.n + " " + n.g + " " + Object.values(n.m || {}).join(" ") + " " + n.d.join(" ")).toLowerCase().includes(t)) found.add(i); }); draw(); };
   s.onkeydown = e => { if (e.key === "Enter" && found.size) fit([...found]); };
   document.getElementById("svg").onclick = exportSVG;
+  try { applyEdits(JSON.parse(localStorage.getItem(STORE) || "{}")); } catch (e) { /* none saved */ }
+  document.getElementById("famExport").onclick = () => {
+    const a = document.createElement("a"); a.download = "gator_gc_network_families.json";
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({version: 1, families: famEdits()}, null, 1)], {type: "application/json"})); a.click();
+  };
+  const ff = document.getElementById("famFile");
+  document.getElementById("famImport").onclick = () => ff.click();
+  ff.onchange = () => { const f = ff.files[0]; if (!f) return; f.text().then(t => {
+    let n = 0; try { const j = JSON.parse(t); n = applyEdits(j.families || j); } catch (e) { n = -1; }
+    document.getElementById("stats").textContent = n < 0 ? "Import: not a GATOR-GC families file" : `Import: ${n} colour/label changes applied`;
+    if (n > 0) famChanged(); ff.value = ""; }); };
+  document.getElementById("famReset").onclick = () => {
+    D.cutoffs.forEach((c, ci) => D.fams[ci].forEach((f, k) => { D.colors[ci][k] = ORIG.colors[ci][k]; f.label = ORIG.labels[ci][k]; }));
+    famChanged();
+  };
   document.getElementById("png").onclick = () => { const a = document.createElement("a"); a.download = "gator_gc_network.png"; a.href = cv.toDataURL("image/png"); a.click(); };
   document.getElementById("csv").onclick = () => {
     const c = D.cutoffs[cut], head = ["window", "genome", "copies", "family", "family_label", "representative", "queries", ...(D.meta || [])];

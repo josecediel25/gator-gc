@@ -179,6 +179,8 @@ def gator_parameters_text(p, partial: bool = False) -> str:
 
     _section(lines, "Output options")
     _kv(lines, "Conservation figures", "off (-nc)" if cfg.no_conservation_figs else "on")
+    _kv(lines, "Conservation counted",
+        "required/optional genes by query/HMM hit; neighbour genes by DIAMOND (-idt/-qc). Focal scores: DIAMOND for all")
     _kv(lines, "Conservation shown in figures (-cp)",
         "share of all windows (weighted)" if cfg.conservation_plot == "weighted" else "share of unique windows")
     _kv(lines, "Neighborhood figures", "off (-nn)" if cfg.no_neighborhood_figs else "on")

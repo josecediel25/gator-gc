@@ -50,6 +50,14 @@ The page is a single file that works offline. You can open it from the results f
 - **Families:** click a family in the legend to highlight it, double-click to zoom. Hovering a node shows its window,
   family, copies, queries and metadata. Clicking a node lists its neighbours and links to its neighborhood figure.
 - **Switches:** edges, edges between families, family labels, window names, singletons, size by copies.
+- **Style:** node outline width and colour, the representative's ring, edge width, opacity and colour (by family, one
+  colour, by similarity, or grey). **Reset style** restores the defaults.
+- **Your own family colours and names:** click a family's colour dot in the legend to recolour it, or ✎ to rename it
+  (e.g. "Serratia prodigiosin-like"). Changes apply per cutoff, show everywhere (network, labels, details, PNG/SVG, CSV)
+  and are kept in your browser for this page. **Export colours/labels** saves them as a small JSON file that
+  **Import** applies again, for example after re-running `gator-gc-network` with the same cutoffs or to share with
+  colleagues; families are matched by their number (F1, F2, ...), so use it on the same families. **Reset families**
+  restores the originals.
 - **Export:** **PNG** (as on screen), **SVG** (vector, editable in Illustrator or Inkscape, exactly the current view)
   and **Table (CSV)** of the nodes with their family at the current cutoff.
 

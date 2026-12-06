@@ -6,6 +6,7 @@ Faster, smaller and easier to run; same method. **Databases built with 1.x must 
 See [docs/migrating-from-1.x.md](docs/migrating-from-1.x.md) for the full list.
 
 ### Changed
+- Conservation of required/optional genes counts a window as containing the gene when it has a hit for the same query or HMM (the definition that found the windows); neighbour genes still count by DIAMOND all-vs-all. Before, HMM-found genes too divergent for DIAMOND showed near 0% although every window had them. Tables have a `Matched by` column, and figure tooltips say "(by query hit)" or "(by DIAMOND)". Focal scores, deduplication, network and heatmap are unchanged (DIAMOND for every gene, as in 1.x).
 - Identical proteins are grouped from fingerprints written to 1,024 hash-split files while indexing; each file is sorted in memory on `-t` processes and the result is loaded in id order. Same groups as one SQLite GROUP BY, about 15x faster (measured on 100M and 300M synthetic proteins), and recording the fingerprints costs the indexing writer about a third as much. `--resume` keeps exactly the fingerprints of committed proteins.
 - Fixed: a run could occasionally hang at exit after a failure or Ctrl-C (a stopped worker process could not exit). Workers now die at once when stopped and no longer inherit the parent's pool bookkeeping.
 - New `.gatordb` files use 64 KB SQLite pages (measured on 1,000 genomes: storing 33% faster, grouping and final indexes about 20% faster, file 6% smaller). Existing databases are unchanged.

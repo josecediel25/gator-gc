@@ -187,7 +187,7 @@ def test_tooltips_and_features_table_show_query_role_and_hit_statistics():
         cds = lambda locus, q, hit, nrps=False, edge=False: CDSMeta(1, 9, 1, locus, "p", q, nrps, False, hit, edge)
         t1 = fm._tooltip(cds("L1|_|g.gbk", "req", "pigC"))
         assert t1 == {"Role": "required", "Query": "pigC, pigX", "Identity (%)": "55.2", "Query cover (%)": "98.6",
-                      "E-value": "1e-30", "Conservation": "50%"}                              # best hit: lowest E-value
+                      "E-value": "1e-30", "Conservation": "50% (by query hit)"}                              # best hit: lowest E-value
         t2 = fm._tooltip(cds("L2|_|g.gbk", "opt", "PF00109", nrps=True))
         assert t2["Role"] == "optional" and "Identity (%)" not in t2 and t2["Query cover (%)"] == "80.0" and t2["NRPS/PKS"] == "NRPS"
         t3 = fm._tooltip(cds("L3|_|g.gbk", None, None, edge=True))

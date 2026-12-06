@@ -211,6 +211,7 @@ def test_run_network_writes_files_page_and_benchmark():
         assert data["meta"] == ["genus", "family"] and data["bench"][0]["best"] is True
         assert 'id="svg"' in html and "function exportSVG" in html                 # SVG export button
         assert all(f'id="{k}"' in html for k in ("nodeW", "nodeC", "repW", "repC", "edgeW", "edgeA", "edgeMode", "edgeC"))
+        assert all(f'id="{k}"' in html for k in ("famExport", "famImport", "famReset")) and "function applyEdits" in html
         assert "http" not in re.sub(r"https?://graphml[^\"]*|xmlns=\"[^\"]*\"", "", html)   # works offline
 
 

@@ -248,7 +248,9 @@ class FigureMaker:
         if c.gator_nrps or c.gator_pks:
             tip["NRPS/PKS"] = "/".join(k for k, f in (("NRPS", c.gator_nrps), ("PKS", c.gator_pks)) if f)
         if c.locus in self.opacity:
-            tip["Conservation"] = f"{100 * self.opacity[c.locus]:.0f}%"
+            how = "by query hit" if (c.gator_query in ("req", "opt") and (c.gator_hit or c.gator_nrps or c.gator_pks)) \
+                else "by DIAMOND"                          # query genes count by their query/HMM hit (see dedup._conservation)
+            tip["Conservation"] = f"{100 * self.opacity[c.locus]:.0f}% ({how})"
         if c.contig_edge:
             tip["Contig edge"] = "yes (within 500 bp of a contig end; gene may be truncated)"
         return tip

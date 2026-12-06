@@ -141,6 +141,8 @@ class TableWriter:
             with open(path, "w", newline="") as fh:
                 w = csv.writer(fh)
                 w.writerow(["Locus", "Conservation % (unique windows)", "Conservation % (all windows, weighted)",
-                            "Unique windows compared", "Windows represented"])
+                            "Unique windows compared", "Windows represented", "Matched by"])
+                query_loci = getattr(result, "query_loci", set())
                 for locus in sorted(unique):
-                    w.writerow([locus.split(GENOME_SEP, 1)[0], round(unique[locus] * 100, 2), round(weighted[locus] * 100, 2), n_unique, n_all])
+                    w.writerow([locus.split(GENOME_SEP, 1)[0], round(unique[locus] * 100, 2), round(weighted[locus] * 100, 2),
+                                n_unique, n_all, "query/HMM hit" if locus in query_loci else "DIAMOND"])
