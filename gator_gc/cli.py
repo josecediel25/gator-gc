@@ -33,6 +33,8 @@ def config_from_args(a) -> GatorConfig:
         hmm_evalue=a.he, query_overlap=a.qo,
         dedup_batch=a.dedup_batch, dedup_exact=a.dedup_exact, dedup_method=a.dedup_method, conservation_plot=a.conservation_plot,
         max_neighbors=a.max_neighbors, max_heatmap=a.max_heatmap,
+        no_network=a.no_network, network_cutoffs=tuple(a.network_cutoffs), network_metadata=a.network_metadata,
+        network_max_pairs=a.network_max_pairs,
     )
 
 
@@ -140,9 +142,20 @@ def build_parser() -> argparse.ArgumentParser:
     o.add_argument("--max-neighbors", type=int, default=0, metavar="", dest="max_neighbors",
                    help="Neighborhood figures: draw the focal window plus its N best-scoring neighbors (default: 0 = all).\n"
                         "The score tables always list every window.")
-    o.add_argument("--max-heatmap", type=int, default=0, metavar="", dest="max_heatmap",
-                   help="Skip the clustered heatmap when there are more unique windows than this (default: 0 = never skip).\n"
-                        "The clustering is O(n^2) and unreadable beyond a few hundred windows; the tables remain.")
+    o.add_argument("--no-network", action="store_true", dest="no_network",
+                   help="Do not build the similarity network (gator_network/: families, Cytoscape/Gephi files, network.html).")
+    o.add_argument("--network-cutoffs", type=float, nargs="+", default=[0.3, 0.5, 0.7], metavar="", dest="network_cutoffs",
+                   help="Network family cutoffs: windows group while their average Gator focal score is at least the cutoff\n"
+                        "(default: 0.3 0.5 0.7). Redo the network with other settings: gator-gc-network <results>.")
+    o.add_argument("--network-max-pairs", type=int, default=50_000_000, metavar="", dest="network_max_pairs",
+                   help="Pairs of windows the network keeps in memory (default 50,000,000; 100-150 bytes each at the peak,\n"
+                        "so about 5-8 GB). Beyond it, the log says which families are approximate. See docs/network.md.")
+    o.add_argument("--network-metadata", default=None, metavar="", dest="network_metadata",
+                   help="Table (TSV/CSV with header; first column = genome file or window name) to annotate and colour the\n"
+                        "network, e.g. taxonomy or source. See docs/network.md.")
+    o.add_argument("--max-heatmap", type=int, default=4000, metavar="", dest="max_heatmap",
+                   help="Skip the clustered heatmap when there are more unique windows than this (default: 4000). The\n"
+                        "interactive clustermap_gfs.html is made up to this size, the static SVG up to 300 windows.")
     o.add_argument("-n", "--dry-run", action="store_true", dest="n",
                    help="Dry run: load the queries, resolve the rule and roles, run the overlap check, write the log and\n"
                         "run_parameters.txt, then stop before the genome search.")

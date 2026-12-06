@@ -32,6 +32,12 @@ Paper: [Targeted genome mining with GATOR-GC maps the evolutionary landscape of 
 - **Boolean window rules:** mix proteins and HMM profiles, e.g. `PF00668 and (pigC or pigG) and not(PF00109)`, with `cds(...)` for same-gene hits.
 - **Resumable:** `--resume` continues long runs where they stopped; re-run with another rule without searching again.
 - **Growing databases:** add genomes with `--update`, read `.gz`/`.xz` directly.
+- **Gene cluster families and networks:** the focal scores become a similarity network with families at several
+  cutoffs, labelled by shared genes and your metadata (e.g. `F1: pigC+pigG [Serratia 93%]`). You get an interactive,
+  offline `network.html` (PNG/SVG export) and annotated files for Cytoscape and Gephi. Check the families against
+  curated labels with `--truth`. Sparse and exact, tested to 300,000 windows. Re-run alone with `gator-gc-network`;
+  skip with `--no-network`.
+- **Interactive heatmap** of the focal scores with hover values and PNG/SVG export.
 - **Interactive figures:** hover, zoom and filter in HTML instead of static SVG.
 - **Easier to trust:** full log, `run_parameters.txt`, `--dry-run`, `--doctor`.
 
@@ -95,7 +101,7 @@ Every output file is described in [docs/outputs.md](docs/outputs.md), with the h
 ## Documentation
 
 [Installation](docs/installation.md) · [Queries and rules](docs/usage.md) · [Genome database](docs/database.md) · [Outputs](docs/outputs.md) ·
-[Deduplication](docs/deduplication.md) · [HMM searches](docs/hmm-search.md) · [Query overlap](docs/query-overlap.md) ·
+[Networks and families](docs/network.md) · [Deduplication](docs/deduplication.md) · [HMM searches](docs/hmm-search.md) · [Query overlap](docs/query-overlap.md) ·
 [Resuming and re-running](docs/resume.md) · [Migrating from 1.x](docs/migrating-from-1.x.md) · [Development](docs/development.md)
 
 ## Troubleshooting

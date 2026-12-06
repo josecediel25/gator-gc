@@ -9,10 +9,11 @@ What a run writes, how to read it, and how to keep figures manageable on big dat
 | `windows_genbanks/` | one GenBank file per window and `gator_hits.tsv` (every hit with window, coordinates, identity, coverage, E-value) |
 | `presence_absence/` | per focal window: a window x gene table of presence (1) and absence (0), columns are locus tags of the focal window |
 | `gator_scores/` | the same tables with each gene weighted by a normal distribution (highest 1) and summed per window, normalized by the focal window: the **GATOR focal scores** |
-| `concatenated_scores/` | `concatenated_gfs.csv` with all focal scores and `clustermap_gfs.svg`, a heatmap with dendrogram |
+| `concatenated_scores/` | `concatenated_gfs.csv` with all focal scores; `clustermap_gfs.html`, the interactive clustered heatmap (PNG/SVG export), and `clustermap_gfs.svg`, the static one (up to 300 windows) |
 | `deduplication_data/` | which windows are identical (`unq_comp.tsv`) and the scores used to decide |
 | `gator_conservation_plots/`, `gator_conservation_tables/` | for each focal window, gene organization with transparency = conservation across windows (interactive HTML) and the numbers behind it |
 | `gator_neighborhoods_plots/` | for each focal window, all windows ordered by score (most similar first), flipped to the focal orientation, with homology links (interactive HTML) |
+| `gator_network/` | similarity network and gene cluster families: `network.html`, node/edge/family tables, Cytoscape (`.cyjs` + style) and GraphML files; one node per family above 20,000 windows; see [network.md](network.md) |
 | `gator_gc.log`, `run_parameters.txt` | the full process log and the record of the run |
 
 <img src="../example/results/concatenated_scores/clustermap_gfs.svg">
@@ -37,9 +38,17 @@ cached with their statistics (cache format v2: caches from earlier versions are 
   neighbors; the score tables still list every window. Set N to limit it.
   Every unique window gets its own neighborhood figure containing ALL unique windows: best GFS first, windows that
   share no alignable gene with the focal (GFS 0) last.
-- `--max-heatmap N` (default 0 = never skip): the clustered heatmap is skipped above N unique windows.
+- `--max-heatmap N` (default 4000): the clustered heatmap is skipped above N unique windows. Measured on this
+  machine type: 2,000 windows give a 11 MB page that opens in about 1 s; 4,000 give 43 MB, about 4 s, and ~0.8 GB of
+  browser memory, and their clustering takes about 50 s. For bigger runs use the network (`gator_network/`).
+- `concatenated_scores/clustermap_gfs.html`: the interactive heatmap (same clustering as the SVG): hover a cell for the
+  score in both directions, scroll to zoom, find a window, export PNG, SVG or the matrix as CSV. The SVG export draws
+  every cell as a vector rectangle up to 400 windows, and above that embeds the cells as one sharp pixel image (the
+  dendrogram, labels and colour bar stay vector).
+- `clustermap_gfs.svg`, the static heatmap, is written only up to 300 unique windows (300 give a 16 MB file; 600 ran
+  out of memory). Above that, export SVG from the HTML.
 - Conservation and neighborhood figures are written only as interactive HTML (`*.html`: pan/zoom, tooltips, features
-  table, copy FASTA); there is no SVG for them (export from the HTML). The clustered heatmap is still an SVG.
+  table, copy FASTA); there is no SVG for them (export from the HTML).
 
 ### Inside an HTML figure
 

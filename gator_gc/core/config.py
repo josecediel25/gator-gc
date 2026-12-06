@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 # --------------------------------------------------------------------------- constants
 NRPS = frozenset({"NRPS-C", "NRPS-A"})
@@ -122,7 +122,11 @@ class GatorConfig:
     no_conservation_figs: bool = False
     no_neighborhood_figs: bool = False
     max_neighbors: int = 0                                   # windows drawn under the focal one in a neighborhood figure (0 = all)
-    max_heatmap: int = 0                                     # skip the clustered heatmap above this many unique windows (0 = never)
+    max_heatmap: int = 4000                                  # skip the clustered heatmap above this many unique windows
+    no_network: bool = False                                 # skip the similarity network (gator_network/)
+    network_cutoffs: Tuple[float, ...] = (0.3, 0.5, 0.7)     # family cutoffs (average GFS within a family)
+    network_metadata: Optional[str] = None                   # table to annotate / colour the network (first column: genome or window)
+    network_max_pairs: int = 50_000_000                        # pairs the network keeps in memory (see docs/network.md)
     verbose: bool = False
     keep_tmp: bool = False
     force: bool = False                                      # --resume: redo scores and figures even if the finished run is identical
@@ -157,12 +161,17 @@ class GatorConfig:
     def concatenated_gfs(self) -> str: return self._p("concatenated_scores", "concatenated_gfs.csv")
     @property
     def clustermap_svg(self) -> str: return self._p("concatenated_scores", "clustermap_gfs.svg")
+
+    @property
+    def clustermap_html(self) -> str: return self._p("concatenated_scores", "clustermap_gfs.html")
     @property
     def conservation_plots_dir(self) -> str: return self._p("gator_conservation_plots")
     @property
     def conservation_tables_dir(self) -> str: return self._p("gator_conservation_tables")
     @property
     def neighborhood_plots_dir(self) -> str: return self._p("gator_neighborhoods_plots")
+    @property
+    def network_dir(self) -> str: return self._p("gator_network")
     @property
     def dedup_dir(self) -> str: return self._p("deduplication_data")
     @property

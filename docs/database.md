@@ -104,7 +104,9 @@ in the output folder (~200 GB at 7 billion proteins). With `--resume` the file s
 resumed build cuts the files back to them, so they always match the committed proteins. `tools/bench_grouping.py` times the
 grouping at any size with synthetic proteins.
 
-Tables: `dup` (copy -> representative) and `rep_copies` (representative -> group size). `pre-gator-gc --no-protein-dedup`
+The groups are stored inside the `.gatordb` (an SQLite file; no extra files are written), in two tables: `dup` (each copy ->
+its representative) and `rep_copies` (each representative -> the size of its group). To look at them:
+`sqlite3 my_database/my_database.gatordb "SELECT COUNT(*) FROM dup"`. `pre-gator-gc --no-protein-dedup`
 builds a database without them (every protein is searched); databases built before this feature work as before. An
 `--update` groups its new proteins among themselves (not with the proteins already in the database).
 

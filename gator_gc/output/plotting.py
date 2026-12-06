@@ -35,6 +35,8 @@ plt.rcParams["font.family"] = "sans-serif"
 plt.rcParams["font.sans-serif"] = ["Arial", "Helvetica", "Liberation Sans", "Nimbus Sans", "DejaVu Sans"]
 logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
 
+HEATMAP_MAX = 4000          # default --max-heatmap: interactive heatmap (measured: 43 MB page, opens in ~4 s)
+STATIC_SVG_MAX = 300        # static clustermap_gfs.svg (measured: 300 windows = 16 MB; 600 ran out of memory)
 _ACTIVE: Optional["FigureMaker"] = None   # inherited by forked workers
 
 
@@ -130,9 +132,11 @@ class FigureMaker:
     def clustermap(self, concatenated_csv: str, out_svg: str) -> None:
         df = pd.read_csv(concatenated_csv)
         n_win = df["Gator Focal Window"].nunique()
-        if self.cfg.max_heatmap and n_win > self.cfg.max_heatmap:
-            log.info("Clustered heatmap skipped: %d unique windows > --max-heatmap %d (see %s)",
-                     n_win, self.cfg.max_heatmap, concatenated_csv)
+        limit = self.cfg.max_heatmap or HEATMAP_MAX
+        if n_win > limit:
+            log.info("Clustered heatmap skipped: %d unique windows > --max-heatmap %d (an n x n heatmap that big is "
+                     "unreadable and slow to cluster; the families are in gator_network/, the scores in %s)",
+                     n_win, limit, concatenated_csv)
             return
         for col in ("Gator Window", "Gator Focal Window"):
             df[col] = df[col].map(lambda x: os.path.splitext(x)[0])
@@ -140,6 +144,11 @@ class FigureMaker:
         names = sorted(set(m.index) | set(m.columns))
         m = m.reindex(index=names, columns=names, fill_value=0)       # force a square matrix
         link = linkage(pdist(m, metric="euclidean"), method="complete")
+        self._heatmap_html(m, link, os.path.join(os.path.dirname(out_svg), "clustermap_gfs.html"))
+        if len(m) > STATIC_SVG_MAX:
+            log.info("Static clustermap_gfs.svg skipped: %d unique windows > %d (it would be huge and can run out of "
+                     "memory); open clustermap_gfs.html, which also exports SVG", len(m), STATIC_SVG_MAX)
+            return
         size = max(10 * len(m) / 30, 10)
         fig = plt.figure(figsize=(size, size))
         ax_d = fig.add_axes([0.028, 0.05, 0.24, 0.65])
@@ -159,6 +168,15 @@ class FigureMaker:
         fig.savefig(out_svg, bbox_inches="tight")
         plt.close(fig)
         log.info("Clustered heatmap saved to %s", out_svg)
+
+    def _heatmap_html(self, m: pd.DataFrame, link, path: str) -> None:
+        """Interactive version of the clustered heatmap (same tree), with hover values and PNG/SVG export."""
+        from .heatmap_html import write_heatmap_html
+        dend = dendrogram(link, no_plot=True)
+        leaves = dend["leaves"]
+        write_heatmap_html([str(x) for x in m.index[leaves]], m.iloc[leaves, leaves].to_numpy(), dend["icoord"],
+                           dend["dcoord"], path, "GATOR-GC focal scores")
+        log.info("Interactive heatmap saved to %s", path)
 
     # ------------------------------------------------------------------ shared helpers
     @staticmethod

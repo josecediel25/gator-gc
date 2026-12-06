@@ -152,7 +152,8 @@ class GatorPipeline:
                   ("build windows", self.build_windows),
                   ("deduplicate", self.deduplicate),
                   ("write scores", self.write_scores),
-                  ("figures", self.make_figures))
+                  ("figures", self.make_figures),
+                  ("network", self.make_network))
         if self.cfg.dry_run:                         # everything up to and including the overlap check, then report
             stages = stages[:3] + (("resolve rule (dry run)", self.dry_run_report),)
         ck, first = self._open_checkpoints(stages)
@@ -270,7 +271,8 @@ class GatorPipeline:
 
     def _wipe_figures(self) -> None:
         cfg = self.cfg
-        for d in (cfg.concatenated_dir, cfg.conservation_plots_dir, cfg.conservation_tables_dir, cfg.neighborhood_plots_dir):
+        for d in (cfg.concatenated_dir, cfg.conservation_plots_dir, cfg.conservation_tables_dir, cfg.neighborhood_plots_dir,
+                  cfg.network_dir):
             shutil.rmtree(d, ignore_errors=True)
 
     def _wipe_downstream(self, level: str = "search") -> None:
@@ -280,7 +282,7 @@ class GatorPipeline:
         cfg, out = self.cfg, self.cfg.output_dir
         if level == "dedup":
             for d in (cfg.pa_dir, cfg.scores_dir, cfg.concatenated_dir, cfg.conservation_plots_dir, cfg.conservation_tables_dir,
-                      cfg.neighborhood_plots_dir, cfg.dedup_dir):
+                      cfg.neighborhood_plots_dir, cfg.dedup_dir, cfg.network_dir):
                 shutil.rmtree(d, ignore_errors=True)
             if os.path.isdir(cfg.tmp_dir):
                 for name in os.listdir(cfg.tmp_dir):             # leave the windows' protein FASTA (the dedup input)
@@ -532,3 +534,21 @@ class GatorPipeline:
         fm = FigureMaker(cfg, self.windows, d.conservation, d.links, d.hits, ranked, scores, db_path=self.db.path)
         fm.render_all(d.unique_windows, heatmap=several, conservation=not cfg.no_conservation_figs,
                       neighborhoods=several and not cfg.no_neighborhood_figs)
+
+
+    def make_network(self) -> None:
+        """Similarity network of the unique windows (gator_network/): families, files for Cytoscape/Gephi, network.html."""
+        cfg = self.cfg
+        if cfg.no_network:
+            log.info("Network: skipped (--no-network)")
+            return
+        if not os.path.exists(cfg.concatenated_gfs):
+            log.info("Network: no focal scores (fewer than two unique windows), nothing to draw")
+            return
+        from .network import run_network
+        try:                                       # the results are already written: a network problem must not fail the run
+            run_network(cfg.output_dir, cfg.network_cutoffs, metadata=cfg.network_metadata, out_dir=cfg.network_dir,
+                        max_pairs=cfg.network_max_pairs)
+        except (ValueError, FileNotFoundError, MemoryError) as e:
+            log.warning("Network: skipped: %s. The other results are complete; fix it and run gator-gc-network %s",
+                        e or type(e).__name__, cfg.output_dir)

@@ -82,7 +82,7 @@ def test_console_scripts_point_at_callables():
         tomllib = pytest.importorskip("tomli")
     data = tomllib.loads(open(os.path.join(ROOT, "pyproject.toml"), "rb").read().decode())
     scripts = data["project"]["scripts"]
-    assert set(scripts) == {"gator-gc", "pre-gator-gc"}
+    assert set(scripts) == {"gator-gc", "pre-gator-gc", "gator-gc-network"}
     for target in scripts.values():
         mod, func = target.split(":")
         assert callable(getattr(importlib.import_module(mod), func))

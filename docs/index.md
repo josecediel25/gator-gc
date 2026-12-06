@@ -6,6 +6,7 @@
 | [Queries and rules](usage.md) | `-rq/-op`, `-q/-rule/-ro`, HMM libraries, the rule language |
 | [The genome database](database.md) | `pre-gator-gc`, `.gatordb`, compressed genomes, `--update`, resuming a build |
 | [Outputs](outputs.md) | tables, figures, conservation, run reports |
+| [Networks and families](network.md) | GCF families, `network.html`, Cytoscape/Gephi files, `--truth` benchmark |
 | [Deduplication](deduplication.md) | speed options and what they change |
 | [HMM searches](hmm-search.md) | performance, reproducible E-values |
 | [Query overlap check](query-overlap.md) | queries that hit the same genes |

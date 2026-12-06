@@ -1,0 +1,285 @@
+"""Similarity network: reading results, families, labels, benchmark, files, page, gator-gc stage and gator-gc-network."""
+import json
+import os
+import re
+import tempfile
+import xml.etree.ElementTree as ET
+
+import numpy as np
+
+
+def _results(d, gfs, copies=None, queries=None, figures=()):
+    """A minimal gator-gc results folder. gfs: {(focal, window): score} with window names (no .gbff)."""
+    os.makedirs(os.path.join(d, "concatenated_scores"))
+    os.makedirs(os.path.join(d, "deduplication_data"))
+    os.makedirs(os.path.join(d, "windows_genbanks"))
+    os.makedirs(os.path.join(d, "gator_neighborhoods_plots"))
+    with open(os.path.join(d, "concatenated_scores", "concatenated_gfs.csv"), "w") as fh:
+        fh.write("Gator Focal Window,Gator Window,Gator Focal Score\n")
+        for (a, b), s in gfs.items():
+            fh.write(f"{a}.gbff,{b}.gbff,{s}\n")
+    with open(os.path.join(d, "deduplication_data", "unq_comp.tsv"), "w") as fh:
+        for rep, dups in (copies or {}).items():
+            fh.write(f"{rep}\t{rep}\n")
+            for x in dups:
+                fh.write(f"{x}\t{rep}\n")
+    with open(os.path.join(d, "windows_genbanks", "gator_hits.tsv"), "w") as fh:
+        fh.write("query_protein\tquery_type\twindow\n")
+        for w, qs in (queries or {}).items():
+            for q, t in qs.items():
+                fh.write(f"{q}\t{t}\t{w.split('--')[0].split('_')[1]}\n")
+    for w in figures:
+        open(os.path.join(d, "gator_neighborhoods_plots", f"{w}_neighborhoods.html"), "w").write("<html></html>")
+    return d
+
+
+A, B, C, D = "window_1--gA", "window_2--gB", "window_3--gC", "window_4--gD"
+
+
+def _four(d):
+    # A and B: one family (0.9 / 0.8); C close to them only at low cutoffs; D unrelated
+    s = {(x, x): 1.0 for x in (A, B, C, D)}
+    s.update({(A, B): 0.9, (B, A): 0.8, (A, C): 0.5, (C, A): 0.3, (B, C): 0.45, (C, B): 0.35, (A, D): 0.05, (D, A): 0.0})
+    return _results(d, s, copies={A: ["window_5--gA2", "window_6--gA3"]},
+                    queries={A: {"pigC": "req", "pigG": "req"}, B: {"pigC": "req", "pigG": "req", "pigE": "opt"},
+                             C: {"pigC": "req"}}, figures=[A, B])
+
+
+def _sim(net, x, y, field="sim"):
+    i, j = sorted((net.windows.index(x), net.windows.index(y)))
+    k = np.flatnonzero((net.a == i) & (net.b == j))
+    return float(getattr(net, field)[k[0]]) if len(k) else 0.0
+
+
+def test_scores_become_one_similarity_per_pair():
+    from gator_gc.analysis.network import load_results
+    with tempfile.TemporaryDirectory() as d:
+        _four(d)
+        mean, low, high = (load_results(d, s) for s in ("mean", "min", "max"))
+        everything = load_results(d, "mean", min_cutoff=0.01)
+    assert mean.windows == [A, B, C, D]                                           # by window number
+    assert np.isclose(_sim(mean, A, B), 0.85) and np.isclose(_sim(low, A, B), 0.8) and np.isclose(_sim(high, A, B), 0.9)
+    assert np.isclose(_sim(mean, A, B, "gab"), 0.9) and np.isclose(_sim(mean, A, B, "gba"), 0.8)   # directed scores kept
+    assert (mean.a < mean.b).all() and len(mean.sim) == 3                         # A-B, A-C, B-C; D links nothing >= 0.3
+    assert _sim(mean, A, D) == 0.0 and np.isclose(_sim(everything, A, D), 0.025)  # A-D (mean of 0.05 and 0) only below
+    assert mean.copies == {A: ["window_5--gA2", "window_6--gA3"]} and mean.size(0) == 3
+    assert mean.queries[B] == {"pigC": "req", "pigG": "req", "pigE": "opt"}
+
+
+def test_families_labels_and_representatives_follow_the_cutoff():
+    from gator_gc.analysis.network import average_linkage, describe, families_at, load_results
+    with tempfile.TemporaryDirectory() as d:
+        _four(d)
+        net = load_results(d)
+    merges = average_linkage(net.n, net.a, net.b, net.sim, 0.3)
+    at = {c: families_at(merges, net.n, c) for c in (0.3, 0.6, 0.9)}
+    ia, ib, ic, idd = (net.windows.index(x) for x in (A, B, C, D))
+    assert at[0.3][ia] == at[0.3][ib] == at[0.3][ic] != at[0.3][idd]             # average(A-C, B-C) = 0.4 >= 0.3
+    assert at[0.6][ia] == at[0.6][ib] != at[0.6][ic]                              # C leaves; A+B stay (0.85)
+    assert len(set(at[0.9])) == 4                                                 # nothing reaches 0.9 on average
+    assert at[0.6][ia] == 0                                                       # biggest family first
+    fams = describe(net, at[0.6])
+    f = fams[0]
+    assert sorted(f.members) == sorted([ia, ib]) and f.core == ["pigC", "pigG"] and f.variable == ["pigE"]
+    assert f.label == "F1: pigC+pigG" and f.windows_with_copies == 4 and np.isclose(f.mean_similarity, 0.85)
+    assert f.representative in (ia, ib) and f.unique_windows == 2
+
+
+def test_sparse_average_linkage_is_exactly_scipy():
+    """Same families as scipy's average linkage on the full matrix, at every cutoff >= the lowest one."""
+    from scipy.cluster.hierarchy import fcluster, linkage
+    from scipy.spatial.distance import squareform
+    from gator_gc.analysis.network import average_linkage, families_at
+    rng = np.random.default_rng(3)
+    for _ in range(40):
+        n = int(rng.integers(2, 80))
+        lab = rng.integers(0, int(rng.integers(1, 6)), n)
+        sim = rng.random((n, n)) * 0.35 + (lab[:, None] == lab[None, :]) * rng.random((n, n)) * 0.6
+        sim[rng.random((n, n)) < 0.4] = 0                                           # missing pairs
+        sim = np.triu(sim, 1)
+        sim = sim + sim.T
+        np.fill_diagonal(sim, 1)
+        d = 1 - sim
+        np.fill_diagonal(d, 0)
+        tree = linkage(squareform(d, checks=False), "average")
+        a, b = np.nonzero(np.triu(sim > 0, 1))
+        merges = average_linkage(n, a, b, sim[a, b], 0.3)
+        for c in (0.3, 0.45, 0.6):
+            ref, got = fcluster(tree, t=1 - c + 1e-9, criterion="distance"), families_at(merges, n, c)
+            pairs = {(int(x), int(y)) for x, y in zip(ref, got)}
+            assert len(pairs) == len(set(ref)) == len(set(got.tolist()))        # same partition, renamed
+
+
+def test_big_files_go_through_disk_partitions_with_the_same_pairs():
+    from gator_gc.analysis.network import load_results
+    rng = np.random.default_rng(0)
+    names = [f"window_{k}--g{k}" for k in range(1, 61)]
+    s = {(x, x): 1.0 for x in names}
+    for x in names:
+        for y in names:
+            if x != y and rng.random() < 0.5:
+                s[(x, y)] = round(float(rng.random()), 4)
+    with tempfile.TemporaryDirectory() as d:
+        _results(d, s)
+        mem = load_results(d, min_cutoff=0.2)
+        disk = load_results(d, min_cutoff=0.2, part_bytes=2000, tmp_dir=os.path.join(d, "tmp"))
+        assert not os.path.exists(os.path.join(d, "tmp"))                         # partitions removed
+    for k in ("a", "b", "sim", "gab", "gba"):
+        assert np.array_equal(getattr(mem, k), getattr(disk, k))
+
+
+def test_memory_budget_is_logged_and_still_gives_families(caplog):
+    import logging
+    from gator_gc.workflow.network import run_network
+    with tempfile.TemporaryDirectory() as d, caplog.at_level(logging.WARNING):
+        _four(d)
+        s = run_network(d, [0.3, 0.6], max_pairs=1)                                # far too small: approximate, not failed
+        assert s["exact_from"] > 0.3 and "approximate" in caplog.text
+        assert os.path.exists(os.path.join(d, "gator_network", "network.html"))
+
+
+def test_big_runs_draw_one_node_per_family():
+    from gator_gc.workflow.network import run_network
+    with tempfile.TemporaryDirectory() as d:
+        _four(d)
+        s = run_network(d, [0.3, 0.6], page_nodes=2)                               # 4 windows > 2: reduced view
+        out = os.path.join(d, "gator_network")
+        html = open(os.path.join(out, "network.html")).read()
+        data = json.loads(re.search(r"const D = (\{.*?\});\n", html, re.S).group(1))
+        nodes = open(os.path.join(out, "nodes.tsv")).read().splitlines()
+    assert s["view"]["level"] == 0.3 and s["view"]["groups"] == 2 and s["view"]["hidden"] == 0
+    assert len(data["nodes"]) == 2 and data["view"]["windows"] == 4
+    big = max(data["nodes"], key=lambda x: x["c"])
+    assert big["c"] == 5                                                           # A (+2 copies), B, C
+    assert len(nodes) == 5                                                         # the tables still list every window
+
+
+def test_benchmark_scores():
+    from gator_gc.analysis.network import benchmark
+    perfect = benchmark([0, 0, 1, 1, 2], ["x", "x", "y", "y", "z"])
+    assert perfect["ARI"] == 1.0 and perfect["V_measure"] == 1.0 and perfect["purity"] == 1.0
+    merged = benchmark([0, 0, 0, 0], ["x", "x", "y", "y"])                       # one family for two labels
+    assert merged["ARI"] == 0.0 and merged["completeness"] == 1.0 and merged["homogeneity"] == 0.0 and merged["purity"] == 0.5
+    split = benchmark([0, 1, 2, 3], ["x", "x", "y", "y"])                         # every window its own family
+    assert split["homogeneity"] == 1.0 and split["completeness"] == 0.5
+    assert benchmark([0, 0, 1], ["x", "", "y"])["windows"] == 2                   # unlabelled windows are left out
+    # by hand: contingency [[2, 1], [0, 2]]: pairs together in both = 2, rows 4, columns 4, all 10 -> expected 1.6,
+    # ARI = (2 - 1.6) / (4 - 1.6)
+    assert np.isclose(benchmark([0, 0, 0, 1, 1], ["a", "a", "b", "b", "b"])["ARI"], round(0.4 / 2.4, 4))
+
+
+def test_run_network_writes_files_page_and_benchmark():
+    from gator_gc.workflow.network import run_network
+    with tempfile.TemporaryDirectory() as d:
+        _four(d)
+        meta = os.path.join(d, "meta.tsv")
+        with open(meta, "w") as fh:                                                # genomes, with and without extension
+            fh.write("genome\tgenus\tfamily\ngA.gbff\tSerratia\tpig\ngB\tSerratia\tpig\ngC\tHahella\tpig\n"
+                     "gD\tStreptomyces\tother\ngA2\tSerratia\tpig\ngA3\tSerratia\tpig\n")
+        s = run_network(d, [0.6, 0.3], metadata=meta, label_by="genus", truth="family")
+        out = os.path.join(d, "gator_network")
+        files = sorted(os.listdir(out))
+        assert files == ["benchmark.tsv", "edges.tsv", "families_0.3.tsv", "families_0.6.tsv", "gator_gc_style.xml",
+                         "network.html", "network_0.3.cyjs", "network_0.3.graphml", "network_0.6.cyjs",
+                         "network_0.6.graphml", "nodes.tsv"]
+        assert s["families"] == {0.3: 1, 0.6: 1} and s["singletons"] == {0.3: 1, 0.6: 2} and s["best"] == 0.3
+        bench = open(os.path.join(out, "benchmark.tsv")).read().splitlines()
+        assert bench[0].startswith("cutoff\twindows") and bench[1].startswith("0.3\t6\t")      # 6 windows: copies count
+        fam6 = open(os.path.join(out, "families_0.6.tsv")).read().splitlines()
+        assert "F1: pigC+pigG [Serratia]" in fam6[1] and "\t2\t4\t" in fam6[1]
+        nodes = open(os.path.join(out, "nodes.tsv")).read().splitlines()
+        assert nodes[0].split("\t")[:5] == ["window", "genome", "copies", "identical_windows", "queries"] and "genus" in nodes[0]
+        row_a = next(r.split("\t") for r in nodes if r.startswith(A))
+        assert row_a[2] == "3" and row_a[3] == "window_5--gA2,window_6--gA3"
+        edges = open(os.path.join(out, "edges.tsv")).read().splitlines()
+        assert len(edges) - 1 == 3                                                 # A-B, A-C, B-C reach 0.3; D links nothing
+        g = ET.parse(os.path.join(out, "network_0.6.graphml")).getroot()
+        ns = {"g": "http://graphml.graphdrawing.org/xmlns"}
+        assert len(g.findall(".//g:node", ns)) == 4 and len(g.findall(".//g:edge", ns)) == 1
+        cy = json.load(open(os.path.join(out, "network_0.6.cyjs")))                # Cytoscape: annotated, laid out
+        node_a = next(n for n in cy["elements"]["nodes"] if n["data"]["id"] == A)
+        assert node_a["data"]["copies"] == 3 and node_a["data"]["meta_genus"] == "Serratia" and "x" in node_a["position"]
+        assert node_a["data"]["color"].startswith("#") and node_a["data"]["family_label"].startswith("F1: ")
+        assert len(cy["elements"]["edges"]) == 1 and cy["elements"]["edges"][0]["data"]["within_family"] is True
+        style = ET.parse(os.path.join(out, "gator_gc_style.xml")).getroot()
+        assert {m.get("attributeName") for m in style.iter("passthroughMapping")} >= {"color", "size", "display_label"}
+        html = open(os.path.join(out, "network.html")).read()
+        data = json.loads(re.search(r"const D = (\{.*?\});\n", html, re.S).group(1))
+        assert data["cutoffs"] == [0.3, 0.6] and data["start"] == 0 and len(data["nodes"]) == 4
+        assert data["nodes"][0]["l"] == "../gator_neighborhoods_plots/window_1--gA_neighborhoods.html"
+        assert data["nodes"][2]["l"] == ""                                         # no figure for C
+        assert data["meta"] == ["genus", "family"] and data["bench"][0]["best"] is True
+        assert 'id="svg"' in html and "function exportSVG" in html                 # SVG export button
+        assert "http" not in re.sub(r"https?://graphml[^\"]*|xmlns=\"[^\"]*\"", "", html)   # works offline
+
+
+def test_gator_gc_network_command_and_errors():
+    from gator_gc import network_cli
+    with tempfile.TemporaryDirectory() as d:
+        _four(d)
+        out = os.path.join(d, "net2")
+        assert network_cli.main([d, "-c", "0.4", "-s", "min", "-o", out]) == 0
+        assert os.path.exists(os.path.join(out, "network_0.4.graphml"))
+        assert network_cli.main([d, "--truth", "family"]) == 1                    # no metadata: a clear error
+        assert network_cli.main([os.path.join(d, "nothing")]) == 1
+        assert network_cli.main([d, "-c", "1.5"]) == 1
+
+
+def test_gator_gc_runs_the_network_stage_last():
+    import types
+    from gator_gc.core.config import GatorConfig
+    from gator_gc.workflow import pipeline
+    with tempfile.TemporaryDirectory() as d:
+        _four(d)
+        cfg = GatorConfig(db_dir="x", output_dir=d)
+        p = types.SimpleNamespace(cfg=cfg)
+        pipeline.GatorPipeline.make_network(p)
+        assert os.path.exists(os.path.join(d, "gator_network", "network.html"))
+        cfg2 = GatorConfig(db_dir="x", output_dir=os.path.join(d, "other"), no_network=True)
+        pipeline.GatorPipeline.make_network(types.SimpleNamespace(cfg=cfg2))
+        assert not os.path.exists(os.path.join(d, "other", "gator_network"))
+        from gator_gc.workflow import network as wn
+        keep = wn.load_results
+
+        def no_memory(*a, **k):
+            raise MemoryError
+        wn.load_results = no_memory                                               # a network problem: skipped, not failed
+        try:
+            pipeline.GatorPipeline.make_network(types.SimpleNamespace(cfg=GatorConfig(db_dir="x", output_dir=d)))
+        finally:
+            wn.load_results = keep
+    src = open(pipeline.__file__).read()
+    assert src.index('("figures", self.make_figures)') < src.index('("network", self.make_network)')
+
+
+def _block_net(sim, groups=None):
+    from gator_gc.analysis.network import Network
+    a, b = np.nonzero(np.triu(sim > 0, 1))
+    return Network([f"window_{k + 1}--g" for k in range(len(sim))], a.astype(np.int32), b.astype(np.int32),
+                   sim[a, b].astype(np.float32), sim[a, b].astype(np.float32), sim[a, b].astype(np.float32))
+
+
+def test_layouts_keep_families_apart_put_related_ones_close_and_are_reproducible():
+    from gator_gc.analysis.network_layout import layouts
+    # four families of 4: A and B are related (0.35 across), C and D are unrelated to anything
+    n = 16
+    sim = np.full((n, n), 0.02)
+    groups = np.repeat(np.arange(4), 4)
+    for g in range(4):
+        sim[g * 4:(g + 1) * 4, g * 4:(g + 1) * 4] = 0.9
+    sim[0:4, 4:8] = sim[4:8, 0:4] = 0.35
+    np.fill_diagonal(sim, 1)
+    net = _block_net(sim, groups)
+    (p1, rows1), (p2, rows2) = layouts(net, groups, 0.3), layouts(net, groups, 0.3)
+    assert np.allclose(p1, p2) and np.allclose(rows1, rows2)                       # reproducible
+    for p in (p1, rows1):
+        c = np.array([p[groups == g].mean(axis=0) for g in range(4)])
+        r = np.array([max(np.linalg.norm(p[groups == g] - c[g], axis=1).max(), 0.6) for g in range(4)])
+        for x in range(4):
+            for y in range(x + 1, 4):
+                assert np.linalg.norm(c[x] - c[y]) >= r[x] + r[y]                 # no two families overlap
+    c = np.array([p1[groups == g].mean(axis=0) for g in range(4)])
+    d = lambda x, y: np.linalg.norm(c[x] - c[y])                                   # noqa: E731
+    assert d(0, 1) < min(d(0, 2), d(0, 3), d(1, 2), d(1, 3))                       # related families sit together
+    fast, _ = layouts(net, groups, 0.3, fast=True)                                 # spirals: also apart
+    assert np.isfinite(fast).all()

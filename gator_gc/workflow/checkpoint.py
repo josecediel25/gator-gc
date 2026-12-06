@@ -19,7 +19,8 @@ log = logging.getLogger(__name__)
 FORMAT = "2"
 # options that do not change the data computed before the figures (or are paths derived from the output directory)
 _IGNORED = {"output_dir", "threads", "verbose", "keep_tmp", "command_line", "resume", "dry_run",
-            "no_conservation_figs", "max_neighbors", "max_heatmap", "genomes", "force"}
+            "no_conservation_figs", "max_neighbors", "max_heatmap", "genomes", "force",
+            "no_network", "network_cutoffs", "network_metadata", "network_max_pairs"}
 
 
 # options that only affect what happens AFTER the searches (windows, scoring, deduplication, outputs)
