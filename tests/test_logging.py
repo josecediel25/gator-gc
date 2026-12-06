@@ -258,6 +258,9 @@ def test_diamond_progress_lines_drive_a_step_callback():
     from gator_gc.core.exceptions import ExternalToolError
     assert parse_diamond_step("Processing query block 1, reference block 1/1, shape 2/2, index chunk 3/4.") == (1, 6, 8)
     assert parse_diamond_step("Processing query block 2, reference block 1/3, shape 1/2, index chunk 1/4.") == (2, 0, 24)
+    # DIAMOND 2.2 query-indexed mode prints no index chunk (the bar stayed empty before this was handled)
+    assert parse_diamond_step("Processing query block 1, reference block 3/41, shape 2/2.") == (1, 5, 82)
+    assert parse_diamond_step("Processing query block 1, reference block 1/41, shape 1/2.") == (1, 0, 82)
     assert parse_diamond_step("Building reference seed array...  [0.013s]") is None
     with tempfile.TemporaryDirectory() as d:
         script = os.path.join(d, "diamond")

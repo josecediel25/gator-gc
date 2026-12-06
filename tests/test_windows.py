@@ -342,7 +342,7 @@ def test_hit_statistics_identity_cover_evalue_for_protein_and_hmm_hits():
 
     # ---- the table: protein and HMM hits, NA where a statistic does not apply (NRPS/PKS-class hits)
     class FakeDB:
-        def cds_lookup(self, ids):
+        def cds_lookup(self, ids, **kw):
             return {i: (f"G{i}.gbk", "c1", 100 * i, 100 * i + 50, f"tag{i}") for i in ids}
     q.proteins["nrps"] = QueryProtein("nrps", "req", "MK", is_nrps=True); q.proteins["nrps"].hits = {3}
     by_contig, _ = group_hits_by_contig(q, "req", FakeDB())

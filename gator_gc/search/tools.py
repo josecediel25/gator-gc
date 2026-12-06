@@ -34,18 +34,19 @@ def _run(cmd: List[str], stdout=None) -> None:
         ) from e
 
 
-_STEP = re.compile(r"Processing query block (\d+), reference block (\d+)/(\d+), shape (\d+)/(\d+), index chunk (\d+)/(\d+)")
+_STEP = re.compile(r"Processing query block (\d+), reference block (\d+)/(\d+), shape (\d+)/(\d+)"
+                   r"(?:, index chunk (\d+)/(\d+))?")              # no index chunks in some modes (e.g. query-indexed)
 
 
 def parse_diamond_step(line: str) -> Optional[Tuple[int, int, int]]:
     """``(query block, steps finished, steps in this query block)`` from a DIAMOND progress line, else None.
 
     A step is one (reference block, shape, index chunk) combination; chunks are the innermost loop, then shapes, then
-    reference blocks. The line is printed when a step starts, so the steps *finished* are the current index minus one."""
+    reference blocks. Some modes (e.g. DIAMOND 2.2's query-indexed search) print no index chunk: then it counts as 1/1. The line is printed when a step starts, so the steps *finished* are the current index minus one."""
     m = _STEP.search(line)
     if not m:
         return None
-    q, r, R, sh, S, c, C = (int(x) for x in m.groups())
+    q, r, R, sh, S, c, C = (int(x) if x is not None else 1 for x in m.groups())
     if min(R, S, C) < 1:
         return None
     index = ((r - 1) * S + (sh - 1)) * C + c
@@ -123,7 +124,7 @@ class Diamond:
         """``columns`` (e.g. ("qseqid", "sseqid")) trims the tabular output to what the caller parses:
         far smaller files and much faster parsing than the 12 default columns."""
         cmd = [diamond_command(), "blastp", "-q", query, "-d", db, "-o", out] + ([] if on_step else ["--quiet"]) + [
-               "--threads", str(self.threads), "-k", str(self.max_targets), "-b", str(self.block_size)]
+               "--threads", str(self.threads), "-k", str(self.max_targets) if self.max_targets < 10 ** 15 else "0", "-b", str(self.block_size)]
         if columns:
             cmd += ["--outfmt", "6", *columns]
         if dbsize:                                   # several shards: same effective database size => same E-values

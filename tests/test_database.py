@@ -61,6 +61,8 @@ def test_pre_gator_store_writes_integer_headers_matching_the_index():
         assert open(faa_path).read() == ">1\nMKV\n>3\nMRR\n"           # ids are global and consecutive (t2 consumed id 2)
         assert r.cds_lookup([1, 2, 3]) == {1: ("A.gbk", "c1", 0, 90, "t1"), 2: ("A.gbk", "c1", 100, 190, "t2"),
                                            3: ("B.gbk", "c9", 5, 95, "u1")}
+        # many hits: read by several connections at once, same answer
+        assert r.cds_lookup([1, 2, 3], chunk=1, threads=3, min_parallel=0) == r.cds_lookup([1, 2, 3])
 
 
 def test_compressed_genbank_read_on_the_fly_with_uncompressed_offsets():

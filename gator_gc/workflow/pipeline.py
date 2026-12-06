@@ -483,8 +483,8 @@ class GatorPipeline:
         self.write_parameters()                     # early: the file exists even if no window matches the rule
         for name in sorted(self.rule.terms):
             log.info("  %-30s %d genome hits", name, len(self.queries.proteins[name].hits))
-        self.req_hits, _ = group_hits_by_contig(self.queries, "req", self.db)
-        self.opt_hits, _ = group_hits_by_contig(self.queries, "opt", self.db)
+        self.req_hits, _ = group_hits_by_contig(self.queries, "req", self.db, self.cfg.threads)
+        self.opt_hits, _ = group_hits_by_contig(self.queries, "opt", self.db, self.cfg.threads)
         self.final_windows = WindowFinder(self.cfg.required_distance_kb * KB, self.rule).find(self.req_hits)
 
     def write_parameters(self) -> None:

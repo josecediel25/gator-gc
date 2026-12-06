@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import sqlite3
+import sys
 import time
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
@@ -427,18 +428,50 @@ class GatorDB:
                                        "AND translation IS NOT NULL AND translation != ''", (first_id,)).fetchone()
         return n, residues
 
-    def cds_lookup(self, ids: Iterable[int], chunk: int = 900) -> Dict[int, Tuple[str, str, int, int, str]]:
-        """id -> (genome name, contig name, start, end, locus_tag) for DIAMOND/HMM hit ids (primary-key lookups)."""
+    _LOOKUP_SQL = ("SELECT d.id,g.name,c.name,d.start_pos,d.end_pos,d.locus FROM cds d "
+                   "JOIN contig c ON c.id=d.contig_id JOIN genome g ON g.id=c.genome_id WHERE d.id IN ({})")
+
+    def cds_lookup(self, ids: Iterable[int], chunk: int = 900, threads: int = 1,
+                   min_parallel: int = 20_000) -> Dict[int, Tuple[str, str, int, int, str]]:
+        """id -> (genome name, contig name, start, end, locus_tag) for DIAMOND/HMM hit ids (primary-key lookups).
+
+        Hits of a common query are spread over the whole database, so each is about one random disk read. With many ids
+        they are read by ``threads`` read-only connections at once (SQLite releases the GIL while it reads; SSDs serve
+        parallel random reads far faster than one at a time), with a progress bar."""
         ids = list(ids)
+        parts = [ids[i:i + chunk] for i in range(0, len(ids), chunk)]
         out: Dict[int, Tuple[str, str, int, int, str]] = {}
-        for i in range(0, len(ids), chunk):
-            part = ids[i:i + chunk]
-            marks = ",".join("?" * len(part))
-            for r in self.con.execute(
-                    "SELECT d.id,g.name,c.name,d.start_pos,d.end_pos,d.locus FROM cds d "
-                    "JOIN contig c ON c.id=d.contig_id JOIN genome g ON g.id=c.genome_id "
-                    f"WHERE d.id IN ({marks})", part):
-                out[r[0]] = r[1:]
+        if threads <= 1 or len(ids) < min_parallel or self.path is None:
+            for part in parts:
+                for r in self.con.execute(self._LOOKUP_SQL.format(",".join("?" * len(part))), part):
+                    out[r[0]] = r[1:]
+            return out
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        from ..core.log import Progress
+        local, cons = threading.local(), []
+        uri = f"{Path(self.path).resolve().as_uri()}?mode=ro"
+
+        def work(part):
+            con = getattr(local, "con", None)
+            if con is None:
+                con = local.con = sqlite3.connect(uri, uri=True, timeout=120, check_same_thread=False)
+                cons.append(con)
+            return con.execute(self._LOOKUP_SQL.format(",".join("?" * len(part))), part).fetchall()
+        bar = Progress("Locating hits", len(ids), "hits")
+        done = 0
+        try:
+            with ThreadPoolExecutor(max_workers=min(threads, 32)) as ex:
+                for part, rows in zip(parts, ex.map(work, parts)):
+                    for r in rows:
+                        out[r[0]] = r[1:]
+                    done += len(part)
+                    bar.set(done)
+        finally:
+            bar.close(summary=sys.exc_info()[0] is None)
+            for con in cons:
+                con.close()
         return out
 
     def translations(self, ids: Iterable[int], chunk: int = 900) -> Dict[int, str]:

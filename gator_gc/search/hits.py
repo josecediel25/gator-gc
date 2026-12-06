@@ -15,11 +15,12 @@ from .rules import Rule
 log = logging.getLogger(__name__)
 
 
-def group_hits_by_contig(queries: QuerySet, query_type: str, db: GatorDB) -> Tuple[Dict[str, List[Hit]], Set[str]]:
+def group_hits_by_contig(queries: QuerySet, query_type: str, db: GatorDB,
+                         threads: int = 1) -> Tuple[Dict[str, List[Hit]], Set[str]]:
     """Group every hit of the 'req' (or 'opt') queries by ``<genome file>|-|<contig>``.
     Hit ids are integers; coordinates / locus / genome / contig come from the .gatordb in batched key lookups."""
     wanted = list(queries.of_type(query_type))
-    info = db.cds_lookup(sorted({i for q in wanted for i in q.hits}))
+    info = db.cds_lookup(sorted({i for q in wanted for i in q.hits}), threads=threads)
     by_contig: Dict[str, List[Hit]] = {}
     proteins: Set[str] = set()
     for q in wanted:
