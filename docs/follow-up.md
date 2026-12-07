@@ -43,7 +43,17 @@ want a specific set and order:
 ```bash
 gator-gc-neighborhoods results -w window_12 window_3 window_40 -n figure2
 gator-gc-neighborhoods results -w my_order.txt -n figure2      # one window per line ('#' comments; TSV: first column)
+gator-gc-neighborhoods results -w F1 -c 0.5                    # a whole network family
+gator-gc-neighborhoods results -w F1 -c 0.5 --with-grouped     # ... and the windows grouped under each member
 ```
+
+* **A network family** (`F1`, as in the network page and `gator_network/families_<cutoff>.tsv`) becomes its
+  representative, then its other members, best focal score from the representative first (the members file's order
+  where the run has no score for a pair). `-c` chooses the cutoff (default 0.5 if the network has it); `--network DIR`
+  reads another network folder, e.g. one made with `gator-gc-network -o`. `--with-grouped` adds, after each member, the
+  windows grouped under it in the deduplication. Families and windows can be mixed: `-w F1 window_40`. The figure is
+  named `F1_0.5.html` unless `-n` is given. Family labels you edited in the browser are not read; the family numbers
+  are the run's.
 
 * Windows can be given as `window_12`, `12` or the full name; any windows of the run, including those removed as
   duplicates.

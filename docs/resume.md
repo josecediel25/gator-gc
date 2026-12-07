@@ -7,7 +7,13 @@ deduplication, the state is saved to `<output>/checkpoint/`. If the run stops fo
 SAME command (same `-o`) and it continues after the last finished stage.
 
 - Checkpoints are used only if the parameters that affect results, the contents of the query/HMM files and the
-  database are unchanged; otherwise the run starts over (and says so). Figure options (`-nc`, `--max-neighbors`,
+  database are unchanged (what changed decides which stages are redone, see below); a directory whose run used other
+  query files, thresholds or database is refused, with the reason.
+- **Updating gator-gc between attempts** makes a run's checkpoints unusable, because they hold the old version's
+  internal data: the run is refused with a message that says so, and starts again in a new `-o` (or after deleting the
+  old one). Updates that only change how figures, pages and reports are drawn (`output/plotting.py`,
+  `heatmap_html.py`, `network_html.py`, `network_files.py`, `report.py`) don't count: the run resumes, and
+  `--resume --force` redraws the figures with the new code. Figure options (`-nc`, `--max-neighbors`,
   ...) and `-t` may change freely between attempts.
 - `<output>/tmp` is kept while a `--resume` run is unfinished and removed when it succeeds.
 - **Change the rule or the windows without searching again.** A successful `--resume` run keeps the saved search
@@ -25,8 +31,8 @@ SAME command (same `-o`) and it continues after the last finished stage.
   deduplication, scores and figures; `-rule` (same or fewer names), `-rd` or `-we` rebuilds the windows
   from the saved search. The outputs of the redone stages are deleted first, so old and new never mix. Without
   `--resume` nothing is kept. To free the space, delete `<output>/checkpoint` and `<output>/tmp`.
-- **A run stopped by `--max-unique`** (too many distinct windows, see [deduplication](deduplication.md)) keeps its
-  windows checkpoint. Add `--max-unique 0` to the same command to go on: the deduplication starts right away.
+- **Changing `--dedup-cutoff`, `--scoring`, `--diamond-cluster-above`, `--network-neighbors` or `--gfs-floor`** with `--resume`
+  redoes the deduplication and everything after it; the searches and windows are reused.
 - **`--stop-after windows`** finishes after building the windows (hits, `windows.tsv`, and `-wgbff all` if asked). The
   same command with `--resume` and without `--stop-after` later continues from the saved windows.
 - Granularity is the stage: a stop in the middle of the DIAMOND search or of the deduplication repeats that stage.

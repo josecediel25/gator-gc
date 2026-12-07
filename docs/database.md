@@ -38,7 +38,7 @@ FASTA offsets most of that.
 
 ## Compact protein ids + trimmed DIAMOND output (speed/memory/disk)
 
-**Headers are now integers.** Every CDS gets an integer id when `pre-gator-gc` indexes it; that id is the primary key of
+**Integer headers.** Every CDS gets an integer id when `pre-gator-gc` indexes it; that id is the primary key of
 the `.gatordb` `cds` table AND the protein name in the FASTA/`.dmnd` (`>123456`). Locus tag, genome, contig and coordinates
 are looked up in the index only for the (few) proteins that actually hit. All-vs-all window headers are `>window|cds_id`
 (`>12|123456789`).
@@ -52,15 +52,11 @@ are looked up in the index only for the (few) proteins that actually hit. All-vs
 Python-side, hit sets hold ints (~28 bytes) instead of 100-char strings (~150 bytes), so hit memory drops several-fold.
 Outputs (`gator_hits.tsv`, window names, locus names in tables and figures) are unchanged: names are rebuilt from the index.
 
-**DIAMOND writes only what is parsed.** Query search: `--outfmt 6 qseqid sseqid`. All-vs-all: two columns, or seven
-(`qseqid sseqid qstart qend sstart send bitscore`) when neighborhood figures need links, instead of the 12 default columns.
-Smaller files, faster writing and parsing.
+**DIAMOND writes only what is read.** Query search: `qseqid sseqid pident qcovhsp evalue bitscore` (the hit
+statistics). All-vs-all: `qseqid sseqid qstart qend sstart send bitscore pident` (the figures' links). Not the 12 default
+columns: smaller files, faster to write and parse.
 
-**Stage timers.** Every stage logs its time and a summary table is printed at the end of both tools; each deduplication round
-logs `[DIAMOND x s, parse+score y s]`. Use these on your real data to see what dominates before optimizing further.
-
-**Breaking change:** `.gatordb` schema is now 2. Databases from the previous build (long headers) are rejected with a
-"rebuild with pre-gator-gc" message.
+**Stage timers.** Every stage logs its time, and a summary table is printed at the end of both tools.
 
 ## Identical proteins are searched once
 
@@ -110,6 +106,32 @@ its representative) and `rep_copies` (each representative -> the size of its gro
 `sqlite3 my_database/my_database.gatordb "SELECT COUNT(*) FROM dup"`. `pre-gator-gc --no-protein-dedup`
 builds a database without them (every protein is searched); databases built before this feature work as before. An
 `--update` groups its new proteins among themselves (not with the proteins already in the database).
+
+## Example: AllTheBacteria + MIBiG 4 (1.9 million genomes)
+
+One build from scratch with default settings on 88 threads:
+`pre-gator-gc -g <AllTheBacteria GenBank folder> <MIBiG 4 GenBank folder> -o allbac_mibig4_db_dedup -b 10000 --resume`.
+
+| | |
+|---|---|
+| Genome files | 1,935,448 indexed, 0 skipped |
+| Proteins (CDS with a translation) | 7,587,958,836 (2.29 × 10¹² residues) |
+| Identical copies, not searched | 7,333,872,878 (96.7%) |
+| Distinct proteins searched and in the DIAMOND database | 254,085,958 (30x fewer) |
+| NRPS/PKS proteins | 5,342,067 |
+| `.dmnd` / `.gatordb` | 81.7 GB / 2.8 TB |
+
+| Stage | Time |
+|---|---|
+| Index the genomes | 12.54 h |
+| Group identical proteins | 3.75 h |
+| NRPS/PKS search (254 M proteins), with `diamond makedb` alongside (3.11 h) | 3.30 h |
+| Final indexes and statistics | 2.74 h |
+| **Total** | **22.3 h** |
+
+Indexing is limited by the single SQLite writer about as much as by parsing (the build's DEBUG line: 20,805 s waiting
+for parsers, 22,716 s storing, 1,550 s committing). This database is the one behind the
+[integrase example](scaling.md#example-an-integrase-across-19-million-genomes).
 
 ## Order of a build
 

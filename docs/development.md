@@ -72,5 +72,5 @@ started by an older one (it starts over and says so).
 
 ## README GIF and macOS CI
 
-`tools/record_hover_gif.py` records the hover GIF of a result figure (`python tools/record_hover_gif.py <figure>.html -o images/hover_demo.gif`, needs `playwright` and `pillow`).
+`tools/record_hover_gif.py` records the hover GIF of a result figure (`python tools/record_hover_gif.py <figure>.html -o images/hover_demo.gif`, used in `docs/outputs.md`), and `tools/record_network_gif.py` the README's network GIF (`python tools/record_network_gif.py <results> -o images/network_demo.gif`: hover, cutoff, node shape, a family's colour, then a node's neighborhood figure). Both need `playwright` and `pillow`.
 `tests.yml` (Linux, the badge) runs on every push; `macos.yml` runs on tags, weekly and by hand, because GitHub's macOS runners are often unavailable.

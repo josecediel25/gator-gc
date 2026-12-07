@@ -17,8 +17,11 @@ What a run writes, how to read it, and how to keep figures manageable on big dat
 | `gator_neighborhoods_plots/` | for each focal window, all windows ordered by score (most similar first), flipped to the focal orientation, with homology links (interactive HTML) |
 | `gator_network/` | similarity network and gene cluster families: `network.html`, node/edge/family tables, Cytoscape (`.cyjs` + style) and GraphML files; one node per family above 20,000 windows; see [network.md](network.md) |
 | `gator_gc.log`, `run_parameters.txt` | the full process log and the record of the run |
+| `concatenated_scores/query_baseline.tsv` | each unique window's query baseline: the score any window gets from its query genes alone ([network](network.md#scores-above-the-query-baseline---gfs-baseline-subtract-gator-gc-network--b-subtract)). With `--gfs-baseline subtract`, the run's scores are the rescaled ones and `concatenated_gfs.csv` keeps the v1 score in a 4th column |
+| `concatenated_scores/neighbor_pairs.npz` | protein-family scoring only (very large runs, [scaling](scaling.md)), instead of `concatenated_gfs.csv`: each unique window's best neighbours, two window numbers and both scores per pair |
+| `gator_conservation_tables/conservation_all_unique_windows.csv` | protein-family scoring only: the conservation of every unique window in one table |
 
-A run with `--stop-after windows`, or one stopped by `--max-unique`, has only `windows_genbanks/`, the settings,
+A run with `--stop-after windows` has only `windows_genbanks/`, the settings,
 the log and `run_parameters.txt` (and the window GenBank files with `-wgbff all`).
 
 <img src="../images/clustermap_gfs.svg">
@@ -26,6 +29,11 @@ the log and `run_parameters.txt` (and the window GenBank files with `-wgbff all`
 Heatmap of the focal scores of the example (exported with the SVG button of `concatenated_scores/clustermap_gfs.html`). Genes in the figures are coloured by role: required (purple), optional (orange), other (green); red edges mark contig edges; transparency shows conservation among windows.
 
 ## Hit statistics in `gator_hits.tsv`
+
+`gator_hits.tsv` has one row per query hit on a gene. A gene hit by several queries (e.g. one matching
+`cds(DUF4135 and LANC_like)`) has one row each. The figures' tooltips and feature table list every query's identity,
+cover and E-value, `;`-separated in the order of the `query` column. `-` marks values that don't exist: HMM hits have
+no % identity (only protein-vs-protein alignments do), and NRPS/PKS domain hits have neither.
 
 `gator_hits.tsv` lists the hits in genomes that could hold a window under the rule. With a rule that has a rare
 required part, hits in the other genomes are never located, so they are not listed (see the
@@ -45,12 +53,15 @@ cached with their statistics (cache format v2: caches from earlier versions are 
 
 ## Figures at scale
 
-- `--max-neighbors N` (default 0 = all): a neighborhood figure shows the focal window plus its N best-scoring
-  neighbors; the score tables still list every window. Set N to limit it.
+- **Windows shown** (menu above each neighborhood figure): the focal window and its 5 best neighbours when it opens;
+  10, 20 or all from the menu. The hidden tracks' links go too, the colour bar and scale bar move up, the features
+  table shows the same windows, and Download PNG/SVG save what is shown. Figures made with `gator-gc-neighborhoods`
+  open on every window you chose.
+- `--max-neighbors N` (default 0 = all): a neighborhood figure is drawn with the focal window plus its N best-scoring
+  neighbors only (smaller files for very large runs); the score tables still list every window.
   Every unique window gets its own neighborhood figure containing ALL unique windows: best GFS first, windows that
   share no alignable gene with the focal (GFS 0) last.
-- `--max-heatmap N` (default 4000): the clustered heatmap is skipped above N unique windows. Measured on this
-  machine type: 2,000 windows give a 11 MB page that opens in about 1 s; 4,000 give 43 MB, about 4 s, and ~0.8 GB of
+- `--max-heatmap N` (default 4000): the clustered heatmap is skipped above N unique windows. Measured: 2,000 windows give a 11 MB page that opens in about 1 s; 4,000 give 43 MB, about 4 s, and ~0.8 GB of
   browser memory, and their clustering takes about 50 s. For bigger runs use the network (`gator_network/`).
 - `concatenated_scores/clustermap_gfs.html`: the interactive heatmap (complete linkage on the score profiles): hover a cell for the
   score in both directions, scroll to zoom, find a window, export PNG, SVG or the matrix as CSV. The SVG export draws
@@ -64,6 +75,8 @@ cached with their statistics (cache format v2: caches from earlier versions are 
   table, copy FASTA); there is no SVG for them (export from the HTML).
 
 ### Inside an HTML figure
+
+<img src="../images/hover_demo.gif" alt="Hovering genes in an interactive GATOR-GC neighborhood figure">
 
 - **Hover a gene** for its location, length, locus tag (`protein_id`), product, role, query, hit statistics, NRPS/PKS
   domains, conservation and contig edge. **Hover a homology link** for the two genes it joins and their identity.

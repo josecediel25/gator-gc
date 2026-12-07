@@ -9,6 +9,7 @@
 | [After a run](follow-up.md) | `gator-gc-genbanks`, `gator-gc-neighborhoods` (custom order), `gator-gc-network` on finished results |
 | [Networks and families](network.md) | GCF families, `network.html`, Cytoscape/Gephi files, `--truth` benchmark |
 | [Deduplication](deduplication.md) | speed options and what they change |
+| [Very large runs](scaling.md) | protein-family scoring above `--diamond-cluster-above`: how it works, what differs from 1.x, measured cost |
 | [HMM searches](hmm-search.md) | performance, reproducible E-values |
 | [Query overlap check](query-overlap.md) | queries that hit the same genes |
 | [Resuming and re-running](resume.md) | `--resume`, trying other rules without searching again, reading the log |

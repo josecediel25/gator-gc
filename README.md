@@ -9,9 +9,10 @@
 **Give it the genes of a cluster; it finds every matching region in your genomes and scores how similar the regions are.**
 Built for gene clusters of any kind (biosynthetic, defence, metabolic) across thousands of genomes.
 
-<img src="images/hover_demo.gif" alt="Hovering genes in an interactive GATOR-GC neighborhood figure">
+<img src="images/network_demo.gif" alt="The interactive GATOR-GC network: hovering a window, changing the family cutoff, node shape and a family's colour, then opening a window's neighborhood figure and hovering its genes">
 
-*Interactive result: hover a gene for its annotation; zoom, filter and follow homology links.*
+*Interactive results: the gene cluster network (families at several cutoffs, colours and labels you can edit); click a
+window to open its neighborhood figure, then hover a gene for its annotation and follow homology links.*
 
 Paper: [Targeted genome mining with GATOR-GC maps the evolutionary landscape of biosynthetic diversity](https://doi.org/10.1093/nar/gkaf606) (Nucleic Acids Research, 2025). Originally developed by José Cediel-Becerra in the Chevrette Lab, University of Florida. Refactored and maintained by José Cediel-Becerra.
 
@@ -97,9 +98,9 @@ Rules use antiSMASH-style syntax (`and`, `or`, `xor`, `not`, parentheses) plus `
 | DIAMOND | `-t` threads, `-qc` cover, `-idt` identity, `-us` ultra-sensitive, `-bs` block size, `-k` max targets |
 | HMM | `-e` NRPS/PKS E-value, `-he` custom HMM E-value |
 | Windows | `-rd` max distance between required genes, `-we` extension, `-qo` query-overlap check |
-| Deduplication | `--dedup-exact`, `--dedup-batch`, `--dedup-method`, `--max-unique` ([details](docs/deduplication.md)) |
+| Deduplication | `--dedup-cutoff`, `--gfs-baseline`, `--dedup-exact`, `--dedup-batch`, `--dedup-method`, `--scoring`, `--diamond-cluster-above` ([details](docs/deduplication.md)) |
 | Output | `-o`, `-cp`, `-nc`, `-nn`, `--max-neighbors`, `--max-heatmap`, `--score-tables`, `-wgbff unique\|all`, `--keep-tmp` |
-| Network | `--no-network`, `--network-cutoffs`, `--network-max-pairs`, `--network-metadata` ([details](docs/network.md)) |
+| Network | `--no-network`, `--network-cutoffs`, `--network-max-pairs`, `--network-metadata`, `--network-linkage`, `--network-neighbors`, `--gfs-floor` ([details](docs/network.md)) |
 | Run control | `-n` dry run, `--stop-after windows`, `--resume`, `--force`, `-v` ([resuming](docs/resume.md)) |
 
 Anything skipped in the run can be made later from the results folder, without searching again
@@ -109,15 +110,17 @@ Anything skipped in the run can be made later from the results folder, without s
 gator-gc-genbanks results unique                       # window GenBank files (-wgbff)
 gator-gc-network results -c 0.4 0.6                    # network with other cutoffs (--no-network)
 gator-gc-neighborhoods results -w 12 3 40 -n figure2   # chosen windows, in your order
+gator-gc-neighborhoods results -w F1 -c 0.5            # a network family: representative, then members
 ```
 
 Very large searches (a gene found in most genomes, such as an integrase) can give hundreds of thousands of distinct
-windows. Comparing them all would take days, so above `--max-unique` (100,000 distinct windows) the run stops after
-building the windows, estimates the size of the score table from a sample, and says how to go on ([why](docs/deduplication.md#when-there-are-too-many-distinct-windows---max-unique)).
+windows. Above `--diamond-cluster-above` (100,000 windows of distinct protein content) the run scores windows by protein families instead of
+aligning each against all, so memory and output grow with the number of windows, not its square
+([how, and how it differs from 1.x](docs/scaling.md)). `--dedup-cutoff 0.95` also groups near-identical windows.
 
 ## Example
 
-An example with the prodigiosin enzymes (required and optional proteins) and ten genomes from *Streptomyces*, *Serratia*, *Pseudoalteromonas* and *Hahella* is in `example/`:
+An example with the prodigiosin enzymes and ten genomes from *Streptomyces*, *Serratia*, *Pseudoalteromonas* and *Hahella* (a few minutes):
 
 ```bash
 bash example/run_example.sh
@@ -126,14 +129,11 @@ pre-gator-gc -g example/genomes/ -o output_name_gator_databases
 gator-gc -rq example/proteins/req.faa -op example/proteins/opt.faa -d output_name_gator_databases/ -o results
 ```
 
-Six putative regions containing the required genes (pigC, pigG and pigI) are found, within the default maximum distance of 86 kb between them (`-rd`) and extended by 10 kb (`-we`).
-Every output file is described in [docs/outputs.md](docs/outputs.md), with the heatmap of focal scores. The HTML figures are in `example/results/gator_conservation_plots/` and `example/results/gator_neighborhoods_plots/`: open them in a browser.
-
 ## Documentation
 
 [Installation](docs/installation.md) · [Queries and rules](docs/usage.md) · [Genome database](docs/database.md) · [Outputs](docs/outputs.md) ·
 [Networks and families](docs/network.md) · [Deduplication](docs/deduplication.md) · [HMM searches](docs/hmm-search.md) · [Query overlap](docs/query-overlap.md) ·
-[Resuming and re-running](docs/resume.md) · [After a run](docs/follow-up.md) · [Migrating from 1.x](docs/migrating-from-1.x.md) · [Development](docs/development.md)
+[Resuming and re-running](docs/resume.md) · [Very large runs](docs/scaling.md) · [After a run](docs/follow-up.md) · [Migrating from 1.x](docs/migrating-from-1.x.md) · [Development](docs/development.md)
 
 ## Troubleshooting
 

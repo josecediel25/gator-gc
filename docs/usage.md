@@ -48,15 +48,18 @@ locating 36 million hits took 1.2 h. Most of those hits can never be in a window
 rare.
 
 So before locating anything, `gator-gc` finds each hit's genome from its protein id alone. Proteins are numbered
-genome by genome, so this takes two index scans and about 2 minutes on a 254-million-protein database (measured: 9.8 s
-per 20 million proteins). It then checks every genome against a relaxed form of the rule: `not(...)` is dropped,
+genome by genome, so each genome's block of protein ids is enough. Finding those blocks takes two index scans: about
+2 minutes on a 254-million-protein database (measured: 9.8 s per 20 million proteins), 13 minutes on 7.6 billion. The
+blocks depend only on the database, so the first run saves them next to it (`<database>.genome_ranges.npz`, about
+50 MB for 1.9 million genomes) and later runs, `--resume` included, read them in a second. The file is recomputed
+when the database changes (`--update`); if the database folder is not writable, every run does the scan. It then checks every genome against a relaxed form of the rule: `not(...)` is dropped,
 `xor` counts as `or`, and `cds(...)` is checked across the whole genome. A genome that fails the relaxed rule cannot
 contain a window, so its hits are skipped. For `(PF04055 or p450) and (Lant_dehydr_N or Lant_dehydr_C) and
 cds(LANC_like and not Pkinase) and ...`, only genomes with a Lant_dehydr hit, a LANC_like hit and PF04055 or p450 are
 looked at.
 
 The windows are the same: the full rule still decides every window. The log reports `Genome prefilter: N of M genomes
-with hits could hold a window`, then `Hits of 'req' queries to locate: X of Y`. Nothing is skipped when every genome
+with hits could hold a window` (with the time for the id blocks and for the rule), then `Hits of 'req' queries to locate: X of Y`. Nothing is skipped when every genome
 with hits could qualify (a single required query, an `or` of everything, ...). Then the run says so and costs only
 the scan.
 
