@@ -40,6 +40,33 @@ gator-gc -q pfam_subset.hmm queries.faa extras.hmm -d db/ -o out/ \
 Check a rule before a long run with `-n/--dry-run`: it resolves the queries, the rule and every role, runs the overlap check,
 writes `run_parameters.txt` and stops before the genome search.
 
+## How windows are found quickly: the genome prefilter
+
+To find windows, each hit must first be placed on its contig, with one database lookup per hit. A common domain can
+have tens of millions of hits. For example, PF04055 (radical SAM) had 27.5 million hits in 1.9 million genomes, and
+locating 36 million hits took 1.2 h. Most of those hits can never be in a window when the rule also needs something
+rare.
+
+So before locating anything, `gator-gc` finds each hit's genome from its protein id alone. Proteins are numbered
+genome by genome, so this takes two index scans and about 2 minutes on a 254-million-protein database (measured: 9.8 s
+per 20 million proteins). It then checks every genome against a relaxed form of the rule: `not(...)` is dropped,
+`xor` counts as `or`, and `cds(...)` is checked across the whole genome. A genome that fails the relaxed rule cannot
+contain a window, so its hits are skipped. For `(PF04055 or p450) and (Lant_dehydr_N or Lant_dehydr_C) and
+cds(LANC_like and not Pkinase) and ...`, only genomes with a Lant_dehydr hit, a LANC_like hit and PF04055 or p450 are
+looked at.
+
+The windows are the same: the full rule still decides every window. The log reports `Genome prefilter: N of M genomes
+with hits could hold a window`, then `Hits of 'req' queries to locate: X of Y`. Nothing is skipped when every genome
+with hits could qualify (a single required query, an `or` of everything, ...). Then the run says so and costs only
+the scan.
+
+Two checks guard against unusual databases:
+
+* before the filter is used, the protein ids must form one block per genome;
+* after the lookup, every located hit must be in the genome its id gave.
+
+If either check fails, every hit is located, as before, and the log says why.
+
 ## Specifying queries: two modes
 
 Query files may be **protein FASTA** or **HMM files** (detected from the content, mixable). A file can hold any

@@ -130,6 +130,25 @@ def _eval(n: Node, present: Set[str], genes: Optional[Iterable[Set[str]]] = None
     return a != _eval(n[2], present, genes)   # XOR
 
 
+def _necessary(n: Node, sets):
+    """A superset of the genomes that can hold a window satisfying ``n``: ``sets`` maps each name to the sorted genome
+    ids with a hit; None stands for every genome. not(...) is dropped (always possible), xor becomes or, and cds(...)
+    is checked across the whole genome, so only names that must be present remain: never excludes a valid genome."""
+    import numpy as np
+
+    k = n[0]
+    if k == "T":
+        return sets.get(n[1], np.empty(0, dtype=np.int64))
+    if k == "NOT":
+        return None
+    if k == "CDS":
+        return _necessary(n[1], sets)
+    a, b = _necessary(n[1], sets), _necessary(n[2], sets)
+    if k == "AND":
+        return b if a is None else a if b is None else np.intersect1d(a, b, assume_unique=True)
+    return None if a is None or b is None else np.union1d(a, b)       # OR, XOR
+
+
 def _has_cds(n: Node) -> bool:
     return n[0] == "CDS" or (n[0] != "T" and any(_has_cds(c) for c in n[1:]))
 
@@ -214,6 +233,10 @@ class Rule:
         if self.has_cds and genes is None:
             raise ValueError("this rule uses cds(): pass the per-gene name sets as 'genes'")
         return _eval(self.node, present, genes)
+
+    def possible_genomes(self, sets):
+        """Genome ids that could hold a window (see ``_necessary``), or None when the rule cannot exclude any genome."""
+        return _necessary(self.node, sets)
 
     def pretty(self, width: int = 100, indent: str = "    ") -> str:
         """Same text as ``str(rule)``, wrapped after operators so no line exceeds ``width`` where possible

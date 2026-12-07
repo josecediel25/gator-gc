@@ -485,6 +485,44 @@ class GatorDB:
             out.update(self.con.execute(f"SELECT id, translation FROM cds WHERE id IN ({marks})", part))
         return out
 
+    def genome_id_ranges(self, chunk: int = 1_000_000):
+        """(first protein id, last protein id, genome id) of every genome with proteins, sorted by first id, or None.
+
+        Proteins are numbered contig by contig as genomes are indexed (one writer), so every genome owns one block of
+        consecutive ids and a hit's genome follows from its id alone (``np.searchsorted``), without a lookup per hit.
+        Read from the indexes in two sequential scans. None when the blocks overlap (an unusual database): callers then
+        look up every id."""
+        import numpy as np
+
+        g = np.array(self.con.execute("SELECT genome_id, MIN(id), MAX(id) FROM contig GROUP BY genome_id").fetchall(),
+                     dtype=np.int64).reshape(-1, 3)
+        if not len(g):
+            return None
+        order = np.argsort(g[:, 1], kind="stable")
+        g = g[order]
+        if np.any(g[1:, 1] <= g[:-1, 2]):                             # contigs of two genomes interleave
+            return None
+        lo = np.full(len(g), np.iinfo(np.int64).max)
+        hi = np.full(len(g), -1, dtype=np.int64)
+        cur = self.con.execute("SELECT contig_id, MIN(id), MAX(id) FROM cds GROUP BY contig_id")
+        while True:
+            rows = cur.fetchmany(chunk)
+            if not rows:
+                break
+            r = np.asarray(rows, dtype=np.int64)
+            k = np.searchsorted(g[:, 1], r[:, 0], side="right") - 1    # genome (row of g) of each contig
+            if np.any(k < 0) or np.any(r[:, 0] > g[k, 2]):
+                return None                                            # a contig outside every genome block
+            np.minimum.at(lo, k, r[:, 1])
+            np.maximum.at(hi, k, r[:, 2])
+        has = hi >= 0
+        lo, hi, gid = lo[has], hi[has], g[has, 0]
+        order = np.argsort(lo, kind="stable")
+        lo, hi, gid = lo[order], hi[order], gid[order]
+        if np.any(lo[1:] <= hi[:-1]):                                  # protein blocks of two genomes overlap
+            return None
+        return lo, hi, gid
+
     def modular_ids(self) -> Tuple[Set[int], Set[int]]:
         """(protein ids that are full NRPS, protein ids that are full PKS)."""
         nrps, pks = set(), set()

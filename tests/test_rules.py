@@ -389,3 +389,17 @@ def test_ro_names_are_kept_as_optional_and_validated():
         for bad, msg in ((["zzz"], "Unknown name"), (["a"], "both -rule and -ro")):
             try: make(bad).resolve_roles(); assert False
             except GatorError as e: assert msg in str(e), str(e)
+
+
+def test_dropped_hit_runs_are_summarised_in_one_line(caplog):
+    import logging
+    rule = Rule.parse("a and b")
+
+    def hit(name, locus, start, contig):
+        return Hit(name, "req", False, False, start, start + 100, f"{locus}|_|g.gbk", f"g.gbk|-|{contig}")
+    contigs = {f"g.gbk|-|c{i}": [hit("a", f"l{i}", 0, f"c{i}")] for i in range(1000)}      # 1000 runs with 'a' only
+    contigs["g.gbk|-|ok"] = [hit("a", "x1", 0, "ok"), hit("b", "x2", 200, "ok")]
+    with caplog.at_level(logging.DEBUG, logger="gator_gc"):
+        assert len(WindowFinder(10_000, rule).find(contigs)) == 1
+    lines = [r.getMessage() for r in caplog.records if "rule" in r.getMessage().lower()]
+    assert len(lines) == 1 and "1,000" in lines[0] and "a: 1,000" in lines[0], lines

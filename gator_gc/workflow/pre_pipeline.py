@@ -201,7 +201,9 @@ class PreGatorPipeline:
             log.warning("%d delta shards: every search now runs once per shard. Consider `pre-gator-gc -o %s --merge-shards`.",
                         n_shards, cfg.output_dir)
         if self.failed:
-            log.warning("%d genome file(s) were skipped because of errors: %s", len(self.failed), ", ".join(self.failed))
+            log.warning("%d genome file(s) were skipped because of errors: %s (all, with the error: %s)", len(self.failed),
+                        ", ".join(self.failed[:10]) + (f" and {len(self.failed) - 10} more" if len(self.failed) > 10 else ""),
+                        self._skipped_path())
 
     def merge_shards(self) -> None:
         """Rebuild ONE main DIAMOND database from the .gatordb (streamed, no FASTA kept) and drop the delta shards."""
@@ -377,7 +379,9 @@ class PreGatorPipeline:
             if self.fp is not None and not cfg.resume:     # a build without --resume cannot continue: its fingerprints are useless
                 self.fp.remove()
         if self.failed:
-            log.warning("%d genome file(s) were skipped because of errors: %s", len(self.failed), ", ".join(self.failed))
+            log.warning("%d genome file(s) were skipped because of errors: %s (all, with the error: %s)", len(self.failed),
+                        ", ".join(self.failed[:10]) + (f" and {len(self.failed) - 10} more" if len(self.failed) > 10 else ""),
+                        self._skipped_path())
         log.info("Database ready: %s and %s", cfg.dmnd, cfg.gatordb)
 
     def _makedb(self, db: GatorDB, out: str, first_id: int = 0, stop: "threading.Event | None" = None, on_start=None) -> None:
@@ -507,10 +511,22 @@ class PreGatorPipeline:
         log.info("Counted %d proteins (%d residues) in %s; saved, so the next --resume starts at once",
                  self._base_cds, self._base_res, format_seconds(time.time() - t0))
 
+    def _skipped_path(self) -> str:
+        return os.path.join(self.cfg.output_dir, "skipped_genomes.tsv")
+
     def _store(self, g: IndexedGenome, db: GatorDB, faa=None) -> int:
         if g.error:
-            log.error("Skipping %s: %s", g.name, g.error)
             self.failed.append(g.name)
+            if len(self.failed) <= 20:
+                log.error("Skipping %s: %s", g.name, g.error)
+            elif len(self.failed) == 21:
+                log.error("More genome files with errors: no longer logged one by one (all in %s)", self._skipped_path())
+            try:
+                with open(self._skipped_path(), "a") as fh:
+                    error = " ".join(str(g.error).split())                  # one line, no tabs
+                    fh.write(f"{g.name}\t{g.path}\t{error}\n")
+            except OSError:
+                pass
             return 0
         gid, n = db.add_genome(g.name, g.path, g.size), 0
         for c in g.contigs:

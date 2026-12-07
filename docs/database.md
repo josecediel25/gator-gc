@@ -119,6 +119,9 @@ stopped, the background `makedb` is stopped and its partial file removed; if `ma
 search. With `--resume`, a finished `.dmnd` is kept. `--update` runs the two one after the other (its new proteins are not
 committed yet, so only the main connection can read them). `tools/bench_index.py` measures the single writer.
 
+Genome files that cannot be read are skipped. The first 20 are logged with their error. All of them are listed, with
+path and error, in `<output>/skipped_genomes.tsv`, and the end of the build gives the count.
+
 ## Compressed genomes (`.gz`, `.xz`), read on the fly
 
 

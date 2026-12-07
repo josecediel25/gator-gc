@@ -217,7 +217,7 @@ def test_gator_gc_reports_where_an_unfinished_run_stopped():
     finally:
         L.removeHandler(h)
     m = recs[0]
-    assert "during 'build windows' (stage 7 of 10)" in m and "1 query(ies) with hits (3 genome hits)" in m \
+    assert "during 'build windows' (stage 7 of 10)" in m and "3 hits located in 1 contig(s)" in m \
         and "2 candidate window(s)" in m and "Last checkpoint: custom HMM search" in m, m
 
 

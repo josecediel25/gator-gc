@@ -258,6 +258,8 @@ class FigureMaker:
         return SeqFeature(Loc(c.start, c.end, strand=c.strand), type="CDS", qualifiers=quals)
 
     def _add_cds(self, track, is_focal: bool, cds: List[CDSMeta]) -> None:
+        """Draw a track's genes. Failures are counted and logged once per track, not once per gene."""
+        fallback, failed, example = 0, 0, ""
         for c in cds:
             opacity = self.opacity.get(c.locus, 0)
             if c.gator_query == "req":
@@ -280,11 +282,16 @@ class FigureMaker:
                                            text_kws=text_kws, fc=color, ec=edge, lw=1.5)
                         continue
                     except Exception as e:  # noqa: BLE001 - fall back to a plain feature (table columns will be 'na')
-                        log.debug("add_features failed for %s (%s); using add_feature", c.locus, e)
+                        fallback += 1
+                        example = example or f"{c.locus}: {e}"
                 track.add_feature(c.start, c.end, c.strand, plotstyle="bigarrow", label=label, fc=color, lw=1.5,
                                   ec=edge, extra_tooltip=self._tooltip(c), text_kws=text_kws)
             except Exception as e:  # noqa: BLE001
-                log.error("Could not add feature for %s: %s", c.locus, e)
+                failed += 1
+                example = example or f"{c.locus}: {e}"
+        if fallback or failed:
+            log.warning("Track %s: %d gene(s) drawn without the feature table, %d not drawn (e.g. %s)",
+                        getattr(track, "name", "?"), fallback, failed, example)
 
     # ------------------------------------------------------------------ conservation plot
     def _render_conservation(self, window: str) -> None:

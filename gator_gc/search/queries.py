@@ -149,11 +149,15 @@ class QuerySet:
 
     def apply_rule(self, terms: Set[str]) -> None:
         """Features used by the window rule become 'req' (they define windows); all others 'opt'."""
+        demoted = []
         for name, p in self.proteins.items():
             role = "req" if name in terms else "opt"
             if p.query_type == "req" and role == "opt":
-                log.warning("'%s' was given as required but is not used in the window rule; treating it as optional", name)
+                demoted.append(name)
             p.query_type = role
+        if demoted:
+            log.warning("%d query(ies) given as required are not used in the window rule; treated as optional: %s%s",
+                        len(demoted), ", ".join(demoted[:10]), f" and {len(demoted) - 10} more" if len(demoted) > 10 else "")
 
     def write_fasta(self, path: str, nonmodular_only: bool = False) -> int:
         n = 0

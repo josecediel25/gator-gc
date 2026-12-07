@@ -6,6 +6,16 @@ Faster, smaller and easier to run; same method. **Databases built with 1.x must 
 See [docs/migrating-from-1.x.md](docs/migrating-from-1.x.md) for the full list.
 
 ### Changed
+- Genome prefilter: before locating hits, each hit's genome is read from its protein id, and genomes that cannot hold a window under the rule (a relaxed form: `not` dropped, `cds()` across the genome) are skipped. On a lanthipeptide rule over 1.9M genomes, 37M hits were located (1.16 h) for 292 windows; now only the hits of genomes that could hold a window are located. Same windows. `gator_hits.tsv` lists only the hits in those genomes. Costs two index scans, about 2 min on a 254M-protein database (measured 9.8 s per 20M).
+- The stop message counted contigs as 'queries with hits'; it now reports hits located and contigs.
+- Smaller logs on big runs: messages that repeated once per item are now one summary line each.
+  - Hit runs that do not match the rule: one line with the count and the five commonest feature sets. One debug line per run made a 3.6 GB log.
+  - HMM profiles beyond the first 20.
+  - Queries not used by the rule.
+  - Alignments with unknown ids.
+  - Windows without proteins.
+  - Genes a figure could not draw: one line per track.
+  - Genome files `pre-gator-gc` could not read: the first 20 are logged, and all are listed in `skipped_genomes.tsv`.
 - New `--max-unique` (default 100,000): before deduplication the run counts the distinct windows (distinct protein sets). Above the limit it stops with the windows written and says how to go on: narrow the rule, split the genomes, `--stop-after windows`, or `--max-unique 0` with `--resume`. Measured on an integrase run, 222,727 distinct windows: the 1.0 deduplication would have taken about 300 h, and the score table about 4 TB.
 - From 20,000 distinct windows, the size of the score table is estimated before deduplicating, from 500 sampled windows aligned against each other (seconds). It is logged as a warning and written to `run_parameters.txt`, and above `--max-unique` it is part of the stop message.
 - New `--stop-after windows`: finish after building the windows (`gator_hits.tsv`, `windows.tsv`, and `-wgbff all` if asked); `--resume` without it continues later from the saved windows.

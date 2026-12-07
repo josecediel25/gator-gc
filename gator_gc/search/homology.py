@@ -134,6 +134,7 @@ class AllVsAllParser:
         marks: Dict[str, Tuple[List[int], List[int]]] = {}
         links: Dict[str, Dict[str, List[Homology]]] = {}
         hits: Dict[str, Set[str]] = defaultdict(set)
+        unknown = 0
 
         for c in rows:
             if len(c) < need:
@@ -144,7 +145,7 @@ class AllVsAllParser:
                 qw, hw = self.by_number[int(qn)], self.by_number[int(hn)]
                 qid, hid = int(qi), int(hi)
             except (KeyError, ValueError):
-                log.debug("Skipping alignment with unknown window/id: %s / %s", c[0], c[1])
+                unknown += 1
                 continue
             q_info, col = info[qw], self.win_index[hw]
             ql = q_info.id_to_locus.get(qid)
@@ -173,4 +174,6 @@ class AllVsAllParser:
             matrix = np.zeros((len(info[qw].loci), len(self.win_names)))
             matrix[m_rows, m_cols] = 1
             result.presence[qw] = PresenceAbsence(qw, info[qw].loci, matrix)
+        if unknown:
+            log.debug("Skipped %d alignment(s) with an unknown window or protein id", unknown)
         return result

@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import logging
+import time
+from collections import Counter
 from operator import attrgetter
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
+
+import numpy as np
 
 from ..core.config import FIELD_SEP, GENOME_SEP
 from ..core.exceptions import GatorError, NoValidWindowsError
@@ -15,17 +19,88 @@ from .rules import Rule
 log = logging.getLogger(__name__)
 
 
-def group_hits_by_contig(queries: QuerySet, query_type: str, db: GatorDB,
-                         threads: int = 1) -> Tuple[Dict[str, List[Hit]], Set[str]]:
+class GenomeFilter:
+    """Genomes that could hold a window under the rule, found from the hit ids alone (see GatorDB.genome_id_ranges):
+    only hits in those genomes are located in the database. The full rule still decides every window afterwards."""
+
+    def __init__(self, lo: np.ndarray, hi: np.ndarray, gid: np.ndarray, keep: np.ndarray, db: GatorDB) -> None:
+        self.lo, self.hi, self.gid, self.keep, self.db = lo, hi, gid, keep, db
+        self.disabled = False
+        self._names: Optional[Dict[int, str]] = None
+
+    def genomes(self, ids: np.ndarray) -> np.ndarray:
+        """Genome id of each protein id (-1 if outside every genome block)."""
+        k = np.searchsorted(self.lo, ids, side="right") - 1
+        ok = (k >= 0) & (ids <= self.hi[np.maximum(k, 0)])
+        return np.where(ok, self.gid[np.maximum(k, 0)], -1)
+
+    def kept(self, ids: Set[int]) -> np.ndarray:
+        """The ids (sorted) in genomes that could hold a window; ids of unknown genome are kept (they fail as before)."""
+        a = np.fromiter(ids, dtype=np.int64, count=len(ids))
+        a.sort()
+        g = self.genomes(a)
+        return a[(g < 0) | np.isin(g, self.keep, assume_unique=False)]
+
+    def name(self, genome_id: int) -> Optional[str]:
+        if self._names is None:
+            keep = set(self.keep.tolist())
+            self._names = {i: n for i, n in self.db.con.execute("SELECT id, name FROM genome") if i in keep}
+        return self._names.get(genome_id)
+
+
+def genome_prefilter(queries: QuerySet, rule: Rule, db: GatorDB) -> Optional[GenomeFilter]:
+    """A GenomeFilter for the 'req' hits, or None when it cannot exclude anything (or the database is unusual)."""
+    t0 = time.time()
+    ranges = db.genome_id_ranges()
+    if ranges is None:
+        log.info("Genome prefilter not used: protein ids are not in one block per genome in this database")
+        return None
+    lo, hi, gid = ranges
+    probe = GenomeFilter(lo, hi, gid, np.empty(0, dtype=np.int64), db)
+    sets, total = {}, 0
+    for q in queries.of_type("req"):
+        a = np.fromiter(q.hits, dtype=np.int64, count=len(q.hits))
+        g = probe.genomes(a)
+        sets[q.header] = np.unique(g[g >= 0])
+        total += len(a)
+    keep = rule.possible_genomes(sets)
+    with_hits = np.unique(np.concatenate(list(sets.values()))) if sets else np.empty(0, dtype=np.int64)
+    if keep is None or len(keep) >= len(with_hits):
+        log.info("Genome prefilter: every genome with hits could hold a window under this rule (%.0f s)", time.time() - t0)
+        return None
+    probe.keep = keep
+    log.info("Genome prefilter: %d of %d genomes with hits could hold a window under this rule; only their hits are "
+             "located (%.0f s)", len(keep), len(with_hits), time.time() - t0)
+    return probe
+
+
+def group_hits_by_contig(queries: QuerySet, query_type: str, db: GatorDB, threads: int = 1,
+                         keep: Optional[GenomeFilter] = None) -> Tuple[Dict[str, List[Hit]], Set[str]]:
     """Group every hit of the 'req' (or 'opt') queries by ``<genome file>|-|<contig>``.
-    Hit ids are integers; coordinates / locus / genome / contig come from the .gatordb in batched key lookups."""
+    Hit ids are integers; coordinates / locus / genome / contig come from the .gatordb in batched key lookups.
+    ``keep``: only hits in genomes that could hold a window (checked against the lookup; on any mismatch every hit is
+    located instead)."""
     wanted = list(queries.of_type(query_type))
-    info = db.cds_lookup(sorted({i for q in wanted for i in q.hits}), threads=threads)
+    use = keep is not None and not keep.disabled
+    ids_of = {q.header: (keep.kept(q.hits).tolist() if use else sorted(q.hits)) for q in wanted}
+    todo = sorted({i for ids in ids_of.values() for i in ids})
+    if use:
+        log.info("Hits of '%s' queries to locate: %d of %d", query_type, len(todo), len({i for q in wanted for i in q.hits}))
+    info = db.cds_lookup(todo, threads=threads)
+    if use and todo:
+        a = np.asarray(todo, dtype=np.int64)
+        for sid, g in zip(a.tolist(), keep.genomes(a).tolist()):
+            row = info.get(sid)
+            if g >= 0 and row is not None and row[0] != keep.name(g):
+                log.warning("Genome prefilter: protein %d belongs to %s, not %s as its id says; locating every hit "
+                            "instead", sid, row[0], keep.name(g))
+                keep.disabled = True
+                return group_hits_by_contig(queries, query_type, db, threads)
     by_contig: Dict[str, List[Hit]] = {}
     proteins: Set[str] = set()
     for q in wanted:
         proteins.add(q.header)
-        for sid in sorted(q.hits):                          # sorted -> reproducible runs
+        for sid in ids_of[q.header]:                        # sorted -> reproducible runs
             row = info.get(sid)
             if row is None:
                 raise GatorError(f"Hit id {sid} is not in the database index. Were the .dmnd and .gatordb built together "
@@ -51,6 +126,7 @@ class WindowFinder:
 
     def find(self, req_hits_by_contig: Dict[str, List[Hit]]) -> List[List[Hit]]:
         windows: List[List[Hit]] = []
+        self._dropped: Counter = Counter()           # feature set -> hit runs dropped by the rule (one summary line)
         for hits in req_hits_by_contig.values():
             hits.sort(key=attrgetter("start_position"))
             run: List[Hit] = []
@@ -63,6 +139,7 @@ class WindowFinder:
                     run = [hit]
                 prev = hit
             self._keep_if_valid(run, windows)
+        self._log_dropped()
         if not windows:
             log.info("No valid windows found for rule: %s. Try different -qc/-idt/-he values, another "
                      "protein/HMM combination, a different -rule, or a larger -rd.", self.rule)
@@ -86,4 +163,12 @@ class WindowFinder:
         if ok:
             out.append(list(run))
         else:
-            log.debug("Dropped run with features %s (rule: %s)", sorted(present), self.rule)
+            self._dropped[tuple(sorted(present))] += 1
+
+    def _log_dropped(self, top: int = 5) -> None:
+        """One line instead of one per dropped run (millions on big searches): how many, and the commonest feature sets."""
+        if not self._dropped:
+            return
+        common = "; ".join(f"{' + '.join(k)}: {v:,}" for k, v in self._dropped.most_common(top))
+        log.info("Hit runs not matching the rule: %s (commonest feature sets: %s%s)", f"{sum(self._dropped.values()):,}",
+                 common, "; ..." if len(self._dropped) > top else "")

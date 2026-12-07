@@ -44,6 +44,7 @@ class _State:
     pending: Set[str]                                          # windows that still need an assignment
     n_targets: int
     n_exact: int = 0
+    no_proteins: int = 0                                       # windows skipped as focal: no proteins
     dup_to_focal: Dict[str, str] = field(default_factory=dict)   # window -> focal that reproduced it with GFS == 1
     reassigned: Dict[str, str] = field(default_factory=dict)     # window already assigned that a later focal also matched
     reps: Set[str] = field(default_factory=set)
@@ -287,8 +288,7 @@ class Deduplicator:
             batch, remaining = remaining[:size], remaining[size:]
             batch_no += 1
             present = [w for w in batch if w in db]
-            for w in set(batch) - set(present):
-                log.debug("Window %s has no proteins; skipping", w)
+            st.no_proteins += len(batch) - len(present)
             if present:
                 marks, hom = self._distinct_search(present, dmnd, subject, dbsize, f"focal_batch_{batch_no}")
                 for rep in present:
@@ -316,6 +316,8 @@ class Deduplicator:
                 dmnd, subject, dbsize, faa = self._distinct_db(current, f"subset_{batch_no}")
                 temp, absent = [faa, dmnd], set(st.removed)
         remove_files(temp)
+        if st.no_proteins:
+            log.debug("%d window(s) without proteins were skipped as focal windows", st.no_proteins)
 
     # ------------------------------------------------------------------ method 2: one all-vs-all run
     def _all_vs_all(self, st: _State, remaining: List[str], db: FastaDB) -> None:

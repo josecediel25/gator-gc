@@ -15,7 +15,7 @@ from ..core.exceptions import GatorError, TooManyWindowsError
 from ..data.fileio import FastaDB, FastaDBWriter, create_directory, find_databases, remove_files
 from ..data.gatordb import GatorDB
 from ..search.modular import modular_domain_hits
-from ..search.hits import WindowFinder, group_hits_by_contig
+from ..search.hits import WindowFinder, genome_prefilter, group_hits_by_contig
 from ..search.hmm_search import CustomHmmSearch, HmmLibrary, pyhmmer_available
 from ..core.log import Progress, StageTimer, attach_log_file
 from ..output.report import safe_write, gator_parameters_text, gator_results_text
@@ -127,9 +127,9 @@ class GatorPipeline:
         try:
             done = []
             if self.req_hits or self.opt_hits:
-                done.append("%d query(ies) with hits (%d genome hits)" % (
-                    len(self.req_hits) + len(self.opt_hits),
-                    sum(len(v) for v in self.req_hits.values()) + sum(len(v) for v in self.opt_hits.values())))
+                done.append("%d hits located in %d contig(s)" % (
+                    sum(len(v) for v in self.req_hits.values()) + sum(len(v) for v in self.opt_hits.values()),
+                    len(set(self.req_hits) | set(self.opt_hits))))
             if self.final_windows:
                 done.append("%d candidate window(s) found" % len(self.final_windows))
             if self.windows is not None:
@@ -438,9 +438,15 @@ class GatorPipeline:
         self.load_hmms()
         lib, role = self.library, self.hmm_roles
         hits = CustomHmmSearch(cfg).run(lib, cfg.required_hmms + cfg.optional_hmms, self.dmnd_db, db=self.db)
-        for name in lib.hmms:
+        shown = 20                                   # a big library (e.g. all of Pfam) would log one line per profile
+        for i, name in enumerate(lib.hmms):
             self.queries.set_hmm_hits(name, hits.get(name, {}))
-            log.info("HMM %s (%s): %d genome hits", name, role[name], len(hits.get(name, ())))
+            if i < shown:
+                log.info("HMM %s (%s): %d genome hits", name, role[name], len(hits.get(name, ())))
+        if len(lib.hmms) > shown:
+            rest = list(lib.hmms)[shown:]
+            log.info("... and %d more HMM profile(s): %d genome hits in total, %d profile(s) with hits",
+                     len(rest), sum(len(hits.get(n, ())) for n in rest), sum(1 for n in rest if hits.get(n)))
 
     def resolve_rule(self) -> Rule:
         """-rule if given, else AND of every required protein/HMM (the classic behaviour)."""
@@ -500,8 +506,9 @@ class GatorPipeline:
         self.write_parameters()                     # early: the file exists even if no window matches the rule
         for name in sorted(self.rule.terms):
             log.info("  %-30s %d genome hits", name, len(self.queries.proteins[name].hits))
-        self.req_hits, _ = group_hits_by_contig(self.queries, "req", self.db, self.cfg.threads)
-        self.opt_hits, _ = group_hits_by_contig(self.queries, "opt", self.db, self.cfg.threads)
+        keep = genome_prefilter(self.queries, self.rule, self.db)      # locate only hits in genomes that could hold a window
+        self.req_hits, _ = group_hits_by_contig(self.queries, "req", self.db, self.cfg.threads, keep)
+        self.opt_hits, _ = group_hits_by_contig(self.queries, "opt", self.db, self.cfg.threads, keep)
         self.final_windows = WindowFinder(self.cfg.required_distance_kb * KB, self.rule).find(self.req_hits)
 
     def _early_parameters(self) -> None:

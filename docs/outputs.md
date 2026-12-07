@@ -26,6 +26,12 @@ the log and `run_parameters.txt` (and the window GenBank files with `-wgbff all`
 Heatmap of the focal scores of the example (exported with the SVG button of `concatenated_scores/clustermap_gfs.html`). Genes in the figures are coloured by role: required (purple), optional (orange), other (green); red edges mark contig edges; transparency shows conservation among windows.
 
 ## Hit statistics in `gator_hits.tsv`
+
+`gator_hits.tsv` lists the hits in genomes that could hold a window under the rule. With a rule that has a rare
+required part, hits in the other genomes are never located, so they are not listed (see the
+[genome prefilter](usage.md#how-windows-are-found-quickly-the-genome-prefilter)). Each query's total number of hits
+is still in the log and `run_parameters.txt`.
+
 Every hit row now carries three more columns (before `window`):
 
 | column | protein (DIAMOND) hits | HMM hits | NRPS/PKS-class hits |
