@@ -18,7 +18,7 @@ from ..search.window_proteins import WindowProteins
 from ..search.homology import AllVsAllParser, HomologyResult
 from ..core.log import Progress
 from ..core.models import Homology, PresenceAbsence, WindowSet
-from ..analysis.scoring import FocalScorer, conservation_measures
+from ..analysis.scoring import FocalScorer, above_baseline, conservation_measures, shared_query_baseline
 from ..output.tables import TableWriter
 from ..search.tools import Diamond
 
@@ -37,6 +37,8 @@ class DedupResult:
     query_loci: Set[str] = field(default_factory=set)                              # loci whose conservation counts query/HMM hits
     links: Dict[str, Dict[str, List[Homology]]] = field(default_factory=dict)
     hits: Dict[str, Set[str]] = field(default_factory=dict)
+    scoring: str = "exact"                                                         # exact (1.x) | families
+    full: bool = False                                                             # families: all scores and figures too
 
 
 @dataclass
@@ -167,7 +169,8 @@ class Deduplicator:
         remaining = [w for w in order if w not in exact]
 
         # exact duplicates are resolved instantly: start the bar there so the ETA uses the alignment speed only
-        with Progress("Deduplication", st.n_targets, "windows resolved", initial=st.n_exact) as bar:
+        with Progress("Deduplication", st.n_targets, "windows resolved", initial=st.n_exact,
+                      initial_note="grouped first: same proteins as a larger window") as bar:
             st.bar = bar
             if cfg.dedup_method == "all-vs-all":
                 self._all_vs_all(st, remaining, db)
@@ -254,12 +257,19 @@ class Deduplicator:
         if score is None:
             log.warning("Focal %s has no required/optional loci to score", pa.focal)
             return
+        if cfg.gfs_baseline == "subtract":                        # everything below uses the rescaled score
+            b = shared_query_baseline(self.scorer, pa, score)      # the focal's query genes each window also has
+            score.v1, score.gfs = score.gfs, above_baseline(score.gfs, b)
         if cfg.score_tables:                                      # per-focal tables only on request (--score-tables)
             self.tables.write_presence_absence(pa, win_names)
             self.tables.write_gfs(pa, score, win_names)
         self.tables.append_dedup_gfs(pa, score, win_names)
         focal = strip_ext(pa.focal)
-        for j in np.flatnonzero(score.gfs == 1.0):
+        cut = cfg.dedup_cutoff
+        hits = np.flatnonzero(score.gfs == 1.0) if cut >= 1 else np.flatnonzero(score.gfs >= cut - 1e-9)
+        if cut < 1:                                               # below 1.0 the window must also explain the focal
+            hits = self._reverse_ok(pa.focal, [int(j) for j in hits], cut, st)
+        for j in hits:
             window = strip_ext(win_names[j])
             if window not in st.dup_to_focal:
                 st.dup_to_focal[window] = focal
@@ -268,6 +278,36 @@ class Deduplicator:
                     st.removed_idx.append(int(j))
             else:
                 st.reassigned[window] = focal
+
+    def _reverse_ok(self, focal: str, cols: List[int], cut: float, st: _State) -> List[int]:
+        """The columns whose window scores >= ``cut`` with the FOCAL as the other window (the reverse direction): one small
+        DIAMOND search of those windows' distinct proteins against the focal's. Already-assigned windows keep their
+        assignment and need no check."""
+        names = self.parser.win_names
+        todo = [j for j in cols if strip_ext(names[j]) != strip_ext(focal) and strip_ext(names[j]) not in st.dup_to_focal]
+        keep = [j for j in cols if j not in set(todo)]
+        if not todo:
+            return keep
+        tag = f"reverse_{st.rounds}"
+        dmnd, subject, dbsize, faa = self._distinct_db({strip_ext(focal)}, tag)
+        marks, _ = self._distinct_search([strip_ext(names[j]) for j in todo], dmnd, subject, dbsize, tag + "_q", links=False)
+        remove_files([faa, dmnd])
+        fcol = self.parser.win_index[focal]
+        for j in todo:
+            w = self.scorer.weights(self.windows.info[names[j]].loci)
+            entry = marks.get(j)
+            if w is None or entry is None:
+                continue
+            rows = np.unique(entry[0][entry[1] == fcol])
+            rev = w[rows].sum() / w.sum()
+            if self.cfg.gfs_baseline == "subtract":                # the candidate's query genes the focal also has
+                loci = self.windows.info[names[j]].loci
+                q = np.array([l in self.scorer.req_opt_loci for l in loci])
+                b = w[rows[q[rows]]].sum() / w.sum()
+                rev = float(above_baseline([rev], [b])[0])
+            if rev >= cut - 1e-9:
+                keep.append(j)
+        return sorted(keep)
 
     def _finish_focal(self, rep: str, st: _State) -> None:
         resolved = st.n_exact + len(st.pending & st.dup_to_focal.keys())

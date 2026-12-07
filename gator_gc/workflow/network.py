@@ -19,7 +19,8 @@ FILE_EDGES = 5_000_000          # Cytoscape/Gephi files with more edges than thi
 
 def run_network(results_dir: str, cutoffs: Sequence[float] = DEFAULT_CUTOFFS, similarity: str = "mean",
                 metadata: Optional[str] = None, label_by: Optional[str] = None, truth: Optional[str] = None,
-                out_dir: Optional[str] = None, max_pairs: int = MAX_PAIRS, page_nodes: int = PAGE_NODES) -> Optional[Dict]:
+                out_dir: Optional[str] = None, max_pairs: int = MAX_PAIRS, page_nodes: int = PAGE_NODES,
+                linkage: str = "average", baseline: Optional[str] = None) -> Optional[Dict]:
     """Network files and the interactive page in ``out_dir`` (default ``<results>/gator_network``). Returns a summary, or
     None when there are fewer than two unique windows."""
     cutoffs = sorted({round(float(c), 4) for c in cutoffs})
@@ -28,7 +29,8 @@ def run_network(results_dir: str, cutoffs: Sequence[float] = DEFAULT_CUTOFFS, si
     out_dir = out_dir or os.path.join(results_dir, "gator_network")
     os.makedirs(out_dir, exist_ok=True)
     low = cutoffs[0]
-    net = load_results(results_dir, similarity, low, max_pairs, tmp_dir=os.path.join(out_dir, ".pairs_tmp"))
+    net = load_results(results_dir, similarity, low, max_pairs, tmp_dir=os.path.join(out_dir, ".pairs_tmp"),
+                       baseline=baseline)
     if net.n < 2:
         log.info("Network: fewer than two unique windows, nothing to draw")
         return None
@@ -37,7 +39,8 @@ def run_network(results_dir: str, cutoffs: Sequence[float] = DEFAULT_CUTOFFS, si
         if col and col not in meta_cols:
             raise ValueError(f"{what} {col!r} is not a column of the metadata table ({', '.join(meta_cols) or 'no metadata given'})")
 
-    merges = cluster(net, low)
+    merges = cluster(net, low, method=linkage)
+    net.linkage = linkage
     labels = {c: families_at(merges, net.n, c) for c in cutoffs}
     fams = {c: describe(net, labels[c], label_by) for c in cutoffs}
     colors = {c: family_colors(fams[c]) for c in cutoffs}
@@ -94,7 +97,7 @@ def run_network(results_dir: str, cutoffs: Sequence[float] = DEFAULT_CUTOFFS, si
                "approx_windows": net.approx_windows, "view": view_note,
                "families": {c: sum(1 for f in fams[c] if len(f.members) > 1) for c in cutoffs},
                "singletons": {c: sum(1 for f in fams[c] if len(f.members) == 1) for c in cutoffs}}
-    log.info("Network: %d unique windows; families (singletons) at %s; open %s", net.n,
+    log.info("Network (%s linkage): %d unique windows; families (singletons) at %s; open %s", linkage, net.n,
              ", ".join(f"{c:g}: {summary['families'][c]} ({summary['singletons'][c]})" for c in cutoffs),
              os.path.join(out_dir, "network.html"))
     return summary

@@ -1,9 +1,10 @@
 """Shared test fixtures: GenBank samples, fake pipelines and small builders (imported by the test_*.py files)."""
+import itertools
 import os
 from gator_gc.core.models import CDSMeta
 
 
-_ids = iter(range(1, 10_000))
+_ids = itertools.count(1)                    # unlimited: some tests build thousands of genes
 
 
 def _cds(locus, start):

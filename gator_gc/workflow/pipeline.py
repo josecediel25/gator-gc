@@ -9,9 +9,9 @@ import sys
 from typing import Dict, List, Optional, Set
 
 from .checkpoint import output_fingerprint, SEARCH, WINDOWS, FULL, Checkpoints, run_fingerprint, search_fingerprint, windows_fingerprint
-from ..core.config import KB, WINDOW_EXT, GatorConfig
+from ..core.config import KB, WINDOW_EXT, GatorConfig, strip_ext
 from .dedup import DedupResult, Deduplicator
-from ..core.exceptions import GatorError, TooManyWindowsError
+from ..core.exceptions import GatorError
 from ..data.fileio import FastaDB, FastaDBWriter, create_directory, find_databases, remove_files
 from ..data.gatordb import GatorDB
 from ..search.modular import modular_domain_hits
@@ -112,8 +112,7 @@ class GatorPipeline:
             if self._nothing_to_do:
                 pass                                              # a finished identical run: leave every saved file as it is
             elif self.cfg.resume and not ok:                   # keep tmp/: the checkpoint needs the window proteins
-                if not getattr(self, "_limit_stop", False):    # (a --max-unique stop says itself how to go on)
-                    log.info("Repeat the same command to continue from the last checkpoint (%s).", self.cfg.checkpoint_dir)
+                log.info("Repeat the same command to continue from the last checkpoint (%s).", self.cfg.checkpoint_dir)
             elif ok and self.cfg.resume and self.proteome is not None:
                 self._trim_tmp(keep=self.proteome.path)          # keep only the windows' protein FASTA for later re-runs
                 log.info("Kept for re-runs (--resume): %s in %s and %s in %s. Delete both to free the space.",
@@ -182,9 +181,6 @@ class GatorPipeline:
                     kind = SEARCH if name in self.SEARCH_STAGES else WINDOWS if name in self.WINDOWS_STAGES else FULL
                     ck.save(i, name, {a: getattr(self, a) for a in self.CHECKPOINT_STATE}, kind,
                             {"known": sorted(self._known_names())} if kind == SEARCH and self.cfg.rule else None)
-        except TooManyWindowsError as e:            # a deliberate stop: the windows are written (and checkpointed)
-            self.write_results(f"STOPPED before deduplication - {e}")
-            raise
         except Exception as e:                      # the parameters file records how the run ended, then the CLI reports it
             self.write_results(f"FAILED - {type(e).__name__}: {e}")
             raise
@@ -512,14 +508,16 @@ class GatorPipeline:
         self.final_windows = WindowFinder(self.cfg.required_distance_kb * KB, self.rule).find(self.req_hits)
 
     def _early_parameters(self) -> None:
-        """The rule and roles are known once the queries are loaded (as in -n): write run_parameters.txt before the long
-        search; 'find windows' writes it again with the hit counts. A problem here is left to that stage to report."""
+        """The rule and roles are known once the queries are loaded (as in -n): check them and write run_parameters.txt
+        before the long search ('find windows' writes it again with the hit counts). A wrong rule (an unknown name, a
+        name in both -rule and -ro) stops the run here, seconds in, not after hours of searching."""
+        if not self.queries.proteins:               # nothing loaded yet (only in tests with fake stages): check later
+            return
         try:
             self.resolve_roles()
-        except Exception as e:                       # noqa: BLE001 - same error is raised (and reported) at 'find windows'
-            log.debug("run_parameters.txt: rule not resolved before the search (%s)", e)
+        except GatorError as e:
             self.rule = None
-            return
+            raise GatorError(f"-rule: {e} (checked before the search; nothing was searched)") from e
         self.write_parameters()
 
     def write_parameters(self) -> None:
@@ -544,53 +542,85 @@ class GatorPipeline:
         self.tables.write_hits(all_hits, self.windows.locus_to_window)
         self.tables.write_windows(self.windows)       # where every window is: for gator-gc-genbanks / -neighborhoods
 
-    def check_unique_limit(self) -> int:
-        """Distinct windows (distinct protein sets); from 20,000 the score-table size is estimated on a sample, and above
-        --max-unique the run stops. Deduplication and the score table grow with the square of this number."""
+    def choose_scoring(self) -> str:
+        """Distinct windows (distinct protein sets) decide the scoring with --scoring auto: exact (1.x: DIAMOND per window,
+        cost and score table growing with the square of this number) up to --diamond-cluster-above, protein families above. A large
+        exact run gets a score-table estimate from a sample (from 20,000 distinct windows)."""
         from .estimate import ESTIMATE_FROM, estimate_table
 
+        cfg = self.cfg
         prints = self.proteome.fingerprints()
         n = self.n_distinct = len(set(prints.values()))
-        log.info("Distinct windows (distinct protein sets): %d of %d", n, len(prints))
+        log.info("Windows with distinct protein content: %d of %d (counted before deduplication)", n, len(prints))
+        mode = cfg.scoring
+        if mode == "auto":
+            mode = "families" if cfg.diamond_cluster_above and n > cfg.diamond_cluster_above else "exact"
+            if mode == "families":
+                log.info("Scoring: protein families (%d windows of distinct protein content > --diamond-cluster-above %d; --scoring exact forces 1.x "
+                         "scoring). See docs/scaling.md", n, cfg.diamond_cluster_above)
+        self.scoring_mode = mode
         est = None
-        if n >= ESTIMATE_FROM:
+        if mode == "exact" and n >= ESTIMATE_FROM:
             try:
-                est = estimate_table(self.cfg, self.windows, self.proteome, prints)
+                est = estimate_table(cfg, self.windows, self.proteome, prints)
             except Exception as e:                       # an estimate must never stop the run
                 log.warning("Could not estimate the score-table size: %s", e)
         self.table_estimate = est
-        limit = self.cfg.max_unique
-        if limit and n > limit:
-            self._limit_stop = True
-            raise TooManyWindowsError(
-                f"{n:,} distinct windows, more than --max-unique {limit:,}. Deduplication compares every distinct window "
-                f"with every other (up to {n * (n - 1):.2g} pairs)"
-                + (f"; {est.text()}" if est else "") + ". "
-                "The windows are written (windows_genbanks/gator_hits.tsv, windows.tsv). Options: narrow the search "
-                "(a second required gene in -rule, a smaller -rd) or split the genomes, e.g. by taxon; keep only the "
-                "window catalogue with --stop-after windows; or go on anyway with --max-unique 0"
-                + (" (add it to the same command with --resume: the searches and windows are reused)." if self.cfg.resume
-                   else " (start with --resume to reuse the searches and windows next time)."))
         if est:
             log.warning("Large deduplication: %d distinct windows; %s. The time shows in the Deduplication bar's ETA "
                         "after its first minutes.", n, est.text())
-        return n
+        return mode
 
     def deduplicate(self) -> None:
-        self.check_unique_limit()
-        remove_files([self.cfg.dedup_gfs])           # the rounds append to this file: never start from a partial one
+        mode = self.choose_scoring()
+        remove_files([self.cfg.dedup_gfs, self.cfg.neighbor_pairs])   # never start from (or keep) a partial/old score file
         req_opt = {h.locus for d in (self.req_hits, self.opt_hits) for lst in d.values() for h in lst}
-        self.dedup = Deduplicator(self.cfg, self.windows, self.proteome, req_opt, self.tables).run()
+        if mode == "families":
+            from .family_scoring import FamilyScoring
+            self.dedup = FamilyScoring(self.cfg, self.windows, self.proteome, req_opt, self.tables).run()
+        else:
+            self.dedup = Deduplicator(self.cfg, self.windows, self.proteome, req_opt, self.tables).run()
+
+    def _families(self) -> bool:
+        """Protein-family scoring too big to draw: only the best-neighbour pairs and one conservation table."""
+        return getattr(self.dedup, "scoring", "exact") == "families" and not getattr(self.dedup, "full", False)
+
+    def write_query_baselines(self) -> dict:
+        """concatenated_scores/query_baseline.tsv: the score each unique window gets from its query genes alone, used by
+        the network with --gfs-baseline subtract (and by gator-gc-network -b subtract later)."""
+        from ..analysis.scoring import FocalScorer, query_baseline
+        req_opt = {h.locus for d in (self.req_hits, self.opt_hits) for lst in d.values() for h in lst}
+        scorer = FocalScorer(req_opt)
+        os.makedirs(self.cfg.concatenated_dir, exist_ok=True)
+        out = {}
+        with open(self.cfg.query_baseline_tsv, "w") as fh:
+            fh.write("window\tquery_baseline\n")
+            for w in sorted(self.dedup.unique_windows):
+                info = self.windows.info.get(w) or self.windows.info.get(w + WINDOW_EXT)
+                b = query_baseline(scorer, info.loci) if info is not None else None
+                if b is not None:
+                    out[strip_ext(w)] = b
+                    fh.write(f"{strip_ext(w)}\t{b:.6f}\n")
+        return out
 
     def write_scores(self) -> None:
+        self.write_query_baselines()
+        if self._families():                           # pairs and conservation were written by the family scoring
+            remove_files([self.cfg.concatenated_gfs])
+            return
+        remove_files([self.cfg.neighbor_pairs])
         self.tables.write_concatenated(self.dedup.unique_windows)
         log.info("Concatenated focal scores written to %s", self.cfg.concatenated_dir)
         self.tables.write_conservation(self.dedup)
 
     def make_figures(self) -> None:
+        cfg, d = self.cfg, self.dedup
+        if self._families():
+            log.info("Figures: not drawn with protein-family scoring (one per unique window would be %d files). Draw "
+                     "chosen windows with gator-gc-neighborhoods %s -w ...", len(d.unique_windows), cfg.output_dir)
+            return
         from ..output.plotting import FigureMaker    # imported lazily: heavy plotting stack
 
-        cfg, d = self.cfg, self.dedup
         several = len(self.final_windows) != 1 and len(d.unique_windows) != 1
         ranked = scores = None
         if several and not cfg.no_neighborhood_figs:
@@ -612,13 +642,13 @@ class GatorPipeline:
         if cfg.no_network:
             log.info("Network: skipped (--no-network)")
             return
-        if not os.path.exists(cfg.concatenated_gfs):
+        if not os.path.exists(cfg.concatenated_gfs) and not os.path.exists(cfg.neighbor_pairs):
             log.info("Network: no focal scores (fewer than two unique windows), nothing to draw")
             return
         from .network import run_network
         try:                                       # the results are already written: a network problem must not fail the run
             run_network(cfg.output_dir, cfg.network_cutoffs, metadata=cfg.network_metadata, out_dir=cfg.network_dir,
-                        max_pairs=cfg.network_max_pairs)
+                        max_pairs=cfg.network_max_pairs, linkage=cfg.network_linkage)
         except (ValueError, FileNotFoundError, MemoryError) as e:
             log.warning("Network: skipped: %s. The other results are complete; fix it and run gator-gc-network %s",
                         e or type(e).__name__, cfg.output_dir)

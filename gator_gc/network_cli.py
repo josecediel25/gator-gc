@@ -16,6 +16,14 @@ def _parser() -> argparse.ArgumentParser:
                     help="family cutoffs on the average focal score (default: 0.3 0.5 0.7)")
     ap.add_argument("-s", "--similarity", choices=["mean", "min", "max"], default="mean",
                     help="pair similarity from the two focal scores: mean (default), min (stricter) or max")
+    ap.add_argument("-l", "--linkage", choices=["average", "complete", "single"], default="average",
+                    help="how pair similarities become families at a cutoff: average (default: the average over all\n"
+                         "member pairs >= cutoff), complete (every pair >= cutoff: tight, more families) or single\n"
+                         "(members linked by pairs >= cutoff: larger, chained families)")
+    ap.add_argument("-b", "--baseline", choices=["v1", "subtract"], default=None,
+                    help="network scores: v1 (as GATOR-GC 1.x) or subtract (the score above each focal's query-only\n"
+                         "score, so sharing only the query genes scores 0 at any window length). Default: as the run\n"
+                         "(--gfs-baseline). Families only; the run's tables and deduplication are not redone")
     ap.add_argument("-m", "--metadata", help="TSV/CSV to annotate and colour the network (first column: genome file or window)")
     ap.add_argument("--label-by", help="metadata column added to family labels, e.g. genus")
     ap.add_argument("--truth", help="metadata column with curated families: writes benchmark.tsv (ARI, V-measure, purity)")
@@ -31,7 +39,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     from .workflow.network import run_network
     try:
         summary = run_network(a.results, a.cutoffs, a.similarity, a.metadata, a.label_by, a.truth, a.output,
-                              max_pairs=a.max_pairs)
+                              max_pairs=a.max_pairs, linkage=a.linkage,
+                              baseline=a.baseline)
     except (ValueError, FileNotFoundError) as e:
         logging.getLogger("gator_gc").error("%s", e)
         return 1

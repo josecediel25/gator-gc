@@ -316,3 +316,99 @@ def test_per_focal_tables_only_with_score_tables():
             assert os.path.basename(os.path.dirname(cfg.dedup_gfs)) == where and os.path.exists(cfg.dedup_gfs), flags
     finally:
         dedup_mod.Diamond = saved
+
+
+class _IdentityDiamond:
+    """DIAMOND stand-in: identical sequences hit each other."""
+    def __init__(self, *a, **k): pass
+    def makedb(self, fasta, db):
+        open(db, "wb").write(open(fasta, "rb").read()); return db
+    def blastp(self, query, db, out, *a, **k):
+        def read(p):
+            recs, h = [], None
+            for line in open(p):
+                line = line.strip()
+                if line.startswith(">"): h = line[1:]
+                elif h: recs.append((h, line)); h = None
+            return recs
+        target = read(db)
+        with open(out, "w") as fh:
+            for qh, qs in read(query):
+                for hh, hs in target:
+                    if qs == hs:
+                        fh.write(f"{qh}\t{hh}\n")
+
+
+def _dedup_run(fam, sizes, queries=None, **kw):
+    """Deduplicate windows whose genes are the given sequences (the first gene of each is its query gene);
+    returns (window -> its unique window, the config)."""
+    import gator_gc.workflow.dedup as dedup_mod
+    saved = dedup_mod.Diamond
+    dedup_mod.Diamond = _IdentityDiamond
+    try:
+        d = tempfile.mkdtemp()
+        out = os.path.join(d, "out"); os.makedirs(os.path.join(out, "tmp"))
+        cfg = GatorConfig(required_faa=["x"], genomes=[], db_dir="x", output_dir=out, threads=1, no_neighborhood_figs=True, **kw)
+        ws, writer, req = WindowSet(), FastaDBWriter(os.path.join(out, "tmp", "db.faa")), set()
+        for n, (k, genes) in enumerate(fam.items(), 1):
+            name = f"window_{n}--{k}.gbff"
+            cds = [_cds(f"{k.lower()}{i}", i * 100)._replace(gator_query=None, gator_hit=None) for i in range(len(genes))]
+            for qi in (queries or {}).get(k, [0]):                    # query genes (required or optional)
+                req.add(cds[qi].locus)
+            ws.info[name] = WindowInfo(name, sizes[k], cds)
+            for c, g in zip(cds, genes):
+                writer.write(name, f"{n}|{c.cds_id}", g)
+        Deduplicator(cfg, ws, writer.close(), req, TableWriter(cfg)).run()
+        groups = {l.split("\t")[0].replace(".gbff", ""): l.split("\t")[1].replace(".gbff", "")
+                  for l in open(cfg.unq_comp_tsv).read().splitlines()}
+        return groups, cfg
+    finally:
+        dedup_mod.Diamond = saved
+
+
+def test_dedup_cutoff_below_one_needs_both_directions():
+    # A is the largest (focal first). B = A. X holds all of A's genes plus three more, one next to its query gene (MA):
+    # A -> X scores 1.0; X -> A misses that heavily weighted neighbour and scores about 0.86.
+    fam = {"A": ["MA", "MB", "MC"], "B": ["MA", "MB", "MC"], "X": ["MA", "MX", "MY", "MZ", "MB", "MC"]}
+    sizes = {"A": 9000, "B": 3000, "X": 5000}
+    one, _ = _dedup_run(fam, sizes, dedup_cutoff=1.0)          # 1.x: one direction (every gene of the focal found)
+    two, _ = _dedup_run(fam, sizes, dedup_cutoff=0.9)          # below 1.0: both directions
+    assert one["window_2--B"] == "window_1--A" and one["window_3--X"] == "window_1--A"
+    assert two["window_2--B"] == "window_1--A" and two["window_3--X"] == "window_3--X"
+
+
+def test_gfs_baseline_subtract_rescales_the_deduplication_scores_and_keeps_v1_in_a_column():
+    import csv
+    from gator_gc.analysis.scoring import FocalScorer, above_baseline, query_baseline
+    # Y shares A's query gene and one close neighbour: v1 score about 0.5 vs A, much less above A's baseline
+    fam = {"A": ["MA", "MB", "MC", "MD", "ME", "MF"], "Y": ["MA", "MB", "MQ", "MR", "MS", "MT"]}
+    sizes = {"A": 9000, "Y": 5000}
+    _, v1 = _dedup_run(fam, sizes)
+    _, sub = _dedup_run(fam, sizes, gfs_baseline="subtract", dedup_cutoff=0.4)
+    rows_v1 = {(r[0], r[1]): float(r[2]) for r in list(csv.reader(open(v1.dedup_gfs)))[1:]}
+    head, *rows = list(csv.reader(open(sub.dedup_gfs)))
+    assert head[2:] == ["Gator Focal Score", "Gator Focal Score (v1)"]
+    loci = [f"a{i}|_|g.gbk" for i in range(6)]
+    b = query_baseline(FocalScorer({loci[0]}), loci)
+    for r in rows:
+        assert np.isclose(float(r[3]), rows_v1[(r[0], r[1])])                 # the v1 column is the v1 score
+        if r[0].startswith("window_1"):
+            assert np.isclose(float(r[2]), above_baseline([float(r[3])], [b])[0], atol=1e-6)
+
+
+def test_subtract_uses_the_query_genes_both_windows_share_so_a_missing_optional_query_lowers_but_does_not_erase():
+    import csv
+    from gator_gc.analysis.scoring import FocalScorer
+    # A: required query MA, optional query MO next to it, then MB MC. B lacks MO but shares MA, MB, MC.
+    fam = {"A": ["MA", "MO", "MB", "MC"], "B": ["MA", "MB", "MC", "MZ"]}
+    sizes = {"A": 9000, "B": 5000}
+    queries = {"A": [0, 1], "B": [0]}
+    _, cfg = _dedup_run(fam, sizes, queries, gfs_baseline="subtract")
+    row = {(r[0], r[1]): r for r in list(csv.reader(open(cfg.dedup_gfs)))[1:]}[("window_1--A.gbff", "window_2--B.gbff")]
+    got, v1 = float(row[2]), float(row[3])
+    loci = [f"a{i}" for i in range(4)]
+    w = FocalScorer({"a0", "a1"}).weights(loci)
+    shared, full = w[0] / w.sum(), (w[0] + w[1]) / w.sum()     # pairwise: only MA is shared; per-window: MA and MO
+    assert np.isclose(v1, (w[0] + w[2] + w[3]) / w.sum())
+    assert np.isclose(got, (v1 - shared) / (1 - shared), atol=1e-6) and got > 0
+    assert v1 < full                                           # the per-window baseline would have clipped it to 0

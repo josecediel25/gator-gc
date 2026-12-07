@@ -107,7 +107,13 @@ class GatorConfig:
     dry_run: bool = False                                    # resolve queries, rule and roles, then stop before the genome search
     dedup_batch: int = 8                                     # focal windows per DIAMOND call (same results as 1)
     dedup_exact: bool = False                                # collapse windows with identical proteins before aligning
-    max_unique: int = 100_000                               # stop before deduplication above this many distinct windows (0: no limit)
+    diamond_cluster_above: int = 100_000                               # --scoring auto: families above this many windows of distinct protein content
+    dedup_cutoff: float = 1.0                                # windows group when GFS >= this (both directions below 1.0)
+    scoring: str = "auto"                                    # auto | exact (DIAMOND per window, 1.x) | families
+    gfs_baseline: str = "v1"                                # v1 | subtract: Gator focal scores above the query-only score
+    network_linkage: str = "average"                          # average | complete | single
+    network_neighbors: int = 30                              # family scoring: best neighbours kept per window
+    gfs_floor: float = -1.0                                  # family scoring: lowest pair score kept (-1: lowest network cutoff)
     stop_after: str = ""                                     # 'windows': finish after building the windows
     score_tables: bool = False                              # also write gator_scores/ and presence_absence/
     dedup_method: str = "iterative"                          # iterative | all-vs-all
@@ -168,6 +174,10 @@ class GatorConfig:
     def concatenated_dir(self) -> str: return self._p("concatenated_scores")
     @property
     def concatenated_gfs(self) -> str: return self._p("concatenated_scores", "concatenated_gfs.csv")
+    @property
+    def neighbor_pairs(self) -> str: return self._p("concatenated_scores", "neighbor_pairs.npz")
+    @property
+    def query_baseline_tsv(self) -> str: return self._p("concatenated_scores", "query_baseline.tsv")
 
     @property
     def clustermap_html(self) -> str: return self._p("concatenated_scores", "clustermap_gfs.html")

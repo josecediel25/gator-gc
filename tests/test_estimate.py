@@ -1,4 +1,4 @@
-"""Score-table estimate before a big deduplication, and its place in the --max-unique stop."""
+"""Score-table estimate before a big deduplication, and its place in the --diamond-cluster-above stop."""
 import os
 import tempfile
 
@@ -51,23 +51,20 @@ def test_estimate_counts_the_pairs_that_share_a_protein_and_scales_them():
         assert "40% of pairs" in est.text() and not any(f.startswith("estimate_") for f in os.listdir(cfg.tmp_dir))
 
 
-def test_the_stop_message_carries_the_estimate_and_a_failed_estimate_never_stops_the_run():
+def test_exact_scoring_logs_the_estimate_families_need_none_and_a_failed_estimate_never_stops_the_run():
     import gator_gc.workflow.estimate as es
     import gator_gc.workflow.pipeline as pl
-    from gator_gc.core.exceptions import TooManyWindowsError
     with tempfile.TemporaryDirectory() as d:
         db = _proteome(d, [(1, ["MKK"]), (2, ["MKK"] * 2), (3, ["MCC"])])
-        cfg = GatorConfig(db_dir=d, output_dir=os.path.join(d, "o"), max_unique=2)
-        p = pl.GatorPipeline(cfg); p.proteome = db
         es.ESTIMATE_FROM, saved_diamond = 2, es.Diamond
         es.Diamond = lambda *a: ExactDiamond()
         try:
-            try:
-                p.check_unique_limit(); assert False
-            except TooManyWindowsError as e:
-                assert "3 distinct windows" in str(e) and "of pairs share a protein" in str(e), str(e)
+            p = pl.GatorPipeline(GatorConfig(db_dir=d, output_dir=os.path.join(d, "o"), scoring="exact")); p.proteome = db
+            assert p.choose_scoring() == "exact" and "of pairs share a protein" in p.table_estimate.text()
+            p = pl.GatorPipeline(GatorConfig(db_dir=d, output_dir=os.path.join(d, "o"), diamond_cluster_above=2)); p.proteome = db
+            assert p.choose_scoring() == "families" and p.table_estimate is None and p.n_distinct == 3
             es.Diamond = lambda *a: (_ for _ in ()).throw(RuntimeError("no diamond"))
-            p2 = pl.GatorPipeline(GatorConfig(db_dir=d, output_dir=os.path.join(d, "o"), max_unique=0)); p2.proteome = db
-            assert p2.check_unique_limit() == 3 and p2.table_estimate is None
+            p = pl.GatorPipeline(GatorConfig(db_dir=d, output_dir=os.path.join(d, "o"))); p.proteome = db
+            assert p.choose_scoring() == "exact" and p.table_estimate is None
         finally:
             es.ESTIMATE_FROM, es.Diamond = 20_000, saved_diamond

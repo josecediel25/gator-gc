@@ -448,7 +448,7 @@ def test_resume_refuses_a_build_that_was_started_without_it():
 
 
 def _limit_pipeline(d, out, ran, **kw):
-    """A pipeline whose stages are fakes except the --max-unique check; 4 windows, 3 distinct protein sets."""
+    """A pipeline whose stages are fakes except the --diamond-cluster-above check; 4 windows, 3 distinct protein sets."""
     import gator_gc.workflow.pipeline as pl
     from gator_gc.core.models import WindowInfo, WindowSet
     from gator_gc.data.fileio import FastaDBWriter
@@ -476,7 +476,7 @@ def _limit_pipeline(d, out, ran, **kw):
         return f
     for n, f in (("classify_queries", None), ("check_query_overlaps", None), ("search_genome_database", None),
                  ("search_custom_hmms", None), ("find_windows", None), ("build_windows", build),
-                 ("deduplicate", lambda: p.check_unique_limit()), ("write_scores", None), ("make_figures", None),
+                 ("deduplicate", lambda: ran.append("mode: " + p.choose_scoring())), ("write_scores", None), ("make_figures", None),
                  ("make_network", None), ("make_genbanks", None)):
         setattr(p, n, stage(n, f))
     p.load_hmms = lambda: None
@@ -484,27 +484,16 @@ def _limit_pipeline(d, out, ran, **kw):
     return p
 
 
-def test_max_unique_stops_before_deduplication_and_resume_with_no_limit_reuses_the_windows():
-    from gator_gc.core.exceptions import TooManyWindowsError
+def test_above_diamond_cluster_above_auto_scoring_switches_to_families_and_scoring_exact_forces_1x():
     from gator_gc.data.gatordb import GatorDB
     with tempfile.TemporaryDirectory() as d:
         db = GatorDB(os.path.join(d, "x.gatordb"), create=True); db.finalize(n_cds=1)
         open(os.path.join(d, "x.dmnd"), "w").write(""); open(os.path.join(d, "q.faa"), "w").write(">a\nMKK\n")
-        out = os.path.join(d, "out")
-        ran = []
-        p = _limit_pipeline(d, out, ran, max_unique=2)
-        try:
-            p.run(); assert False
-        except TooManyWindowsError as e:
-            assert "3 distinct windows" in str(e) and "--max-unique 0" in str(e) and "--resume" in str(e)
-        assert ran[-2:] == ["deduplicate", ran[-1]] and ran[-1].startswith("status: STOPPED before deduplication"), ran
-        assert os.path.exists(os.path.join(out, "tmp", "p.faa"))                    # kept: the checkpoint needs it
-        ran = []
-        _limit_pipeline(d, out, ran, max_unique=3).run()                            # at the limit: goes on
-        assert ran[0] == "deduplicate" and ran[-1] == "status: completed", ran       # windows reused from the checkpoint
-        ran = []
-        p = _limit_pipeline(d, os.path.join(d, "out0"), ran, max_unique=0); p.run()  # 0: no limit
-        assert "status: completed" in ran
+        for kw, mode in (({"diamond_cluster_above": 2}, "families"), ({"diamond_cluster_above": 3}, "exact"), ({"diamond_cluster_above": 0}, "exact"),
+                         ({"diamond_cluster_above": 2, "scoring": "exact"}, "exact"), ({"scoring": "families"}, "families")):
+            ran = []
+            _limit_pipeline(d, os.path.join(d, "out_" + "_".join(f"{k}{v}" for k, v in kw.items())), ran, **kw).run()
+            assert f"mode: {mode}" in ran and ran[-1] == "status: completed", (kw, ran)
 
 
 def test_stop_after_windows_finishes_with_the_windows_and_resume_without_it_continues():
@@ -521,7 +510,7 @@ def test_stop_after_windows_finishes_with_the_windows_and_resume_without_it_cont
         assert ran == ["make_genbanks", "status: completed (windows only: --stop-after windows)"], ran
         ran = []
         _limit_pipeline(d, out, ran).run()                                          # the full run, from the windows
-        assert ran[:2] == ["deduplicate", "write_scores"] and ran[-1] == "status: completed", ran
+        assert ran[:3] == ["deduplicate", "mode: exact", "write_scores"] and ran[-1] == "status: completed", ran
 
 
 def test_stop_after_windows_refuses_wgbff_unique_and_fingerprints_are_cached_but_not_pickled():
@@ -538,3 +527,21 @@ def test_stop_after_windows_refuses_wgbff_unique_and_fingerprints_are_cached_but
         db = FastaDB(w.path, w.index)
         assert db.fingerprints() is db.fingerprints()
         assert "_prints" not in pickle.loads(pickle.dumps(db)).__dict__
+
+
+def test_a_code_update_is_named_as_the_reason_and_display_modules_do_not_block_a_resume(tmp_path):
+    import json
+    import pytest
+    import gator_gc.workflow.checkpoint as ck
+    from gator_gc.core.exceptions import GatorError
+    d = tmp_path / "out" / "checkpoint"
+    ck.Checkpoints(str(d), "full1", "search1", "win1").claim()
+    fp = json.loads((d / "run.fp").read_text())
+    assert fp["code"] == ck.code_digest()
+    fp.update(code="older-code", full="x", windows="y", search="z")             # saved by another version
+    (d / "run.fp").write_text(json.dumps(fp))
+    with pytest.raises(GatorError, match="different version of gator-gc") as e:
+        ck.Checkpoints(str(d), "full1", "search1", "win1").claim()
+    assert str(tmp_path / "out") in str(e.value)
+    assert {os.path.join("output", "plotting.py"), os.path.join("output", "heatmap_html.py")} <= ck._DISPLAY_ONLY
+    assert os.path.join("output", "tables.py") not in ck._DISPLAY_ONLY            # tables are written during the deduplication

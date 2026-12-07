@@ -118,6 +118,16 @@ class Diamond:
                 raise ExternalToolError(f"diamond makedb failed (exit {rc}) while reading the proteins from stdin.\n{err.read().strip()}")
         return db
 
+    def cluster(self, fasta: str, out: str, identity: float, member_cover: float, memory: str = "") -> str:
+        """``diamond cluster`` (DIAMOND 2.1+): every sequence assigned to one representative with at least ``identity``
+        % approximate identity and ``member_cover`` % of the member covered. Output: representative TAB member."""
+        cmd = [diamond_command(), "cluster", "-d", fasta, "-o", out, "--approx-id", str(identity),
+               "--member-cover", str(member_cover), "--threads", str(self.threads), "--quiet"]
+        if memory:
+            cmd += ["-M", memory]
+        _run(cmd)
+        return out
+
     def blastp(self, query: str, db: str, out: str, query_cover: float, identity: float,
                ultra_sensitive: bool = False, columns: Optional[Sequence[str]] = None,
                dbsize: Optional[int] = None, on_step: Optional[Callable[[int, int, int], None]] = None) -> None:

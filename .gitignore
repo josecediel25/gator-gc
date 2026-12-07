@@ -21,3 +21,7 @@ example/results/*.domtbl
 example/results/dmnd_out_*
 example/*_gator_databases/
 !example/proteins/*.faa
+example/results/
+example/output_name_gator_databases/
+example/results/
+example/output_name_gator_databases/

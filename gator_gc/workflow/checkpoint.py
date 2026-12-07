@@ -20,12 +20,12 @@ FORMAT = "2"
 # options that do not change the data computed before the figures (or are paths derived from the output directory)
 _IGNORED = {"output_dir", "threads", "verbose", "keep_tmp", "command_line", "resume", "dry_run",
             "no_conservation_figs", "max_neighbors", "max_heatmap", "genomes", "force",
-            "no_network", "network_cutoffs", "network_metadata", "network_max_pairs", "genbanks",
-            "max_unique", "stop_after"}
+            "no_network", "network_cutoffs", "network_metadata", "network_max_pairs", "network_linkage", "genbanks",
+            "stop_after"}
 
 
 # options that only affect what happens AFTER the searches (windows, scoring, deduplication, outputs)
-_DEDUP_ONLY = {"score_tables", "dedup_batch", "dedup_exact", "dedup_method", "conservation_plot", "no_neighborhood_figs"}
+_DEDUP_ONLY = {"score_tables", "dedup_batch", "dedup_exact", "dedup_method", "conservation_plot", "no_neighborhood_figs", "dedup_cutoff", "scoring", "network_neighbors", "gfs_floor", "diamond_cluster_above", "gfs_baseline"}
 _DOWNSTREAM = {"rule", "rule_optional", "required_distance_kb", "window_extension_kb"} | _DEDUP_ONLY
 SEARCH, WINDOWS, FULL = "search", "windows", "full"
 
@@ -41,15 +41,23 @@ def _digest(path: str) -> str:
     return h.hexdigest()[:16]
 
 
+# Modules that only draw or write pages and reports from finished results: they never produce checkpoint state, and their
+# outputs are made again, so a change to them (a figure fix) must not make a 2-hour search unusable.
+_DISPLAY_ONLY = {os.path.join("output", n) for n in ("plotting.py", "heatmap_html.py", "network_html.py", "network_files.py",
+                                                     "report.py")}
+
+
 def code_digest() -> str:
     """Hash of the tool's own source files: a checkpoint pickles internal objects, so it is only valid for the exact code
-    that wrote it (an upgrade between a stop and the resume could otherwise restore state the new code no longer expects)."""
+    that wrote it (an upgrade between a stop and the resume could otherwise restore state the new code no longer expects).
+    Display-only modules are left out (see _DISPLAY_ONLY)."""
     h = hashlib.sha256()
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))          # the gator_gc package directory
     for folder, dirs, files in sorted(os.walk(root)):
         dirs[:] = sorted(d for d in dirs if d != "__pycache__")
         for name in sorted(files):
-            if name.endswith(".py"):
+            rel = os.path.relpath(os.path.join(folder, name), root)
+            if name.endswith(".py") and rel not in _DISPLAY_ONLY:
                 with open(os.path.join(folder, name), "rb") as fh:
                     h.update(os.path.relpath(os.path.join(folder, name), root).encode() + fh.read())
     return h.hexdigest()[:16]
@@ -80,7 +88,7 @@ def output_fingerprint(cfg, db_stamp: str, also_ignore: tuple = ()) -> str:
     ``--force`` are left out). Equal hashes on a finished run mean there is nothing left to do. ``also_ignore=
     ("genbanks",)``: equal hashes mean only the window GenBank choice (-wgbff) changed."""
     return _fingerprint(cfg, db_stamp, {"output_dir", "threads", "verbose", "keep_tmp", "command_line", "resume", "dry_run",
-                                        "genomes", "force", "max_unique", *also_ignore}, {})
+                                        "genomes", "force", *also_ignore}, {})
 
 
 def search_fingerprint(cfg, db_stamp: str) -> str:
@@ -109,7 +117,8 @@ class Checkpoints:
 
         os.makedirs(self.dir, exist_ok=True)
         path = os.path.join(self.dir, "run.fp")
-        mine = {"full": self.fingerprint, "windows": self.windows_fingerprint, "search": self.search_fingerprint}
+        mine = {"full": self.fingerprint, "windows": self.windows_fingerprint, "search": self.search_fingerprint,
+                "code": code_digest()}
         if not os.path.exists(path):
             self._write_fp(path, mine)
             return None
@@ -126,9 +135,13 @@ class Checkpoints:
                     wipe_downstream(level)
                 self._write_fp(path, mine)
                 return level
+        if old.get("code") and old["code"] != mine["code"]:
+            raise GatorError("The run in this output directory was saved by a different version of gator-gc (its code "
+                             "changed since, e.g. by installing an update), and its checkpoints hold that version's "
+                             f"internal data, so it cannot be resumed. Start it again: use a new -o, or delete {os.path.dirname(self.dir)}.")
         raise GatorError("The output directory holds a run with different queries, query/HMM files, search thresholds or "
-                         "database, or it was written by a different version of gator-gc, so it cannot be resumed. "
-                         "Use a new -o, or delete this directory.")
+                         "database" + ("" if old.get("code") else ", or one saved by a different version of gator-gc")
+                         + f", so it cannot be resumed. Use a new -o, or delete {os.path.dirname(self.dir)}.")
 
     @staticmethod
     def _write_fp(path: str, fp: Dict[str, str]) -> None:

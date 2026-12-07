@@ -10,7 +10,7 @@ from xml.sax.saxutils import escape
 
 import numpy as np
 
-from ..analysis.network import Family, Network, genome_of
+from ..analysis.network import Family, Network, genome_of, is_mibig
 
 
 def _cut(c: float) -> str:
@@ -27,12 +27,12 @@ def write_tables(net: Network, cutoffs: List[float], labels: Dict[float, np.ndar
     p = os.path.join(out_dir, "nodes.tsv")
     with open(p, "w", newline="") as fh:
         w = csv.writer(fh, delimiter="\t")
-        head = ["window", "genome", "copies", "identical_windows", "queries"]
+        head = ["window", "genome", "mibig", "grouped", "grouped_windows", "queries"]
         for c in cutoffs:
             head += [f"family_{_cut(c)}", f"family_label_{_cut(c)}", f"representative_{_cut(c)}"]
         w.writerow(head + meta_cols + ["x", "y"])
         for i, win in enumerate(net.windows):
-            row = [win, genome_of(win), net.size(i), ",".join(net.copies.get(win, [])),
+            row = [win, genome_of(win), "yes" if is_mibig(win) else "no", net.size(i), ",".join(net.copies.get(win, [])),
                    ",".join(sorted(net.queries.get(win, {})))]
             for c in cutoffs:
                 f = int(labels[c][i])
@@ -47,7 +47,7 @@ def write_tables(net: Network, cutoffs: List[float], labels: Dict[float, np.ndar
         p = os.path.join(out_dir, f"families_{_cut(c)}.tsv")
         with open(p, "w", newline="") as fh:
             w = csv.writer(fh, delimiter="\t")
-            w.writerow(["family", "label", "unique_windows", "windows_with_copies", "mean_similarity", "representative",
+            w.writerow(["family", "label", "unique_windows", "all_windows", "mean_similarity", "representative",
                         "core_queries", "variable_queries", "members"])
             for f in fams[c]:
                 w.writerow([f"F{f.id + 1}", f.label, f.unique_windows or len(f.members), f.windows_with_copies, f.mean_similarity,
@@ -82,7 +82,7 @@ def write_edges(net: Network, cutoff: float, out_dir: str) -> str:
 def write_graphml(net: Network, cutoff: float, labels: np.ndarray, fams: List[Family], colors: List[str], pos: np.ndarray,
                   meta_cols: List[str], path: str) -> None:
     """GraphML for Gephi / Cytoscape: edges with similarity >= cutoff, every node annotation (family, label, colour,
-    copies, queries, metadata) and the layout coordinates (x, y)."""
+    grouped windows, queries, metadata) and the layout coordinates (x, y)."""
     attrs = _node_attrs(net, labels, fams, colors, meta_cols)
     typ = lambda v: "boolean" if isinstance(v, bool) else "int" if isinstance(v, int) else "double" if isinstance(v, float) else "string"  # noqa: E731
     keys = [(k, typ(v)) for k, v in attrs[0].items()] + [("x", "double"), ("y", "double")] if attrs else []
@@ -124,8 +124,9 @@ def _node_attrs(net: Network, labels: np.ndarray, fams: List[Family], colors: Li
     for i, win in enumerate(net.windows):
         f = by_id[int(labels[i])]
         copies = net.size(i)
-        a = {"name": win, "genome": genome_of(win), "family": f"F{f.id + 1}", "family_label": f.label,
-             "family_size": f.unique_windows or len(f.members), "representative": i in reps, "copies": copies,
+        a = {"name": win, "genome": genome_of(win), "mibig": is_mibig(win), "shape": "TRIANGLE" if is_mibig(win) else "ELLIPSE",
+             "family": f"F{f.id + 1}", "family_label": f.label,
+             "family_size": f.unique_windows or len(f.members), "representative": i in reps, "grouped": copies,
              "queries": ",".join(sorted(net.queries.get(win, {}))), "core_queries": ",".join(f.core),
              "color": colors[f.id], "size": _node_size(copies),
              "border_width": 4.0 if i in reps else 1.0, "display_label": f.label if i in reps else ""}
@@ -169,7 +170,7 @@ STYLE = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     </network>
     <node>
       <dependency name="nodeSizeLocked" value="true"/>
-      <visualProperty name="NODE_SHAPE" default="ELLIPSE"/>
+      <visualProperty name="NODE_SHAPE" default="ELLIPSE"><passthroughMapping attributeName="shape" attributeType="string"/></visualProperty>
       <visualProperty name="NODE_FILL_COLOR" default="#C4C4C4"><passthroughMapping attributeName="color" attributeType="string"/></visualProperty>
       <visualProperty name="NODE_SIZE" default="20.0"><passthroughMapping attributeName="size" attributeType="float"/></visualProperty>
       <visualProperty name="NODE_BORDER_PAINT" default="#333333"/>

@@ -56,6 +56,7 @@ def genome_prefilter(queries: QuerySet, rule: Rule, db: GatorDB) -> Optional[Gen
         log.info("Genome prefilter not used: protein ids are not in one block per genome in this database")
         return None
     lo, hi, gid = ranges
+    t1 = time.time()
     probe = GenomeFilter(lo, hi, gid, np.empty(0, dtype=np.int64), db)
     sets, total = {}, 0
     for q in queries.of_type("req"):
@@ -66,11 +67,12 @@ def genome_prefilter(queries: QuerySet, rule: Rule, db: GatorDB) -> Optional[Gen
     keep = rule.possible_genomes(sets)
     with_hits = np.unique(np.concatenate(list(sets.values()))) if sets else np.empty(0, dtype=np.int64)
     if keep is None or len(keep) >= len(with_hits):
-        log.info("Genome prefilter: every genome with hits could hold a window under this rule (%.0f s)", time.time() - t0)
+        log.info("Genome prefilter: every genome with hits could hold a window under this rule (id ranges %.0f s, rule "
+                 "%.0f s)", t1 - t0, time.time() - t1)
         return None
     probe.keep = keep
     log.info("Genome prefilter: %d of %d genomes with hits could hold a window under this rule; only their hits are "
-             "located (%.0f s)", len(keep), len(with_hits), time.time() - t0)
+             "located (id ranges %.0f s, rule %.0f s)", len(keep), len(with_hits), t1 - t0, time.time() - t1)
     return probe
 
 

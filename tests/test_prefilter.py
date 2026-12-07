@@ -82,3 +82,22 @@ def test_no_prefilter_when_the_rule_cannot_exclude_a_genome():
         q = QuerySet(); q.add_hmm("a", "req", [1, 7]); q.add_hmm("b", "req", [2])
         assert genome_prefilter(q, Rule.parse("a or not b"), db) is None
         assert genome_prefilter(q, Rule.parse("a"), db) is None             # every genome with hits qualifies
+
+
+def test_genome_id_ranges_are_cached_next_to_the_database_and_recomputed_when_it_changes():
+    import sqlite3
+    with tempfile.TemporaryDirectory() as d:
+        db = _db(d, [[3, 2], [4]])
+        first = db.genome_id_ranges()
+        assert os.path.exists(os.path.join(d, "x.genome_ranges.npz"))
+        computed = db._compute_genome_id_ranges
+        db._compute_genome_id_ranges = lambda chunk=0: (_ for _ in ()).throw(AssertionError("not read from the cache"))
+        assert [a.tolist() for a in db.genome_id_ranges()] == [a.tolist() for a in first]
+        db.close()
+        con = sqlite3.connect(os.path.join(d, "x.gatordb"))                      # the database changes (e.g. --update)
+        con.execute("DELETE FROM cds WHERE id > 5")
+        con.execute("UPDATE meta SET value='later' WHERE key='created'")
+        con.commit()
+        con.close()
+        db = GatorDB(os.path.join(d, "x.gatordb"))
+        assert db.genome_id_ranges()[2].tolist() == [1] and computed is not None

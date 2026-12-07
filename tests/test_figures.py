@@ -183,13 +183,19 @@ def test_tooltips_and_features_table_show_query_role_and_hit_statistics():
             fh.write("pigC\treq\tFalse\tFalse\t1\t9\tL1|_|g.gbk\tg.gbk|-|c\t55.2\t98.6\t1e-30\t1\n")
             fh.write("pigX\treq\tFalse\tFalse\t1\t9\tL1|_|g.gbk\tg.gbk|-|c\t40.0\t70.0\t1e-05\t1\n")      # weaker second query
             fh.write("PF00109\topt\tFalse\tFalse\t1\t9\tL2|_|g.gbk\tg.gbk|-|c\tNA\t80.0\t2e-12\t1\n")   # an HMM hit
-        fm = FigureMaker(cfg, types.SimpleNamespace(info={}), {"w": {"L1|_|g.gbk": 0.5}})
+            fh.write("DUF4135\treq\tFalse\tFalse\t1\t9\tL4|_|g.gbk\tg.gbk|-|c\tNA\t99.73\t1.26e-53\t1\n")  # cds(DUF4135
+            fh.write("LANC_like\treq\tFalse\tFalse\t1\t9\tL4|_|g.gbk\tg.gbk|-|c\tNA\t95.1\t3.4e-40\t1\n")   # and LANC_like)
+        win = types.SimpleNamespace(cds=[types.SimpleNamespace(locus=f"L{k}|_|g.gbk") for k in range(1, 5)])
+        fm = FigureMaker(cfg, types.SimpleNamespace(info={"w": win}), {"w": {"L1|_|g.gbk": 0.5}})
         cds = lambda locus, q, hit, nrps=False, edge=False: CDSMeta(1, 9, 1, locus, "p", q, nrps, False, hit, edge)
         t1 = fm._tooltip(cds("L1|_|g.gbk", "req", "pigC"))
-        assert t1 == {"Role": "required", "Query": "pigC, pigX", "Identity (%)": "55.2", "Query cover (%)": "98.6",
-                      "E-value": "1e-30", "Conservation": "50% (by query hit)"}                              # best hit: lowest E-value
+        assert t1 == {"Role": "required", "Query": "pigC, pigX", "Identity (%)": "55.2; 40.0", "Query cover (%)": "98.6; 70.0",
+                      "E-value": "1e-30; 1e-05", "Conservation": "50% (by query hit)"}           # every query, in Query's order
         t2 = fm._tooltip(cds("L2|_|g.gbk", "opt", "PF00109", nrps=True))
-        assert t2["Role"] == "optional" and "Identity (%)" not in t2 and t2["Query cover (%)"] == "80.0" and t2["NRPS/PKS"] == "NRPS"
+        assert t2["Role"] == "optional" and t2["Identity (%)"] == "-" and t2["Query cover (%)"] == "80.0" and t2["NRPS/PKS"] == "NRPS"
+        t4 = fm._tooltip(cds("L4|_|g.gbk", "req", "DUF4135"))                    # two HMM profiles on one gene
+        assert (t4["Query"], t4["Identity (%)"], t4["Query cover (%)"], t4["E-value"]) == \
+            ("DUF4135, LANC_like", "-; -", "99.73; 95.1", "1.26e-53; 3.4e-40")
         t3 = fm._tooltip(cds("L3|_|g.gbk", None, None, edge=True))
         assert t3["Role"] == "neighbor" and "Query" not in t3 and t3["Contig edge"].startswith("yes")
 
@@ -212,3 +218,44 @@ def test_query_gene_labels_survive_pygenomeviz_hypothetical_filter():
     for product in ("hypothetical protein", "Conserved Hypothetical protein"):
         label = FigureMaker._label(CDSMeta(0, 9, 1, "t1", product, "req", False, False, "PTPS", False))
         assert "hypothetical" not in label.lower() and label.replace("​", "") == f"[req:PTPS] {product}"
+
+
+def test_hit_stats_keep_only_window_genes_and_the_four_columns(tmp_path):
+    import sys
+    sys.path.insert(0, os.path.dirname(__file__))
+    from helpers import _strict_pygenomeviz_stub
+    sys.modules.setdefault("pygenomeviz", _strict_pygenomeviz_stub()[0])
+    from gator_gc.output.plotting import FigureMaker
+    p = tmp_path / "gator_hits.tsv"
+    p.write_text("genome\tlocus\tquery_protein\tidentity_pct\tquery_cover_pct\tevalue\twindow\n"
+                 "g\tA\tq1\t50\t90\t1e-10\t1\ng\tB\tq1\t40\t80\t1e-5\tNA\ng\tA\tq2\tNA\tNA\t1e-20\t1\n")
+    got = FigureMaker._read_hit_stats(str(p), {"A"})
+    assert list(got) == ["A"] and [r["query_protein"] for r in got["A"]] == ["q1", "q2"]
+    assert set(got["A"][0]) == {"query_protein", "identity_pct", "query_cover_pct", "evalue"}
+
+
+def test_neighborhood_figures_get_the_windows_shown_menu_and_custom_figures_open_on_all(tmp_path):
+    import re
+    import shutil
+    import subprocess
+    import sys
+    sys.path.insert(0, os.path.dirname(__file__))
+    from helpers import _strict_pygenomeviz_stub
+    sys.modules.setdefault("pygenomeviz", _strict_pygenomeviz_stub()[0])
+    from gator_gc.output.plotting import FigureMaker
+    page = "<html><head></head><body><script>var FEATURES_JSON = {};</script></body></html>"
+    for shown, want in ((FigureMaker.SHOWN_NEIGHBORS, "var SHOWN = 5;"), (0, "var SHOWN = 0;")):
+        p = tmp_path / f"f{shown}.html"
+        p.write_text(page)
+        FigureMaker._widen_tooltips(str(p), None, {}, "conservation", shown)
+        FigureMaker._widen_tooltips(str(p), None, {}, "conservation", shown)       # safe to run again: added once
+        html = p.read_text()
+        assert html.count('id="gator-tracks"') == 1 and want in html
+    q = tmp_path / "cons.html"                                                     # conservation figures: no menu
+    q.write_text(page)
+    FigureMaker._widen_tooltips(str(q), None, {}, "conservation")
+    assert "gator-tracks" not in q.read_text()
+    if shutil.which("node"):                                                       # the script parses
+        js = re.search(r'<script id="gator-tracks">(.*?)</script>', html, re.S).group(1)
+        (tmp_path / "t.js").write_text(js)
+        assert subprocess.run(["node", "--check", str(tmp_path / "t.js")], capture_output=True).returncode == 0

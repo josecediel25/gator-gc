@@ -14,15 +14,23 @@ log = logging.getLogger(__name__)
 
 
 class CounterFormatter(logging.Formatter):
-    """Prefixes every record with a running message number: [12] - time - LEVEL - msg."""
+    """Prefixes every record with a running message number: [12] - time - LEVEL - msg. The number is in shared memory,
+    so forked workers (figures, searches) continue the main process's count instead of repeating numbers."""
 
     def __init__(self, fmt=None, datefmt=None):
         super().__init__(fmt, datefmt)
-        self.counter = 0
+        import multiprocessing
+        self._n = multiprocessing.Value("q", 0)
+
+    @property
+    def counter(self) -> int:
+        return self._n.value
 
     def format(self, record):
-        self.counter += 1
-        record.custom_counter = f"[{self.counter}]"
+        with self._n.get_lock():
+            self._n.value += 1
+            n = self._n.value
+        record.custom_counter = f"[{n}]"
         return super().format(record)
 
 
@@ -59,9 +67,12 @@ class Progress:
     active: "Progress | None" = None
     _lock = threading.Lock()
 
-    def __init__(self, label: str, total: int, unit: str = "", stream=None, initial: int = 0) -> None:
-        """``initial``: items already finished by an earlier session (``--resume``); the bar starts there and the ETA
-        is based only on the speed of this session."""
+    def __init__(self, label: str, total: int, unit: str = "", stream=None, initial: int = 0,
+                 initial_note: str = "done before this session") -> None:
+        """``initial``: items already finished before the work counted by the bar (by an earlier session with --resume,
+        or by a quick step such as grouping identical windows); the bar starts there and the ETA is based only on the
+        speed of the rest. ``initial_note`` says which, in the log."""
+        self.initial_note = initial_note
         self.label, self.total, self.unit = label, int(total), unit
         self.initial = min(max(int(initial), 0), self.total)
         self.done, self.t0, self._last = self.initial, time.time(), 0.0
@@ -75,7 +86,7 @@ class Progress:
         if self.total > 0:
             todo = self.total - self.done
             self._say("%s: started, %d %s to do%s", self.label, todo, self.unit,
-                      f" ({self.done} of {self.total} were done before this session)" if self.initial else "")
+                      f" ({self.done} of {self.total} were {self.initial_note})" if self.initial else "")
         if self.tty:
             Progress.active = self
             self.draw(force=True)
@@ -159,7 +170,7 @@ class Progress:
             if Progress.active is self:
                 Progress.active = None
         if summary and self.total > 0:                      # on the console too, so it is the last thing the bar leaves behind
-            before = f" ({self.initial} done before this session)" if self.initial else ""
+            before = f" ({self.initial} {self.initial_note})" if self.initial else ""
             log.info("%s: complete, %d/%d %s in %s%s", self.label, self.done, self.total, self.unit,
                      format_seconds(time.time() - self.t0), before)
 

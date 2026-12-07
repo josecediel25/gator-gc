@@ -14,6 +14,7 @@ class FocalScore:
     weighted: np.ndarray        # (loci, windows) presence * positional weight
     sums: np.ndarray            # (windows,)
     gfs: np.ndarray             # (windows,) sums / max(sums)  -> 1.0 == fully conserved
+    v1: Optional[np.ndarray] = None   # with --gfs-baseline subtract: the v1 scores (gfs then holds the rescaled ones)
 
 
 class FocalScorer:
@@ -28,6 +29,16 @@ class FocalScorer:
     def __init__(self, req_opt_loci: Set[str]) -> None:
         self.req_opt_loci = req_opt_loci
 
+    def weights(self, loci) -> Optional[np.ndarray]:
+        """Positional weight of every locus (None if none is a required/optional locus)."""
+        n = len(loci)
+        focal_pos = np.array([i + 1 for i, l in enumerate(loci) if l in self.req_opt_loci], dtype=float)
+        if n == 0 or focal_pos.size == 0:
+            return None
+        sd = ((n + 1) * 15) / 200
+        x = np.arange(1, n + 1, dtype=float)
+        return np.exp(-0.5 * ((x[None, :] - focal_pos[:, None]) / sd) ** 2).max(axis=0)
+
     def score(self, pa: PresenceAbsence) -> Optional[FocalScore]:
         n = len(pa.loci)
         focal_pos = np.array([i + 1 for i, l in enumerate(pa.loci) if l in self.req_opt_loci], dtype=float)
@@ -41,6 +52,39 @@ class FocalScorer:
         peak = sums.max()
         gfs = sums / peak if peak != 0 else np.zeros_like(sums)
         return FocalScore(weighted, sums, gfs)
+
+
+def shared_query_baseline(scorer: "FocalScorer", pa: PresenceAbsence, score: FocalScore) -> np.ndarray:
+    """For every window: the part of its focal score that comes from the focal's query genes it also has (the pairwise
+    baseline of --gfs-baseline subtract). Query genes every window has count as the shared minimum; a query gene the
+    window lacks (an optional query, or the other side of an 'or' in the rule) is not part of it, so its absence lowers
+    the rescaled score instead of erasing it."""
+    q = np.array([l in scorer.req_opt_loci for l in pa.loci])
+    peak = score.sums.max()
+    if peak == 0 or not q.any():
+        return np.zeros_like(score.gfs)
+    return score.weighted[q].sum(axis=0) / peak
+
+
+def query_baseline(scorer: "FocalScorer", loci) -> Optional[float]:
+    """The focal score a window gets from sharing ALL of the focal's required/optional (query) genes and nothing else:
+    their share of the focal's positional weight (the per-window baseline; runs scored with --gfs-baseline subtract use
+    the pairwise one, :func:`shared_query_baseline`). It depends on the window's length (0.48 for 10 genes, 0.05 for 100 with one query gene
+    in the middle), which is what --gfs-baseline subtract removes."""
+    w = scorer.weights(loci)
+    if w is None:
+        return None
+    q = np.array([l in scorer.req_opt_loci for l in loci])
+    return float(w[q].sum() / w.sum())
+
+
+def above_baseline(g: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Scores rescaled so the query baseline is 0 and a full match is 1: (g - b) / (1 - b), clipped to [0, 1]. A window
+    made only of query genes (b = 1) has nothing to compare beyond them: 1 if matched in full, else 0."""
+    g, b = np.asarray(g, dtype=np.float64), np.asarray(b, dtype=np.float64)
+    room = 1 - b
+    out = np.where(room > 1e-9, (g - b) / np.where(room > 1e-9, room, 1), (g >= 1 - 1e-9).astype(float))
+    return np.clip(out, 0.0, 1.0)
 
 
 def conservation_measures(pa: PresenceAbsence, cols: np.ndarray, weights: np.ndarray):

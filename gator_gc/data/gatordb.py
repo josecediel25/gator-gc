@@ -485,7 +485,44 @@ class GatorDB:
             out.update(self.con.execute(f"SELECT id, translation FROM cds WHERE id IN ({marks})", part))
         return out
 
+    def _ranges_key(self) -> str:
+        """What the genome id ranges depend on: the build/update times and the highest genome, contig and protein ids
+        (each MAX(id) is one index lookup)."""
+        m = self.meta()
+        tops = [self.con.execute(f"SELECT MAX(id) FROM {t}").fetchone()[0] for t in ("genome", "contig", "cds")]
+        return "|".join(str(x) for x in (m.get("created"), m.get("updated"), *tops))
+
+    def ranges_cache_path(self) -> str:
+        return os.path.splitext(os.path.abspath(self.path))[0] + ".genome_ranges.npz"
+
     def genome_id_ranges(self, chunk: int = 1_000_000):
+        """genome_id_ranges, read from the cache next to the database when it matches this database; else computed (one
+        scan of the CDS index: about 13 min for 7.6 billion CDS) and saved there for later runs (if the folder is
+        writable)."""
+        import numpy as np
+        path, key = self.ranges_cache_path(), self._ranges_key()
+        try:
+            with np.load(path, allow_pickle=False) as z:
+                if str(z["key"]) == key:
+                    log.debug("Genome id ranges read from %s", path)
+                    return (z["lo"], z["hi"], z["gid"]) if z["ok"] else None
+        except (OSError, KeyError, ValueError):
+            pass
+        t0 = time.time()
+        got = self._compute_genome_id_ranges(chunk)
+        try:
+            tmp = path + f".{os.getpid()}.tmp.npz"
+            e = np.empty(0, dtype=np.int64)
+            lo, hi, gid = got if got is not None else (e, e, e)
+            np.savez(tmp, key=np.array(key), ok=np.array(got is not None), lo=lo, hi=hi, gid=gid)
+            os.replace(tmp, path)
+            log.info("Genome id ranges: computed in %.0f s and saved to %s (later runs read them from there)",
+                     time.time() - t0, path)
+        except OSError as err:
+            log.info("Genome id ranges: computed in %.0f s; not saved (%s), so every run computes them", time.time() - t0, err)
+        return got
+
+    def _compute_genome_id_ranges(self, chunk: int = 1_000_000):
         """(first protein id, last protein id, genome id) of every genome with proteins, sorted by first id, or None.
 
         Proteins are numbered contig by contig as genomes are indexed (one writer), so every genome owns one block of

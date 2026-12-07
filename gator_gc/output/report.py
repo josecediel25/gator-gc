@@ -163,7 +163,14 @@ def gator_parameters_text(p, partial: bool = False) -> str:
     _section(lines, "Deduplication")
     _kv(lines, "Method (--dedup-method)", cfg.dedup_method)
     _kv(lines, "Focal windows per DIAMOND call", cfg.dedup_batch if cfg.dedup_method == "iterative" else "n/a (single run)")
-    _kv(lines, "Distinct window limit (--max-unique)", f"{cfg.max_unique:,}" if cfg.max_unique else "none")
+    _kv(lines, "Scoring (--scoring)", cfg.scoring + (f", protein families above {cfg.diamond_cluster_above:,} windows of distinct protein content"
+                                                      if cfg.scoring == "auto" and cfg.diamond_cluster_above else ""))
+    _kv(lines, "Network", "skipped (--no-network)" if cfg.no_network else
+        f"cutoffs {' '.join(f'{c:g}' for c in cfg.network_cutoffs)}, {cfg.network_linkage} linkage"
+        )
+    _kv(lines, "Gator focal score (--gfs-baseline)", "v1 (as GATOR-GC 1.x)" if cfg.gfs_baseline != "subtract" else
+        "subtract: above each focal window's query-only score, for deduplication, tables, figures and network")
+    _kv(lines, "Grouping cutoff (--dedup-cutoff)", f"{cfg.dedup_cutoff:g}" + (" (both directions)" if cfg.dedup_cutoff < 1 else ""))
     if cfg.stop_after:
         _kv(lines, "Stop after (--stop-after)", f"{cfg.stop_after}: no deduplication, scores, figures or network")
     _kv(lines, "Exact-duplicate collapse", "on (--dedup-exact)" if cfg.dedup_exact else "off")
@@ -207,7 +214,9 @@ def gator_results_text(p, status: str) -> str:
         _kv(lines, "Windows found", len(p.final_windows))
         _kv(lines, "Genomes with windows", len({w[0].genome_contig_id.split('|-|')[0] for w in p.final_windows}))
     if getattr(p, "n_distinct", None) is not None:
-        _kv(lines, "Distinct windows (protein sets)", p.n_distinct)
+        _kv(lines, "Windows with distinct protein content", p.n_distinct)
+    if getattr(p, "scoring_mode", None):
+        _kv(lines, "Scoring used", "protein families (docs/scaling.md)" if p.scoring_mode == "families" else "exact (DIAMOND per window, as 1.x)")
     if getattr(p, "table_estimate", None) is not None:
         _kv(lines, "Score table estimate", p.table_estimate.text())
     if p.dedup is not None:

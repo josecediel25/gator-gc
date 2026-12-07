@@ -155,3 +155,32 @@ def test_gator_gc_neighborhoods_draws_the_windows_in_the_given_order_with_links(
 def FinishedRunResidues(cfg):
     from gator_gc.workflow.from_results import FinishedRun
     return FinishedRun(cfg.output_dir).window_protein_residues
+
+
+def test_neighborhoods_family_id_expands_to_representative_then_members_by_score():
+    import pytest
+    from gator_gc.core.exceptions import GatorError
+    from gator_gc.neighborhoods_cli import expand_families
+    with tempfile.TemporaryDirectory() as d:
+        net, dedup = os.path.join(d, "gator_network"), os.path.join(d, "dedup")
+        os.makedirs(net)
+        os.makedirs(dedup)
+        head = "family\tlabel\tunique_windows\tall_windows\tmean_similarity\trepresentative\tcore_queries\tvariable_queries\tmembers\n"
+        for c in ("0.3", "0.5"):
+            open(os.path.join(net, f"families_{c}.tsv"), "w").write(
+                head + "F1\tlanthi\t3\t5\t0.8\twindow_5--g\t\t\twindow_2--g,window_5--g,window_9--g\n"
+                       "F2\tF2\t1\t1\t1\twindow_7--g\t\t\twindow_7--g\n")
+        open(os.path.join(dedup, "unq_comp.tsv"), "w").write(           # unique windows map to themselves, names may have .gbff
+            "window_4--g.gbff\twindow_9--g\nwindow_3--g\twindow_9--g\nwindow_9--g.gbff\twindow_9--g\nwindow_5--g.gbff\twindow_5--g\n")
+        run = types.SimpleNamespace(results=d, cfg=types.SimpleNamespace(dedup_dir=dedup),
+                                    number=lambda n: int(n.split("--")[0].split("_")[1]),
+                                    scores_from=lambda rep, names: {"window_9--g.gbff": 0.9, "window_2--g.gbff": 0.4})
+        assert expand_families(run, ["F1"]) == (["window_5--g", "window_9--g", "window_2--g"], "F1_0.5")  # best score first
+        got, name = expand_families(run, ["f1"], cutoff=0.3, with_grouped=True)
+        assert got == ["window_5--g", "window_9--g", "window_3--g", "window_4--g", "window_2--g"] and name == "F1_0.3"
+        assert expand_families(run, ["window_1", "F2"]) == (["window_1", "window_7--g"], None)      # mixed: no default name
+        assert expand_families(run, ["window_1"]) == (["window_1"], None)                         # no family: untouched
+        with pytest.raises(GatorError, match="no families at cutoff 0.7"):
+            expand_families(run, ["F1"], cutoff=0.7)
+        with pytest.raises(GatorError, match="No family F3"):
+            expand_families(run, ["F3"])

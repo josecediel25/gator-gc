@@ -6,7 +6,7 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
-from ..analysis.network import Family, Network, genome_of
+from ..analysis.network import Family, Network, genome_of, is_mibig
 
 PALETTE = ["#4e79a7", "#f28e2b", "#59a14f", "#e15759", "#76b7b2", "#edc948", "#b07aa1", "#ff9da7", "#9c755f", "#1f77b4",
            "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#17becf", "#bcbd22", "#7f7f7f", "#aec7e8", "#ffbb78"]
@@ -36,11 +36,15 @@ def write_html(net: Network, cutoffs: List[float], labels: Dict[float, np.ndarra
     """The interactive page. ``view``: set when every node is a family of a big run (see reduced_view)."""
     low = min(cutoffs)
     e = _page_edges(net, low)
-    edges = np.column_stack([net.a[e], net.b[e], np.round(net.sim[e], 3)]).tolist()
-    edges = [[int(i), int(j), w] for i, j, w in edges]
+    if net.alt_sim is not None and len(net.alt_sim) == len(net.sim):    # both scores of every link
+        edges = [[int(i), int(j), round(float(w), 3), round(float(x), 3)]
+                 for i, j, w, x in zip(net.a[e], net.b[e], net.sim[e], net.alt_sim[e])]
+    else:
+        edges = [[int(i), int(j), round(float(w), 3)] for i, j, w in zip(net.a[e], net.b[e], net.sim[e])]
     nodes = []
     for i, w in enumerate(net.windows):
-        nodes.append({"n": w, "g": genome_of(w), "c": net.size(i), "d": net.copies.get(w, [])[:200],
+        nodes.append({"n": w, "g": genome_of(w), "k": 1 if (not view and is_mibig(w)) else 0,
+                      "c": net.size(i), "d": net.copies.get(w, [])[:200],
                       "q": net.queries.get(w, {}), "m": net.meta.get(w, {}),
                       "x": round(float(pos[i, 0]), 4), "y": round(float(pos[i, 1]), 4),
                       "px": round(float((packed if packed is not None else pos)[i, 0]), 4),
@@ -55,6 +59,7 @@ def write_html(net: Network, cutoffs: List[float], labels: Dict[float, np.ndarra
         "fams": [[{"label": f.label, "size": f.unique_windows or len(f.members), "all": f.windows_with_copies, "core": f.core,
                    "var": f.variable, "rep": int(f.representative), "mean": f.mean_similarity} for f in fams[c]] for c in cutoffs],
         "colors": [colors[c] for c in cutoffs],
+        "grouped": net.grouped_cutoff, "scoring": net.scoring, "linkage": net.linkage, "baseline": net.baseline, "alt": net.alt_name, "run": title.split(": ", 1)[-1],
         "bench": bench or [],
     }
     payload = json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
@@ -119,25 +124,27 @@ select,input[type=text]{width:100%;padding:4px 6px;border:1px solid #bbb;border-
 <div id="app">
 <div id="side">
  <h1>__TITLE__</h1><div class="sub" id="sub"></div>
- <div class="box"><label class="t">Family cutoff (average GFS within a family)</label><div class="cuts" id="cuts"></div></div>
+ <div class="box"><label class="t">Family cutoff</label><div class="cuts" id="cuts"></div></div>
  <div class="box"><label class="t">Colour by</label><select id="colorby"></select></div>
- <div class="box"><label class="t">Layout</label><select id="layout"><option value="force">force-directed (related families close)</option><option value="rows">families in rows (largest first)</option></select></div>
+ <div class="box"><label class="t">Arrange families</label><select id="layout" title="Only where families are drawn: the families themselves don't change"><option value="force">by similarity (related families near each other)</option><option value="rows">by size (in rows, largest first)</option></select></div>
  <div class="box"><label class="t">Style</label>
+  <div class="sty"><span>node size</span><input type="range" id="nodeS" min="0.3" max="4" step="0.1" value="1"><select id="sizeBy" style="flex:none;width:96px"><option value="grouped">by grouped</option><option value="same">all same</option></select></div>
+  <div class="sty"><span>node shape</span><select id="nodeShape" style="flex:1"><option value="circle">circle</option><option value="square">square</option><option value="diamond">diamond</option><option value="triangle">triangle</option></select></div>
+  <div class="sty" id="refRow"><span>MIBiG (BGC…)</span><select id="refShape" style="flex:1"><option value="same">same as others</option><option value="circle">circle</option><option value="square">square</option><option value="diamond">diamond</option><option value="triangle" selected>triangle</option></select></div>
   <div class="sty"><span>node outline</span><input type="range" id="nodeW" min="0" max="4" step="0.2" value="0.8"><input type="color" id="nodeC" value="#555555"></div>
   <div class="sty"><span>representative</span><input type="range" id="repW" min="0" max="6" step="0.2" value="2.4"><input type="color" id="repC" value="#111111"></div>
-  <div class="sty"><span>edge width</span><input type="range" id="edgeW" min="0.2" max="4" step="0.1" value="1"></div>
-  <div class="sty"><span>edge opacity</span><input type="range" id="edgeA" min="0.1" max="1.5" step="0.05" value="1"></div>
+  <div class="sty"><span>edge width</span><input type="range" id="edgeW" min="0.2" max="4" step="0.1" value="1"><select id="edgeWBy" style="flex:none;width:96px"><option value="sim">by similarity</option><option value="same">all same</option></select></div>
+  <div class="sty"><span>edge opacity</span><input type="range" id="edgeA" min="0.1" max="1.5" step="0.05" value="1"><select id="edgeABy" style="flex:none;width:96px"><option value="sim">by similarity</option><option value="same">all same</option></select></div>
   <div class="sty"><span>edge colour</span><select id="edgeMode"><option value="family">family (grey between)</option><option value="one">one colour</option><option value="sim">by similarity</option><option value="grey">grey</option></select><input type="color" id="edgeC" value="#3b6fb6"></div>
   <button id="styleReset">Reset style</button>
  </div>
  <div class="box"><label class="t">Search window, genome or metadata</label><input type="text" id="search" placeholder="type, then Enter to zoom"></div>
  <div class="box chk">
   <label><input type="checkbox" id="edges" checked> edges</label>
-  <label><input type="checkbox" id="between" checked> edges between families</label>
+  <label><input type="checkbox" id="between" checked> edges between families <span id="nBetween" style="color:#888"></span></label>
   <label><input type="checkbox" id="labels" checked> family labels</label>
   <label><input type="checkbox" id="names"> window names</label>
   <label><input type="checkbox" id="single" checked> singletons</label>
-  <label><input type="checkbox" id="size" checked> size = copies</label>
  </div>
  <div class="box btns"><button id="fit">Fit</button><button id="png">PNG</button><button id="svg">SVG</button><button id="csv">Table (CSV)</button><button id="clear">Clear selection</button></div>
  <div class="box btns" id="famtools"><label class="t">Families: click a colour dot to recolour, ✎ to rename</label>
@@ -157,13 +164,15 @@ let W = 0, H = 0, dpr = 1, sc = 1, ox = 0, oy = 0;
 N.forEach(n => { n.fx = n.x; n.fy = n.y; });
 function setLayout(v) { N.forEach(n => { n.x = v === "rows" ? n.px : n.fx; n.y = v === "rows" ? n.py : n.fy; }); edgeKey = ""; fit(); }
 const nbr = N.map(() => []);
-E.forEach(([i, j, w]) => { nbr[i].push([j, w]); nbr[j].push([i, w]); });
+E.forEach(([i, j, w, x]) => { nbr[i].push([j, w, x]); nbr[j].push([i, w, x]); });   // x: the other score, if known
 nbr.forEach(l => l.sort((a, b) => b[1] - a[1]));
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const fam = i => N[i].f[cut], famInfo = f => D.fams[cut][f];
-const radius = i => { if (!document.getElementById("size").checked) return 6; const c = N[i].c;
-  return 4 + 2.2 * Math.sqrt(Math.min(c, 100)) + (c > 100 ? 3 * Math.log(c / 100) : 0); };   // big groups grow slowly
-const UNIT = D.view ? "windows in this group" : "identical windows";
+const radius = i => { const k = +document.getElementById("nodeS").value, c = N[i].c;
+  if (document.getElementById("sizeBy").value === "same") return 6 * k;
+  return k * (4 + 2.2 * Math.sqrt(Math.min(c, 100)) + (c > 100 ? 3 * Math.log(c / 100) : 0)); };   // big groups grow slowly
+const UNIT = D.view ? "windows in this group" : "grouped windows";
+const GROUPED = `Grouped (GFS \u2265 ${(+D.grouped || 1).toFixed(2).replace(/0$/, "")})`;
 const CAT = ["#4e79a7","#f28e2b","#59a14f","#e15759","#76b7b2","#edc948","#b07aa1","#ff9da7","#9c755f","#1f77b4","#2ca02c","#d62728","#9467bd","#8c564b","#e377c2","#17becf","#bcbd22","#aec7e8","#ffbb78","#98df8a"];
 let catMap = {};
 function color(i) {
@@ -203,9 +212,20 @@ function dimmed(i) {
   return false;
 }
 // style controls (outline, edges): read once per draw; the edge layer is redrawn when they change
-const STYLE_IDS = ["nodeW", "nodeC", "repW", "repC", "edgeW", "edgeA", "edgeMode", "edgeC"];
+const STYLE_IDS = ["nodeS", "sizeBy", "nodeShape", "refShape", "nodeW", "nodeC", "repW", "repC", "edgeW", "edgeWBy", "edgeA", "edgeABy", "edgeMode", "edgeC"];
 const STYLE0 = Object.fromEntries(STYLE_IDS.map(id => [id, document.getElementById(id).value]));
 const style = () => Object.fromEntries(STYLE_IDS.map(id => [id, document.getElementById(id).value]));
+const HAS_REF = N.some(n => n.k);                         // MIBiG reference clusters (genome named BGC...) in the run
+if (!HAS_REF) document.getElementById("refRow").style.display = "none";
+const shapeOf = (i, st) => N[i].k && st.refShape !== "same" ? st.refShape : st.nodeShape;
+function nodePath(c, x, y, r, shape) {                    // the shapes cover about the area of the circle of radius r
+  c.beginPath();
+  if (shape === "square") { const s = r * 0.89; c.moveTo(x - s, y - s); c.lineTo(x + s, y - s); c.lineTo(x + s, y + s); c.lineTo(x - s, y + s); c.closePath(); }
+  else if (shape === "diamond") { const s = r * 1.25; c.moveTo(x, y - s); c.lineTo(x + s, y); c.lineTo(x, y + s); c.lineTo(x - s, y); c.closePath(); }
+  else if (shape === "triangle") { const s = r * 1.35; c.moveTo(x, y - s); c.lineTo(x + s * 0.866, y + s / 2); c.lineTo(x - s * 0.866, y + s / 2); c.closePath(); }
+  else c.arc(x, y, r, 0, 6.2832);
+}
+const GLYPH = {circle: "●", square: "■", diamond: "◆", triangle: "▲"};
 function simColor(w, c) {                       // light to dark blue with the similarity above the cutoff
   const t = Math.max(0, Math.min(1, (w - c) / Math.max(1e-6, 1 - c)));
   const a = [198, 219, 239], b = [8, 48, 107], m = a.map((v, k) => Math.round(v + (b[k] - v) * t));
@@ -222,17 +242,24 @@ function drawEdges() {
   if (key === edgeKey) return;
   edgeKey = key; ec.width = W * dpr; ec.height = H * dpr;
   ectx.setTransform(dpr, 0, 0, dpr, 0, 0); ectx.clearRect(0, 0, W, H);
+  let nb = 0;                                             // edges between families at this cutoff (shown or not)
+  for (const [i, j, w] of E) if (w >= c && visible(i) && visible(j) && fam(i) !== fam(j)) nb++;
+  document.getElementById("nBetween").textContent = `(${nb.toLocaleString()} at ${c})`;
   if (!showE) return;
-  const famMode = colorBy === "family";
+  const famMode = colorBy === "family", sameA = st.edgeABy === "same", sameW = st.edgeWBy === "same";
   for (const [i, j, w] of E) {
     if (w < c || !visible(i) || !visible(j)) continue;
     const same = fam(i) === fam(j);
     if (!same && !between) continue;
-    const dim = dimmed(i) || dimmed(j), strength = 0.15 + 0.6 * (w - c) / Math.max(1e-6, 1 - c);
-    const mode = st.edgeMode, coloured = mode === "one" || mode === "sim" || (mode === "family" && same && famMode);
-    ectx.strokeStyle = mode === "one" ? st.edgeC : mode === "sim" ? simColor(w, c) : coloured ? D.colors[cut][fam(i)] : "#8a8a8a";
-    ectx.globalAlpha = Math.min(1, (dim ? 0.05 : (same ? (coloured ? strength : strength * 0.45) : strength * (coloured ? 0.8 : 0.35))) * +st.edgeA);
-    ectx.lineWidth = (same ? 0.6 + 2.2 * w : 0.5 + w) * +st.edgeW;
+    const dim = dimmed(i) || dimmed(j), strength = 0.25 + 0.6 * (w - c) / Math.max(1e-6, 1 - c);
+    // "grey" draws every edge like a coloured one, in grey; only "family (grey between)" fades the links between families
+    const mode = st.edgeMode, coloured = mode !== "family" || (same && famMode);
+    ectx.strokeStyle = mode === "one" ? st.edgeC : mode === "sim" ? simColor(w, c) : mode === "grey" ? "#7a7a7a"
+      : coloured ? D.colors[cut][fam(i)] : "#8a8a8a";
+    // "all same": one opacity / width for every edge, set by the slider; else stronger pairs are more opaque / wider
+    const a = sameA ? 0.6 : (same ? (coloured ? strength : strength * 0.6) : strength * (coloured ? 0.8 : 0.7));
+    ectx.globalAlpha = Math.min(1, (dim ? 0.05 : a) * +st.edgeA);
+    ectx.lineWidth = (sameW ? 1.2 : same ? 0.6 + 2.2 * w : 0.8 + 1.4 * w) * +st.edgeW;
     ectx.beginPath(); ectx.moveTo(X(i), Y(i)); ectx.lineTo(X(j), Y(j)); ectx.stroke();
   }
 }
@@ -246,10 +273,10 @@ function draw() {
   for (let i = 0; i < N.length; i++) {
     if (!visible(i)) continue;
     const r = radius(i), dim = dimmed(i);
-    ctx.globalAlpha = dim ? 0.18 : 1; ctx.fillStyle = color(i); ctx.beginPath(); ctx.arc(X(i), Y(i), r, 0, 6.2832); ctx.fill();
+    ctx.globalAlpha = dim ? 0.18 : 1; ctx.fillStyle = color(i); nodePath(ctx, X(i), Y(i), r, shapeOf(i, st)); ctx.fill();
     const lw = reps.has(i) ? +st.repW : +st.nodeW;
     if (lw > 0) { ctx.lineWidth = lw; ctx.strokeStyle = reps.has(i) ? st.repC : st.nodeC; ctx.stroke(); }
-    if (i === hover || i === selNode || found.has(i)) { ctx.lineWidth = 2.5; ctx.strokeStyle = "#e00"; ctx.beginPath(); ctx.arc(X(i), Y(i), r + 3, 0, 6.2832); ctx.stroke(); }
+    if (i === hover || i === selNode || found.has(i)) { ctx.lineWidth = 2.5; ctx.strokeStyle = "#e00"; nodePath(ctx, X(i), Y(i), r + 3, shapeOf(i, st)); ctx.stroke(); }
   }
   ctx.globalAlpha = 1;
   if (document.getElementById("names").checked) {
@@ -274,10 +301,11 @@ function draw() {
     }
   }
   const nf = D.fams[cut].filter(f => f.size > 1).length, ns = D.fams[cut].filter(f => f.size === 1).length;
-  const V = D.view, cut_e = D.edges_shown < D.edges_all ? ` · strongest ${D.edges_shown} of ${D.edges_all} links drawn` : "";
+  const V = D.view, cut_e = (D.edges_shown < D.edges_all ? ` · strongest ${D.edges_shown} of ${D.edges_all} links drawn` : "")
+    + (D.scoring === "families" ? " · protein-family scoring: each window's best neighbours only" : "");
   document.getElementById("stats").textContent = (V
     ? `${V.windows} unique windows: each dot is one family at cutoff ${V.level} (${V.groups} dots${V.hidden ? `; ${V.hidden} windows of smaller families not drawn, see nodes.tsv` : ""}) · ${nf} families + ${ns} singletons at cutoff ${c}`
-    : `${N.length} unique windows (${N.reduce((a, n) => a + n.c, 0)} with copies) · ${nf} families + ${ns} singletons at cutoff ${c}`) + cut_e + " · scroll to zoom, drag to move";
+    : `${N.length} unique windows (${N.reduce((a, n) => a + n.c, 0)} windows in total) · ${nf} families + ${ns} singletons at cutoff ${c}`) + cut_e + " · scroll to zoom, drag to move";
 }
 // SVG export: run the same drawing code against a recorder that writes SVG elements instead of pixels, so the file
 // matches the screen (current view, cutoff, colours, selection) and stays editable in Illustrator or Inkscape
@@ -297,6 +325,7 @@ function svgRecorder() {
     moveTo(x, y) { this.path.push(`M${x.toFixed(1)} ${y.toFixed(1)}`); },
     lineTo(x, y) { this.path.push(`L${x.toFixed(1)} ${y.toFixed(1)}`); },
     arc(x, y, rad) { this.circ = [x, y, rad]; },
+    closePath() { this.path.push("Z"); },
     shape(attrs) {
       return this.circ ? `<circle cx="${this.circ[0].toFixed(1)}" cy="${this.circ[1].toFixed(1)}" r="${this.circ[2].toFixed(2)}" ${attrs}/>`
                        : `<path d="${this.path.join("")}" ${attrs}/>`;
@@ -328,7 +357,8 @@ function exportSVG() {
 }
 // ---- family colours and labels the user changes (kept in this browser; export/import as JSON to reuse or share)
 const ORIG = {colors: D.colors.map(c => c.slice()), labels: D.fams.map(fs => fs.map(f => f.label))};
-const STORE = "gator-gc-network:" + document.title;
+// colour/label edits: one key per run, linkage and score type, shared with the heatmap page (same browser)
+const STORE = `gator-gc-families:${D.run}:${D.linkage || "average"}:${D.baseline || "v1"}`, OLD_STORE = "gator-gc-network:" + document.title;
 function famEdits() {                                   // {cutoff: {F#: {color, label}}}: only what differs from the original
   const out = {};
   D.cutoffs.forEach((c, ci) => D.fams[ci].forEach((f, k) => {
@@ -374,7 +404,9 @@ function legend() {
     h += `<div class="lg"><span class="sw" style="background:#9a9a9a"></span><span class="tx">other</span></div><div class="lg"><span class="sw" style="background:#e0e0e0"></span><span class="tx">no value</span></div>`;
   } else if (colorBy.startsWith("q:")) {
     h = `<div class="lg"><span class="sw" style="background:#5b4fb0"></span><span class="tx">${esc(colorBy.slice(2))} as required</span></div><div class="lg"><span class="sw" style="background:#d9822b"></span><span class="tx">${esc(colorBy.slice(2))} as optional</span></div><div class="lg"><span class="sw" style="background:#d6d6d6"></span><span class="tx">absent</span></div>`;
-  } else h = `<div class="lg"><span class="tx">light: 1 window · dark: ${maxCopies} identical windows</span></div>`;
+  } else h = `<div class="lg"><span class="tx">light: 1 window · dark: ${maxCopies} grouped windows</span></div>`;
+  if (HAS_REF) { const st = style(), sh = st.refShape === "same" ? st.nodeShape : st.refShape;
+    h = `<div class="lg"><span class="tx">${GLYPH[sh] || "●"} MIBiG reference clusters (BGC…): ${N.filter(n => n.k).length}</span></div>` + h; }
   el.innerHTML = h;
   el.querySelectorAll(".lg[data-f]").forEach(d => {
     d.onclick = () => { const f = +d.dataset.f; selFam = selFam === f ? null : f; selNode = null; panel.style.display = "none"; legend(); draw(); };
@@ -394,12 +426,13 @@ function nearest(mx, my) {
 }
 function describe(i, full) {
   const n = N[i], f = famInfo(fam(i)), c = D.cutoffs[cut];
-  const rows = [["genome", esc(n.g)], ["family", `<span style="color:${D.colors[cut][fam(i)]}">●</span> ${esc(f.label)} (${f.size} windows)` + (f.rep === i ? " · <b>representative</b>" : "")]];
-  rows.push([D.view ? "windows" : "copies", n.c > 1 ? `${n.c} ${UNIT}` + (full ? ": " + n.d.map(esc).join(", ") + (n.d.length < n.c - 1 ? ", …" : "") : "") : "1"]);
+  const rows = [["genome", esc(n.g) + (n.k ? ' <span class="k">(MIBiG reference)</span>' : "")], ["family", `<span style="color:${D.colors[cut][fam(i)]}">●</span> ${esc(f.label)} (${f.size} windows)` + (f.rep === i ? " · <b>representative</b>" : "")]];
+  rows.push([D.view ? "windows" : GROUPED, n.c > 1 ? `${n.c} ${UNIT}` + (full ? ": " + n.d.map(esc).join(", ") + (n.d.length < n.c - 1 ? ", …" : "") : "") : "1"]);
   const q = Object.entries(n.q); if (q.length) rows.push(["queries", q.map(([k, t]) => esc(k) + (t ? ` <span class="k">(${t})</span>` : "")).join(", ")]);
   (D.meta || []).forEach(k => { const v = (n.m || {})[k]; if (v) rows.push([esc(k), esc(v)]); });
   const close = nbr[i].filter(([j, w]) => w >= c).slice(0, full ? 15 : 5);
-  if (close.length) rows.push(["most similar", close.map(([j, w]) => (full ? `<a href="#" data-n="${j}">${esc(N[j].n)}</a>` : esc(N[j].n)) + ` ${w.toFixed(2)}`).join("<br>")]);
+  if (close.length) rows.push(["most similar", close.map(([j, w, x]) => (full ? `<a href="#" data-n="${j}">${esc(N[j].n)}</a>` : esc(N[j].n)) + ` ${w.toFixed(2)}`
+    + (x !== undefined && D.alt ? ` <span class="k">(${D.alt}: ${x.toFixed(2)})</span>` : "")).join("<br>")]);
   return rows;
 }
 function showTip(i, mx, my) {
@@ -436,13 +469,13 @@ function buildControls() {
   cuts.querySelectorAll("button").forEach(b => b.onclick = () => { cut = +b.dataset.k; selFam = null; cuts.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); legend(); draw(); if (selNode !== null) openPanel(selNode); });
   cuts.querySelectorAll("button")[cut].classList.add("on");
   const sel = document.getElementById("colorby");
-  let o = `<option value="family">family</option><option value="copies">identical copies</option>`;
+  let o = `<option value="family">family</option><option value="copies">grouped windows</option>`;
   (D.meta || []).forEach(k => o += `<option value="m:${esc(k)}">${esc(k)}</option>`);
   (D.queries || []).forEach(k => o += `<option value="q:${esc(k)}">query: ${esc(k)}</option>`);
   sel.innerHTML = o; sel.onchange = () => setColorBy(sel.value);
   document.getElementById("layout").onchange = e => setLayout(e.target.value);
-  ["edges", "between", "labels", "names", "size"].forEach(id => document.getElementById(id).onchange = draw);
-  STYLE_IDS.forEach(id => document.getElementById(id).oninput = draw);
+  ["edges", "between", "labels", "names"].forEach(id => document.getElementById(id).onchange = draw);
+  STYLE_IDS.forEach(id => document.getElementById(id).oninput = () => { draw(); if (id.endsWith("Shape")) legend(); });
   document.getElementById("styleReset").onclick = () => { STYLE_IDS.forEach(id => document.getElementById(id).value = STYLE0[id]); draw(); };
   document.getElementById("single").onchange = () => { legend(); draw(); };
   document.getElementById("fit").onclick = () => fit();
@@ -451,7 +484,13 @@ function buildControls() {
   s.oninput = () => { const t = s.value.trim().toLowerCase(); found = new Set(); if (t) N.forEach((n, i) => { if ((n.n + " " + n.g + " " + Object.values(n.m || {}).join(" ") + " " + n.d.join(" ")).toLowerCase().includes(t)) found.add(i); }); draw(); };
   s.onkeydown = e => { if (e.key === "Enter" && found.size) fit([...found]); };
   document.getElementById("svg").onclick = exportSVG;
-  try { applyEdits(JSON.parse(localStorage.getItem(STORE) || "{}")); } catch (e) { /* none saved */ }
+  try { applyEdits(JSON.parse(localStorage.getItem(STORE) || localStorage.getItem(OLD_STORE) || "{}")); } catch (e) { /* none saved */ }
+  window.addEventListener("storage", ev => {               // edited in the heatmap (or another tab): follow it
+    if (ev.key !== STORE) return;
+    D.cutoffs.forEach((c, ci) => D.fams[ci].forEach((f, k) => { D.colors[ci][k] = ORIG.colors[ci][k]; f.label = ORIG.labels[ci][k]; }));
+    try { applyEdits(JSON.parse(ev.newValue || "{}")); } catch (e) { /* ignore */ }
+    edgeKey = ""; legend(); draw();
+  });
   document.getElementById("famExport").onclick = () => {
     const a = document.createElement("a"); a.download = "gator_gc_network_families.json";
     a.href = URL.createObjectURL(new Blob([JSON.stringify({version: 1, families: famEdits()}, null, 1)], {type: "application/json"})); a.click();
@@ -468,13 +507,16 @@ function buildControls() {
   };
   document.getElementById("png").onclick = () => { const a = document.createElement("a"); a.download = "gator_gc_network.png"; a.href = cv.toDataURL("image/png"); a.click(); };
   document.getElementById("csv").onclick = () => {
-    const c = D.cutoffs[cut], head = ["window", "genome", "copies", "family", "family_label", "representative", "queries", ...(D.meta || [])];
+    const c = D.cutoffs[cut], head = ["window", "genome", "grouped", "family", "family_label", "representative", "queries", ...(D.meta || [])];
     const reps = new Set(D.fams[cut].map(f => f.rep));
     const rows = N.map((n, i) => [n.n, n.g, n.c, "F" + (fam(i) + 1), famInfo(fam(i)).label, reps.has(i) ? "yes" : "no", Object.keys(n.q).join(" "), ...(D.meta || []).map(k => (n.m || {})[k] || "")]);
     const csv = [head, ...rows].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n");
     const a = document.createElement("a"); a.download = `gator_gc_network_families_${c}.csv`; a.href = URL.createObjectURL(new Blob([csv], {type: "text/csv"})); a.click();
   };
-  document.getElementById("sub").textContent = `${N.length} unique windows · similarity = Gator focal score`;
+  const LINK = {average: "families: average similarity between members >= cutoff", complete: "families: every pair of members >= cutoff",
+                single: "families: linked by pairs >= cutoff"}[D.linkage || "average"];
+  document.getElementById("sub").textContent = `${N.length} unique windows · ${D.linkage || "average"} linkage (${LINK})`
+    + ` · edge scores: ${D.baseline === "subtract" ? "GFS subtract (above the query baseline)" : "GFS v1"}`;
   if (D.bench.length) {
     const b = document.getElementById("bench"); b.style.display = "block";
     b.innerHTML = `<label class="t">Agreement with your labels</label><table><tr><th>cutoff</th><th>ARI</th><th>V</th><th>purity</th></tr>` +

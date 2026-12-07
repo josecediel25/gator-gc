@@ -110,6 +110,38 @@ def test_sparse_average_linkage_is_exactly_scipy():
             assert len(pairs) == len(set(ref)) == len(set(got.tolist()))        # same partition, renamed
 
 
+def test_complete_and_single_linkage_are_exactly_scipy_and_complete_keeps_every_pair_above_the_cutoff():
+    from types import SimpleNamespace
+    from scipy.cluster.hierarchy import fcluster, linkage
+    from scipy.spatial.distance import squareform
+    from gator_gc.analysis.network import cluster, families_at
+    rng = np.random.default_rng(5)
+    for method in ("complete", "single"):
+        for _ in range(40):
+            n = int(rng.integers(2, 70))
+            lab = rng.integers(0, int(rng.integers(1, 6)), n)
+            sim = rng.random((n, n)) * 0.35 + (lab[:, None] == lab[None, :]) * rng.random((n, n)) * 0.6
+            sim[rng.random((n, n)) < 0.3] = 0                                       # missing pairs
+            sim = np.triu(sim, 1)
+            sim = sim + sim.T
+            np.fill_diagonal(sim, 1)
+            d = 1 - sim
+            np.fill_diagonal(d, 0)
+            tree = linkage(squareform(d, checks=False), method)
+            a, b = np.nonzero(np.triu(sim > 0, 1))
+            net = SimpleNamespace(n=n, a=a, b=b, sim=sim[a, b], strong=lambda c, s=sim[a, b]: np.flatnonzero(s >= c - 1e-9))
+            merges = cluster(net, 0.3, method=method)
+            for c in (0.3, 0.45, 0.6):
+                ref, got = fcluster(tree, t=1 - c + 1e-9, criterion="distance"), families_at(merges, n, c)
+                pairs = {(int(x), int(y)) for x, y in zip(ref, got)}
+                assert len(pairs) == len(set(ref)) == len(set(got.tolist())), (method, n, c)
+                if method == "complete":                                            # the guarantee
+                    for f in set(got.tolist()):
+                        idx = np.flatnonzero(got == f)
+                        sub = sim[np.ix_(idx, idx)]
+                        assert (sub[np.triu_indices(len(idx), 1)] >= c - 1e-9).all()
+
+
 def test_big_files_go_through_disk_partitions_with_the_same_pairs():
     from gator_gc.analysis.network import load_results
     rng = np.random.default_rng(0)
@@ -188,9 +220,9 @@ def test_run_network_writes_files_page_and_benchmark():
         fam6 = open(os.path.join(out, "families_0.6.tsv")).read().splitlines()
         assert "F1: pigC+pigG [Serratia]" in fam6[1] and "\t2\t4\t" in fam6[1]
         nodes = open(os.path.join(out, "nodes.tsv")).read().splitlines()
-        assert nodes[0].split("\t")[:5] == ["window", "genome", "copies", "identical_windows", "queries"] and "genus" in nodes[0]
+        assert nodes[0].split("\t")[:6] == ["window", "genome", "mibig", "grouped", "grouped_windows", "queries"] and "genus" in nodes[0]
         row_a = next(r.split("\t") for r in nodes if r.startswith(A))
-        assert row_a[2] == "3" and row_a[3] == "window_5--gA2,window_6--gA3"
+        assert row_a[2] == "no" and row_a[3] == "3" and row_a[4] == "window_5--gA2,window_6--gA3"
         edges = open(os.path.join(out, "edges.tsv")).read().splitlines()
         assert len(edges) - 1 == 3                                                 # A-B, A-C, B-C reach 0.3; D links nothing
         g = ET.parse(os.path.join(out, "network_0.6.graphml")).getroot()
@@ -198,7 +230,7 @@ def test_run_network_writes_files_page_and_benchmark():
         assert len(g.findall(".//g:node", ns)) == 4 and len(g.findall(".//g:edge", ns)) == 1
         cy = json.load(open(os.path.join(out, "network_0.6.cyjs")))                # Cytoscape: annotated, laid out
         node_a = next(n for n in cy["elements"]["nodes"] if n["data"]["id"] == A)
-        assert node_a["data"]["copies"] == 3 and node_a["data"]["meta_genus"] == "Serratia" and "x" in node_a["position"]
+        assert node_a["data"]["grouped"] == 3 and node_a["data"]["meta_genus"] == "Serratia" and "x" in node_a["position"]
         assert node_a["data"]["color"].startswith("#") and node_a["data"]["family_label"].startswith("F1: ")
         assert len(cy["elements"]["edges"]) == 1 and cy["elements"]["edges"][0]["data"]["within_family"] is True
         style = ET.parse(os.path.join(out, "gator_gc_style.xml")).getroot()
@@ -285,3 +317,66 @@ def test_layouts_keep_families_apart_put_related_ones_close_and_are_reproducible
     assert d(0, 1) < min(d(0, 2), d(0, 3), d(1, 2), d(1, 3))                       # related families sit together
     fast, _ = layouts(net, groups, 0.3, fast=True)                                 # spirals: also apart
     assert np.isfinite(fast).all()
+
+
+def test_linkage_option_changes_the_families_and_is_shown_on_the_page():
+    import re
+    import shutil
+    import subprocess
+    from gator_gc.network_cli import main
+    # A-B 0.9, B-C 0.9, A-C 0.1: single joins all three, average joins them at 0.3 (mean (0.9+0.9+0.1)/3 = 0.63),
+    # complete keeps C apart at 0.3 (its pair with A is 0.1)
+    s = {(x, x): 1.0 for x in (A, B, C, D)}
+    for (x, y), v in {(A, B): 0.9, (B, C): 0.9, (A, C): 0.1}.items():
+        s[(x, y)] = s[(y, x)] = v
+    out = {}
+    for method in ("average", "complete", "single"):
+        with tempfile.TemporaryDirectory() as d:
+            _results(d, s)
+            assert main([d, "-c", "0.3", "-l", method]) == 0
+            fam = open(os.path.join(d, "gator_network", "families_0.3.tsv")).read().splitlines()
+            out[method] = sorted(int(r.split("\t")[2]) for r in fam[1:])
+            page = open(os.path.join(d, "gator_network", "network.html")).read()
+            assert f'"linkage":"{method}"' in page
+            if shutil.which("node"):
+                js = os.path.join(d, "p.js")
+                open(js, "w").write("\n".join(re.findall(r"<script>(.*?)</script>", page, re.S)))
+                assert subprocess.run(["node", "--check", js], capture_output=True).returncode == 0
+    assert out["average"] == [1, 3] and out["single"] == [1, 3] and out["complete"] == [1, 1, 2]
+
+
+def test_force_layout_keeps_unrelated_families_and_singletons_in_a_compact_block_beside_the_related_ones():
+    from gator_gc.analysis import network_layout as L
+    G = 70                                                             # 10 related families, then 60 singletons
+    radius = np.r_[np.linspace(4, 1.2, 10), np.full(60, 0.6)]
+    labels = np.arange(G)
+    pairs = [(f, f + 1) for f in range(9)]
+    net = type("N", (), {})()
+    net.a = np.array([p[0] for p in pairs]); net.b = np.array([p[1] for p in pairs])
+    net.sim = np.full(len(pairs), 0.4)
+    net.strong = lambda c: np.arange(len(pairs))
+    pos = L.arrange_force(net, labels, np.zeros((G, 2)), radius, 0.3, seed=2, iterations=100)
+    core, rest = pos[:10], pos[10:]
+    assert rest[:, 0].min() > (core[:, 0] + radius[:10]).max()        # the block is beside the related families
+    span = lambda p: (p[:, 0].max() - p[:, 0].min()) * (p[:, 1].max() - p[:, 1].min())
+    assert span(rest) < 4 * span(core)                                 # compact, not a long arc
+    d = np.sqrt(((pos[:, None] - pos[None]) ** 2).sum(-1)); np.fill_diagonal(d, 1e9)
+    assert (d >= radius[:, None] + radius[None] - 1e-6).all()         # nothing overlaps
+
+
+def test_mibig_reference_windows_are_marked_for_their_own_shape():
+    from gator_gc.analysis.network import is_mibig
+    assert is_mibig("window_3--BGC0000042") and is_mibig("window_3--BGC0000042.gbk")
+    assert not is_mibig("window_3--GCF_000001.1") and not is_mibig("window_3--genome_BGC1")
+    with tempfile.TemporaryDirectory() as d:
+        a, b = "window_1--BGC0000042", "window_2--GCF_1"
+        _results(d, {(a, a): 1.0, (b, b): 1.0, (a, b): 0.8, (b, a): 0.8})
+        from gator_gc.workflow.network import run_network
+        run_network(d, (0.3,))
+        page = open(os.path.join(d, "gator_network", "network.html")).read()
+        assert 'id="refShape"' in page and '"k":1' in page
+        rows = open(os.path.join(d, "gator_network", "nodes.tsv")).read().splitlines()
+        assert rows[1].split("\t")[2] == "yes" and rows[2].split("\t")[2] == "no"
+        cy = json.load(open(os.path.join(d, "gator_network", "network_0.3.cyjs")))
+        shapes = {n["data"]["name"]: n["data"]["shape"] for n in cy["elements"]["nodes"]}
+        assert shapes == {a: "TRIANGLE", b: "ELLIPSE"}

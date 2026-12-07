@@ -30,6 +30,11 @@ def genome_of(window: str) -> str:
     return _stem(window).split("--", 1)[1] if "--" in window else _stem(window)
 
 
+def is_mibig(window: str) -> bool:
+    """A MIBiG reference cluster added to the search (its record, and so its window's genome, is named BGC...)."""
+    return genome_of(window).upper().startswith("BGC")
+
+
 @dataclass
 class Network:
     windows: List[str]                                  # the nodes: unique windows (no .gbff)
@@ -38,13 +43,19 @@ class Network:
     sim: np.ndarray                                     # similarity of the pair in [0, 1]
     gab: np.ndarray                                     # GFS of b with a as focal
     gba: np.ndarray                                     # GFS of a with b as focal
-    copies: Dict[str, List[str]] = field(default_factory=dict)       # unique window -> the identical windows it stands for
+    copies: Dict[str, List[str]] = field(default_factory=dict)       # unique window -> the windows grouped under it
     queries: Dict[str, Dict[str, str]] = field(default_factory=dict)  # window -> {query: 'req'|'opt'}
     meta: Dict[str, Dict[str, str]] = field(default_factory=dict)     # unique window -> metadata columns
-    meta_all: Dict[str, Dict[str, str]] = field(default_factory=dict)  # every window (copies included) -> metadata columns
+    meta_all: Dict[str, Dict[str, str]] = field(default_factory=dict)  # every window (grouped ones included) -> metadata columns
     exact_from: float = 0.0             # families are exact at cutoffs >= this (weaker pairs may have been left out)
     approx_windows: int = 0             # windows in groups whose weak pairs were left out to fit max_pairs
     group_of: Optional[List[List[str]]] = None          # reduced view only: every window behind each node
+    grouped_cutoff: float = 1.0                          # --dedup-cutoff of the run (windows grouped at GFS >= this)
+    scoring: str = "exact"                               # exact (1.x) | families (protein families, best neighbours)
+    linkage: str = "average"                             # how pair similarities become families: average|complete|single
+    baseline: str = "v1"                                 # v1 | subtract: scores above each focal's query-only score
+    alt_sim: Optional[np.ndarray] = None                 # each pair's similarity with the other score (shown on the page)
+    alt_name: str = ""                                   # "GFS v1" or "GFS subtract"
 
     @property
     def n(self) -> int:
@@ -55,16 +66,16 @@ class Network:
         return np.flatnonzero(self.sim >= cutoff - 1e-9)
 
     def size(self, i: int) -> int:
-        """Windows behind node i, identical copies included."""
+        """Windows behind node i, the windows grouped under it included."""
         if self.group_of is not None:
             return len(self.group_of[i])
         return 1 + len(self.copies.get(self.windows[i], []))
 
 
 def load_results(results_dir: str, similarity: str = "mean", min_cutoff: float = 0.3, max_pairs: int = MAX_PAIRS,
-                 tmp_dir: Optional[str] = None, part_bytes: int = PART_BYTES) -> Network:
+                 tmp_dir: Optional[str] = None, part_bytes: int = PART_BYTES, baseline: Optional[str] = None) -> Network:
     """Read a gator-gc results folder: concatenated_scores/concatenated_gfs.csv (the scores), deduplication_data/unq_comp.tsv
-    (identical windows) and windows_genbanks/gator_hits.tsv (which queries each window holds). ``similarity`` turns the two
+    (the windows grouped under each unique window) and windows_genbanks/gator_hits.tsv (which queries each window holds). ``similarity`` turns the two
     directed scores of a pair into one: their mean (default), min (both windows must explain each other) or max.
 
     Kept pairs: every pair >= ``min_cutoff`` and, inside each group of windows linked by such pairs, every weaker pair
@@ -74,18 +85,52 @@ def load_results(results_dir: str, similarity: str = "mean", min_cutoff: float =
     if similarity not in SIMILARITY:
         raise ValueError(f"similarity must be one of {SIMILARITY}")
     gfs_csv = os.path.join(results_dir, "concatenated_scores", "concatenated_gfs.csv")
-    if not os.path.exists(gfs_csv):
-        raise FileNotFoundError(f"{gfs_csv} not found: run gator-gc first (the network needs at least two unique windows)")
-    store = PairStore(gfs_csv, similarity, tmp_dir or os.path.join(results_dir, "gator_network", ".pairs_tmp"), part_bytes)
-    try:
-        windows = store.read()
-        pairs, exact_from, approx = _select_pairs(store, len(windows), min_cutoff, max_pairs)
-    finally:
-        store.close()
-    log.info("Network: %d unique windows, %d scores read, %d pairs kept", len(windows), store.rows, len(pairs))
+    npz = os.path.join(results_dir, "concatenated_scores", "neighbor_pairs.npz")
+    made = _norm_baseline(_setting(results_dir, "gfs_baseline", "v1"))     # the score the run stored first
+    baseline = _norm_baseline(baseline or made)
+    scoring, alt, alt_name = "exact", None, ""
+    if not os.path.exists(gfs_csv) and os.path.exists(npz):        # protein-family scoring: best neighbours only
+        scoring, exact_from, approx = "families", 0.0, 0
+        windows, run = _neighbor_pairs(npz, similarity, "run")
+        _, v1 = _neighbor_pairs(npz, similarity, "v1")
+        if baseline == made:
+            pairs = run
+            alt, alt_name = (v1, "GFS v1") if made == "subtract" else (None, "")
+        elif baseline == "v1":
+            pairs, alt, alt_name = v1, run, "GFS subtract"
+        else:
+            pairs, alt, alt_name = _above_baseline(results_dir, windows, v1, similarity), v1, "GFS v1"
+        log.info("Network: %d unique windows, %d neighbour pairs (protein-family scoring)", len(windows), len(pairs))
+    else:
+        if not os.path.exists(gfs_csv):
+            raise FileNotFoundError(f"{gfs_csv} not found: run gator-gc first (the network needs at least two unique windows)")
+        tmp = tmp_dir or os.path.join(results_dir, "gator_network", ".pairs_tmp")
+        v1_col = _v1_column(gfs_csv)                       # 3 in runs made with --gfs-baseline subtract, else 2
+        main_col = v1_col if baseline == "v1" else 2
+        windows, pairs, exact_from, approx, rows = _read_pairs(gfs_csv, similarity, tmp, part_bytes, main_col,
+                                                               min_cutoff, max_pairs)
+        log.info("Network: %d unique windows, %d scores read, %d pairs kept", len(windows), rows, len(pairs))
+        if baseline == "subtract" and made != "subtract":          # a v1 run: rescale with each window's baseline
+            log.info("Network: --gfs-baseline subtract on a v1 run uses each window's own query baseline; a run made "
+                     "with --gfs-baseline subtract has the exact pairwise scores")
+            alt, alt_name = pairs["sim"].astype(np.float32), "GFS v1"
+            pairs = _above_baseline(results_dir, windows, pairs, similarity)
+        elif v1_col != 2:                                          # a subtract run: the other column is the other score
+            other = 2 if main_col == v1_col else v1_col
+            _, other_pairs, _, _, _ = _read_pairs(gfs_csv, similarity, tmp, part_bytes, other, 0.0, max_pairs)
+            alt, alt_name = _align(pairs, other_pairs, len(windows)), ("GFS v1" if other == v1_col else "GFS subtract")
+        else:                                                      # a v1 run: show the per-window rescaled score too
+            try:
+                alt = _above_baseline(results_dir, windows, pairs, similarity, quiet=True)["sim"].astype(np.float32)
+                alt_name = "GFS subtract"
+            except (FileNotFoundError, ValueError):
+                pass
+    if alt is not None and alt.dtype.names:                       # a pairs array -> its similarity for each kept pair
+        alt = _align(pairs, alt, len(windows))
     net = Network(windows, pairs["a"].astype(np.int32), pairs["b"].astype(np.int32), pairs["sim"].astype(np.float32),
                   pairs["gab"].astype(np.float32), pairs["gba"].astype(np.float32), exact_from=exact_from,
-                  approx_windows=approx)
+                  approx_windows=approx, scoring=scoring, grouped_cutoff=_grouped_cutoff(results_dir), baseline=baseline,
+                  alt_sim=alt, alt_name=alt_name)
     del pairs
     index = {w: i for i, w in enumerate(windows)}
     unq = os.path.join(results_dir, "deduplication_data", "unq_comp.tsv")
@@ -106,6 +151,109 @@ def load_results(results_dir: str, similarity: str = "mean", min_cutoff: float =
                 if w and row.get("query_protein"):
                     net.queries.setdefault(w, {})[row["query_protein"]] = row.get("query_type", "")
     return net
+
+
+def _setting(results_dir: str, key: str, default):
+    """One option of the run (gator_gc_settings.json), or ``default`` for runs made before it existed."""
+    import json
+    try:
+        with open(os.path.join(results_dir, "gator_gc_settings.json")) as fh:
+            return json.load(fh).get(key, default)
+    except (OSError, ValueError):
+        return default
+
+
+def _grouped_cutoff(results_dir: str) -> float:
+    """--dedup-cutoff of the run (1.0 for runs made before it existed)."""
+    try:
+        return float(_setting(results_dir, "dedup_cutoff", 1.0))
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def _norm_baseline(value) -> str:
+    return "subtract" if str(value) == "subtract" else "v1"
+
+
+def _read_pairs(gfs_csv: str, similarity: str, tmp: str, part_bytes: int, column: int, min_cutoff: float, max_pairs: int):
+    """(windows, kept pairs, exact_from, approx windows, rows read) from one score column of concatenated_gfs.csv."""
+    store = PairStore(gfs_csv, similarity, tmp, part_bytes, column=column)
+    try:
+        windows = store.read()
+        pairs, exact_from, approx = _select_pairs(store, len(windows), min_cutoff, max_pairs)
+    finally:
+        store.close()
+    return windows, pairs, exact_from, approx, store.rows
+
+
+def _align(pairs: np.ndarray, other: np.ndarray, n: int) -> np.ndarray:
+    """The similarity of ``other`` for each pair of ``pairs`` (0 where ``other`` lacks it)."""
+    key, okey = pairs["a"].astype(np.int64) * n + pairs["b"], other["a"].astype(np.int64) * n + other["b"]
+    order = np.argsort(okey, kind="stable")
+    pos = np.clip(np.searchsorted(okey[order], key), 0, max(len(okey) - 1, 0))
+    out = np.zeros(len(pairs), dtype=np.float32)
+    if len(okey):
+        hit = okey[order][pos] == key
+        out[hit] = other["sim"][order][pos[hit]]
+    return out
+
+
+def _v1_column(gfs_csv: str) -> int:
+    """Column of the v1 score in concatenated_gfs.csv: the 4th with --gfs-baseline subtract runs, else the 3rd."""
+    import csv
+    with open(gfs_csv, newline="") as fh:
+        head = next(csv.reader(fh), [])
+    return 3 if len(head) > 3 and head[3] == "Gator Focal Score (v1)" else 2
+
+
+def _above_baseline(results_dir: str, windows: List[str], pairs: np.ndarray, similarity: str,
+                    quiet: bool = False) -> np.ndarray:
+    """Pairs with both directed scores rescaled above their focal's query baseline (concatenated_scores/query_baseline.tsv)."""
+    from .scoring import above_baseline
+    from .network_pairs import _combine
+    path = os.path.join(results_dir, "concatenated_scores", "query_baseline.tsv")
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"{path} not found: --gfs-baseline subtract needs a run made with this version of gator-gc "
+                                "(the table is written at the end of every run)")
+    b = np.full(len(windows), np.nan)
+    index = {w: i for i, w in enumerate(windows)}
+    with open(path) as fh:
+        next(fh, None)
+        for line in fh:
+            w, _, v = line.rstrip("\n").partition("\t")
+            if _stem(w) in index:
+                b[index[_stem(w)]] = float(v)
+    if np.isnan(b).any():
+        raise ValueError(f"{path} lacks {int(np.isnan(b).sum())} unique window(s): it is not from this run")
+    out = pairs.copy()
+    out["gab"] = above_baseline(pairs["gab"], b[pairs["a"]])          # gab: score with a as focal -> a's baseline
+    out["gba"] = above_baseline(pairs["gba"], b[pairs["b"]])
+    out["sim"] = np.clip(_combine(similarity)(out["gab"], out["gba"]), 0.0, 1.0)
+    if not quiet:
+        log.info("Network: scores above the query baseline (--gfs-baseline subtract; median baseline %.3f)",
+                 float(np.median(b)))
+    return out
+
+
+def _neighbor_pairs(path: str, similarity: str, which: str = "run") -> Tuple[List[str], np.ndarray]:
+    """Windows (by window number) and pairs of a neighbor_pairs.npz written by the protein-family scoring. ``which``:
+    the run's scores, or the v1 ones (stored apart in runs made with --gfs-baseline subtract)."""
+    from .network_pairs import _combine
+    z = np.load(path, allow_pickle=False)
+    names = [str(x) for x in z["windows"]]
+    order = sorted(range(len(names)), key=lambda i: window_number(names[i]))
+    rank = np.empty(len(order), dtype=np.int64)
+    rank[np.array(order, dtype=np.int64)] = np.arange(len(order))
+    a, b = rank[z["a"].astype(np.int64)], rank[z["b"].astype(np.int64)]
+    v1 = which == "v1" and "gab_v1" in z.files
+    gab, gba = z["gab_v1" if v1 else "gab"].astype(np.float32), z["gba_v1" if v1 else "gba"].astype(np.float32)
+    swap = a > b
+    a, b, gab, gba = np.where(swap, b, a), np.where(swap, a, b), np.where(swap, gba, gab), np.where(swap, gab, gba)
+    out = np.empty(len(a), dtype=PAIR)
+    out["a"], out["b"], out["gab"], out["gba"] = a, b, gab, gba
+    out["sim"] = np.clip(_combine(similarity)(gab, gba), 0.0, 1.0)
+    out = out[np.lexsort((out["b"], out["a"]))]
+    return [names[i] for i in order], out[out["sim"] > 0]
 
 
 def _select_pairs(store: PairStore, n: int, min_cutoff: float, max_pairs: int) -> Tuple[np.ndarray, float, int]:
@@ -157,7 +305,7 @@ def _select_pairs(store: PairStore, n: int, min_cutoff: float, max_pairs: int) -
 
 def load_metadata(net: Network, path: str) -> List[str]:
     """Attach a metadata table (TSV or CSV with a header; first column = window name or genome file name, with or without
-    extension). Every unique window and its identical copies are matched; returns the metadata column names."""
+    extension). Every unique window and the windows grouped under it are matched; returns the metadata column names."""
     delim = "," if path.endswith(".csv") else "\t"
     with open(path, newline="") as fh:
         rows = list(csv.reader(fh, delimiter=delim))
@@ -190,17 +338,24 @@ def load_metadata(net: Network, path: str) -> List[str]:
 MERGE = np.dtype([("u", "<i8"), ("v", "<i8"), ("avg", "<f8")])
 
 
-def average_linkage(n: int, a: np.ndarray, b: np.ndarray, sim: np.ndarray, stop: float) -> np.ndarray:
-    """Average-linkage merges on a sparse similarity (missing pairs = 0), down to average similarity ``stop``.
+LINKAGES = ("average", "complete", "single")
 
-    Rounds of reciprocal nearest neighbours: every group picks the group with the highest average similarity (ties: the
-    lowest id), and every two groups that pick each other merge. With average linkage such a pair stays mutual whatever
-    else merges, so this is the same tree as merging one pair at a time (as scipy does), in memory proportional to the
-    pairs. A group whose best average is below ``stop`` can never merge again (an average of averages below ``stop``
-    stays below it), so its pairs are dropped on the way. Returns the merges (u, v, avg): windows u and v were in the two
-    groups that merged. For big inputs use :func:`cluster`, which runs this per connected group."""
+
+def average_linkage(n: int, a: np.ndarray, b: np.ndarray, sim: np.ndarray, stop: float,
+                    method: str = "average") -> np.ndarray:
+    """Average- (or complete-) linkage merges on a sparse similarity (missing pairs = 0), down to similarity ``stop``.
+
+    Between two groups: average = mean over all their window pairs; complete = the LOWEST of them (so a family at cutoff
+    c has every pair >= c). Rounds of reciprocal nearest neighbours: every group picks the group with the highest
+    similarity (ties: the lowest id), and every two groups that pick each other merge. Both linkages are reducible, so
+    such a pair stays mutual whatever else merges: the same tree as merging one pair at a time (as scipy does), in memory
+    proportional to the pairs. A group whose best similarity is below ``stop`` can never merge again, so its pairs are
+    dropped on the way. Returns the merges (u, v, avg): windows u and v were in the two groups that merged, at
+    similarity avg. For big inputs use :func:`cluster`, which runs this per connected group."""
+    complete = method == "complete"
     ca, cb = a.astype(np.int64), b.astype(np.int64)
-    w = sim.astype(np.float64)
+    w = sim.astype(np.float64)                                          # average: sum of the pairs; complete: their minimum
+    cnt = np.ones(len(ca), dtype=np.float64)                            # pairs present between the two groups
     size = np.ones(n, dtype=np.float64)
     to = np.arange(n, dtype=np.int64)
     flag = np.zeros(n, dtype=bool)
@@ -208,7 +363,8 @@ def average_linkage(n: int, a: np.ndarray, b: np.ndarray, sim: np.ndarray, stop:
     nb = np.full(n, n, dtype=np.int64)
     out = []
     while len(ca):
-        avg = w / (size[ca] * size[cb])
+        full = size[ca] * size[cb]
+        avg = np.where(cnt >= full - 0.5, w, 0.0) if complete else w / full   # complete: a missing pair is 0
         cand = avg >= stop - 1e-9
         if not cand.any():
             break
@@ -217,9 +373,9 @@ def average_linkage(n: int, a: np.ndarray, b: np.ndarray, sim: np.ndarray, stop:
         keep = flag[ca] & flag[cb]
         flag[:] = False
         if not keep.all():
-            ca, cb, w, avg, cand = ca[keep], cb[keep], w[keep], avg[keep], cand[keep]
+            ca, cb, w, cnt, avg, cand = ca[keep], cb[keep], w[keep], cnt[keep], avg[keep], cand[keep]
         xa, xb, xv = ca[cand], cb[cand], avg[cand]
-        np.maximum.at(bv, xa, xv)                                       # best average of every group
+        np.maximum.at(bv, xa, xv)                                       # best similarity of every group
         np.maximum.at(bv, xb, xv)
         top = xv >= bv[xa]
         np.minimum.at(nb, xa[top], xb[top])                             # ... and the lowest id reaching it
@@ -241,29 +397,43 @@ def average_linkage(n: int, a: np.ndarray, b: np.ndarray, sim: np.ndarray, stop:
         flag[pv] = True
         t = flag[ca] | flag[cb]
         flag[:] = False
-        na, nb2, nw = to[ca[t]], to[cb[t]], w[t]
+        na, nb2, nw, nc = to[ca[t]], to[cb[t]], w[t], cnt[t]
         to[pv] = pv
         diff = na != nb2
         key = np.minimum(na[diff], nb2[diff]) * n + np.maximum(na[diff], nb2[diff])
-        nw = nw[diff]
+        nw, nc = nw[diff], nc[diff]
         del na, nb2, diff
         uk, inv = np.unique(key, return_inverse=True)
-        sums = np.bincount(inv, weights=nw, minlength=len(uk))
-        del key, inv, nw
+        counts = np.bincount(inv, weights=nc, minlength=len(uk))
+        if complete:
+            vals = np.full(len(uk), np.inf)
+            np.minimum.at(vals, inv, nw)
+        else:
+            vals = np.bincount(inv, weights=nw, minlength=len(uk))
+        del key, inv, nw, nc
         keep = ~t
         ca = np.concatenate([ca[keep], uk // n])
         cb = np.concatenate([cb[keep], uk % n])
-        w = np.concatenate([w[keep], sums])
+        w = np.concatenate([w[keep], vals])
+        cnt = np.concatenate([cnt[keep], counts])
     return np.concatenate(out) if out else np.empty(0, dtype=MERGE)
 
 
-def cluster(net: "Network", stop: float, batch_pairs: int = 5_000_000) -> np.ndarray:
-    """:func:`average_linkage` of the whole network, run on batches of connected groups (groups linked by pairs >=
-    ``stop``), since two such groups never merge: same merges, memory set by the biggest batch, not by the network."""
+def cluster(net: "Network", stop: float, batch_pairs: int = 5_000_000, method: str = "average") -> np.ndarray:
+    """Merges of the whole network for ``method`` (average, complete or single linkage), down to ``stop``.
+    single: every pair >= ``stop`` is a merge (families = groups connected by such pairs). average / complete: run on
+    batches of connected groups (groups linked by pairs >= ``stop``), since two such groups never merge: same merges,
+    memory set by the biggest batch, not by the network."""
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
+    if method not in LINKAGES:
+        raise ValueError(f"linkage must be one of {LINKAGES}")
     n = net.n
     strong = net.strong(stop)
+    if method == "single":
+        rec = np.empty(len(strong), dtype=MERGE)
+        rec["u"], rec["v"], rec["avg"] = net.a[strong], net.b[strong], net.sim[strong]
+        return rec
     graph = coo_matrix((np.ones(len(strong), np.int8), (net.a[strong], net.b[strong])), shape=(n, n))
     del strong
     k, comp = connected_components(graph, directed=False)
@@ -283,7 +453,7 @@ def cluster(net: "Network", stop: float, batch_pairs: int = 5_000_000) -> np.nda
         idx = order[start:end]
         nodes, local = np.unique(np.concatenate([net.a[idx], net.b[idx]]), return_inverse=True)
         m = len(idx)
-        merges = average_linkage(len(nodes), local[:m], local[m:], net.sim[idx], stop)
+        merges = average_linkage(len(nodes), local[:m], local[m:], net.sim[idx], stop, method)
         merges["u"], merges["v"] = nodes[merges["u"]], nodes[merges["v"]]
         out.append(merges)
         start = end
@@ -291,7 +461,8 @@ def cluster(net: "Network", stop: float, batch_pairs: int = 5_000_000) -> np.nda
 
 
 def families_at(merges: np.ndarray, n: int, cutoff: float) -> np.ndarray:
-    """Family of every window at ``cutoff``: windows join while the AVERAGE similarity between two groups is >= cutoff.
+    """Family of every window at ``cutoff``: windows join while the similarity between two groups (average, complete or
+    single linkage, as merged by :func:`cluster`) is >= cutoff.
     Families are numbered 0, 1, ... by size (largest first; ties by their first window)."""
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
@@ -404,7 +575,8 @@ def reduced_view(net: Network, cutoffs: Sequence[float], labels: Dict[float, np.
     mean = (sums / (ua[va] * ua[vb])).astype(np.float32) if len(uk) else np.zeros(0, np.float32)
     ok = mean >= low - 1e-9
     view = Network(names, va[ok].astype(np.int32), vb[ok].astype(np.int32), mean[ok], mean[ok], mean[ok], copies, queries,
-                   meta, {}, net.exact_from, net.approx_windows, group_of)
+                   meta, {}, net.exact_from, net.approx_windows, group_of, net.grouped_cutoff, net.scoring, net.linkage,
+                   net.baseline)
     vlabels: Dict[float, np.ndarray] = {c: labels[c][np.array(reps, dtype=np.int64)] if G else np.zeros(0, np.int64)
                                         for c in cutoffs}
     vfams: Dict[float, List[Family]] = {}

@@ -4,6 +4,7 @@ partitions on disk, so memory depends on one partition and on the pairs kept, ne
 from __future__ import annotations
 
 import logging
+import csv
 import os
 import shutil
 from typing import Callable, Iterator, List, Optional, Tuple
@@ -39,8 +40,9 @@ class PairStore:
     """Read once with :meth:`read`, then iterate the joined pairs with :meth:`parts` as often as needed."""
 
     def __init__(self, gfs_csv: str, similarity: str, tmp_dir: str, part_bytes: int = PART_BYTES,
-                 chunk_rows: int = CHUNK_ROWS) -> None:
+                 chunk_rows: int = CHUNK_ROWS, column: int = 2) -> None:
         self.csv, self.similarity, self.tmp = gfs_csv, similarity, tmp_dir
+        self.column = column                              # score column: 2 (the run's score) or 3 (v1 score, if present)
         size = os.path.getsize(gfs_csv)
         self.n_parts = 1 if size <= part_bytes else int(min(MAX_PARTS, 2 ** np.ceil(np.log2(size / part_bytes))))
         self.chunk_rows = chunk_rows
@@ -60,9 +62,14 @@ class PairStore:
                      self.n_parts, self.tmp)
         names = pd.Index([], dtype=object)
         try:
-            reader = pd.read_csv(self.csv, header=0, names=["f", "w", "g"], dtype={"f": str, "w": str, "g": np.float32},
-                                 chunksize=self.chunk_rows, engine="c")
+            with open(self.csv) as fh:
+                ncol = len(next(csv.reader(fh), [])) or 3
+            cols = ["f", "w"] + [f"s{k}" for k in range(2, ncol)]
+            reader = pd.read_csv(self.csv, header=None, skiprows=1, names=cols, usecols=["f", "w", f"s{self.column}"],
+                                 dtype={"f": str, "w": str, f"s{self.column}": np.float32}, chunksize=self.chunk_rows,
+                                 engine="c")
             for chunk in reader:
+                chunk = chunk.rename(columns={f"s{self.column}": "g"})
                 m = len(chunk)
                 self.rows += m
                 codes, uniq = pd.factorize(np.concatenate([chunk["f"].to_numpy(), chunk["w"].to_numpy()]))

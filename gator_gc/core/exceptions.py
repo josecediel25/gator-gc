@@ -13,10 +13,6 @@ class GenomeProcessingError(GatorError):
     """A genome / contig referenced by the databases could not be processed."""
 
 
-class TooManyWindowsError(GatorError):
-    """More distinct windows than --max-unique: the run stops before deduplication (windows are kept)."""
-
-
 class ExternalToolError(GatorError):
     """diamond failed or is missing."""
 

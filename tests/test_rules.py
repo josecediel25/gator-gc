@@ -403,3 +403,30 @@ def test_dropped_hit_runs_are_summarised_in_one_line(caplog):
         assert len(WindowFinder(10_000, rule).find(contigs)) == 1
     lines = [r.getMessage() for r in caplog.records if "rule" in r.getMessage().lower()]
     assert len(lines) == 1 and "1,000" in lines[0] and "a: 1,000" in lines[0], lines
+
+
+def test_a_broken_rule_stops_the_command_line_before_anything_runs(capsys):
+    import pytest
+    from gator_gc.cli import main, rule_syntax_error
+    glued = "int|WP_1 and cds(LANC_like and DUF4135)--resume"          # no space after the closing quote in the shell
+    assert "is a space missing after the rule's closing quote" in rule_syntax_error(glued)
+    assert "Missing closing parenthesis" in rule_syntax_error("a and (b or c")
+    assert rule_syntax_error("Lant-dehydr and cds(LANC_like and not Pkinase)") == ""    # hyphenated names are fine
+    with tempfile.TemporaryDirectory() as d:
+        with pytest.raises(SystemExit) as e:
+            main(["-q", "x.hmm", "-rule", glued, "-d", d, "-o", os.path.join(d, "out")])
+        assert e.value.code == 2 and not os.path.exists(os.path.join(d, "out"))       # nothing created, nothing searched
+    assert "-rule:" in capsys.readouterr().err
+
+
+def test_an_unknown_rule_name_stops_the_run_before_the_search():
+    import types
+    import pytest
+    from gator_gc.core.exceptions import GatorError
+    from gator_gc.workflow.pipeline import GatorPipeline
+    p = GatorPipeline.__new__(GatorPipeline)
+    p.cfg = types.SimpleNamespace(rule="pigC and pigZ", rule_optional=[])
+    p.queries = types.SimpleNamespace(proteins={"pigC": None, "pigX": None}, aliases=lambda: {})
+    p.library, p.rule = None, None
+    with pytest.raises(GatorError, match="Unknown name 'pigZ'.*nothing was searched"):
+        p._early_parameters()

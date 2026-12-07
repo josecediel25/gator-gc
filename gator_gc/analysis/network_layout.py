@@ -74,20 +74,41 @@ def local_layouts(net, labels: np.ndarray, cutoff: float, seed: int = 7, iterati
 
 def arrange_rows(labels: np.ndarray, local: np.ndarray, radius: np.ndarray) -> np.ndarray:
     """Families in rows (shelf packing), largest first (families are numbered by size), singletons last."""
-    G = len(radius)
-    centre = np.zeros((G, 2))
     total = float((4 * radius ** 2).sum())
     row_width = max(2 * float(radius.max(initial=0.6)), np.sqrt(total) * 1.6, 8.0)
+    return local + _shelf(radius, row_width)[labels]
+
+
+def _shelf(radius: np.ndarray, row_width: float, gap: float = 1.5) -> np.ndarray:
+    """Centres of discs (in the given order) packed in rows of at most ``row_width``, from (0, 0) right and down."""
+    centre = np.zeros((len(radius), 2))
     x = y = row_h = 0.0
-    gap = 1.5
-    for f in range(G):
+    for f in range(len(radius)):
         size = 2 * radius[f]
         if x > 0 and x + size > row_width:
             x, y, row_h = 0.0, y + row_h + gap, 0.0
         centre[f] = (x + size / 2, y + size / 2)
         x += size + gap
         row_h = max(row_h, size)
-    return local + centre[labels]
+    return centre
+
+
+def _bbox(c: np.ndarray, radius: np.ndarray):
+    return (c[:, 0] - radius).min(), (c[:, 1] - radius).min(), (c[:, 0] + radius).max(), (c[:, 1] + radius).max()
+
+
+def _compact(p: np.ndarray, radius: np.ndarray, fill: float = 0.3, rounds: int = 3) -> np.ndarray:
+    """Shrink the empty space between related families toward their centre, keeping their arrangement and never letting
+    two overlap: while the discs fill less than ``fill`` of the picture, scale in and remove overlaps again."""
+    area = float((np.pi * (1.35 * radius + 0.6) ** 2).sum())
+    for _ in range(rounds):
+        x0, y0, x1, y1 = _bbox(p, radius)
+        box = max((x1 - x0) * (y1 - y0), 1e-9)
+        if area / box >= fill:
+            break
+        mid = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+        p = _no_overlap(mid + (p - mid) * np.sqrt(area / fill / box), radius, gap=1.2)
+    return p
 
 
 def arrange_force(net, labels: np.ndarray, local: np.ndarray, radius: np.ndarray, cutoff: float, seed: int = 7,
@@ -107,7 +128,7 @@ def arrange_force(net, labels: np.ndarray, local: np.ndarray, radius: np.ndarray
     weight = sums / (sizes[ua] * sizes[ub]) if len(uk) else np.zeros(0)
     linked = np.zeros(G, dtype=bool)
     linked[ua] = linked[ub] = True
-    core = np.flatnonzero(linked | (sizes > 1))[:CORE_FAMILIES]                  # families are numbered by size
+    core = np.flatnonzero(linked)[:CORE_FAMILIES]                                # families are numbered by size
     centre = np.zeros((G, 2))
     if len(core) == 1:
         centre[core] = 0.0
@@ -118,14 +139,18 @@ def arrange_force(net, labels: np.ndarray, local: np.ndarray, radius: np.ndarray
         w = np.zeros((len(core), len(core)))
         w[slot[ua[both]], slot[ub[both]]] = weight[both]
         w += w.T
-        centre[core] = _force_sized(w, radius[core], np.random.default_rng(seed), iterations)
+        centre[core] = _compact(_force_sized(w, radius[core], np.random.default_rng(seed), iterations), radius[core])
     rest = np.setdiff1d(np.arange(G), core, assume_unique=True)
-    if len(rest):
+    if len(rest):                         # unrelated families and singletons: a compact block beside the related ones
         if len(core):
-            reach = float((np.sqrt((centre[core] ** 2).sum(axis=1)) + radius[core]).max())
+            _, y0, x1, y1 = _bbox(centre[core], radius[core])
+            height = max(y1 - y0, 8.0)
         else:
-            reach = 0.0
-        centre[rest] = _rings(radius[rest], reach + 2.0)
+            y0 = x1 = height = 0.0
+        area = float((4 * (radius[rest] + 0.75) ** 2).sum())
+        width = max(2 * float(radius[rest].max()), np.sqrt(area) if not len(core) else area / max(height, 1e-9), 8.0)
+        block = _shelf(radius[rest], width)
+        centre[rest] = block + np.array([x1 + 3.0 if len(core) else 0.0, y0])
     return local + centre[labels]
 
 

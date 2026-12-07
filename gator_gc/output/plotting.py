@@ -14,6 +14,7 @@ import matplotlib
 
 matplotlib.use("Agg")  # headless: no display needed
 import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from pygenomeviz import GenomeViz  # noqa: E402  (pygenomeviz >= 1.0)
 from scipy.cluster.hierarchy import dendrogram, linkage  # noqa: E402
@@ -61,18 +62,28 @@ class FigureMaker:
         for per_locus in conservation.values():
             for locus, v in per_locus.items():
                 self.opacity.setdefault(locus, v)
-        self.hit_stats = self._read_hit_stats(cfg.hits_tsv)
+        self.hit_stats = self._read_hit_stats(cfg.hits_tsv, {c.locus for i in windows.info.values() for c in i.cds})
 
-    @staticmethod
-    def _read_hit_stats(path: str) -> Dict[str, List[Dict[str, str]]]:
-        """locus -> its rows of gator_hits.tsv (query, identity, coverage, E-value), for the tooltips and the table."""
+    _HIT_COLS = ("query_protein", "identity_pct", "query_cover_pct", "evalue")
+
+    @classmethod
+    def _read_hit_stats(cls, path: str, loci: Optional[Set[str]] = None) -> Dict[str, List[Dict[str, str]]]:
+        """locus -> its rows of gator_hits.tsv (query, identity, coverage, E-value), for the tooltips and the table.
+        Only genes in ``loci`` (the windows' genes) and only those four columns: the file holds every hit of the run,
+        tens of millions of rows in a big search, which as whole rows took tens of GB (and each figure worker copied it)."""
         out: Dict[str, List[Dict[str, str]]] = {}
         if not path or not os.path.exists(path):
             return out
         import csv
         with open(path, newline="") as fh:
-            for row in csv.DictReader(fh, delimiter="\t"):
-                out.setdefault(row.get("locus", ""), []).append(row)
+            rd = csv.reader(fh, delimiter="\t")
+            head = next(rd, [])
+            if "locus" not in head:
+                return out
+            li, cols = head.index("locus"), [(k, head.index(k)) for k in cls._HIT_COLS if k in head]
+            for row in rd:
+                if len(row) > li and (loci is None or row[li] in loci):
+                    out.setdefault(row[li], []).append({k: row[i] for k, i in cols if i < len(row)})
         return out
 
     # ------------------------------------------------------------------ driver
@@ -102,6 +113,9 @@ class FigureMaker:
         _ACTIVE = self
         with Progress("Figures", len(tasks), "figures") as bar:
             if self.cfg.threads > 1 and len(tasks) > 1 and sys.platform == "linux":
+                import gc
+                gc.collect()
+                gc.freeze()          # forked workers share the parent's objects; unfrozen, every GC pass copies them
                 ctx = multiprocessing.get_context("fork")
                 ex = make_pool(min(self.cfg.threads, len(tasks)), ctx)
                 try:
@@ -110,6 +124,7 @@ class FigureMaker:
                         bar.update()
                 finally:
                     close_pool(ex, failed=sys.exc_info()[0] is not None)
+                    gc.unfreeze()
             else:
                 for t in tasks:
                     _render_worker(t)
@@ -139,19 +154,71 @@ class FigureMaker:
             return
         for col in ("Gator Window", "Gator Focal Window"):
             df[col] = df[col].map(lambda x: os.path.splitext(x)[0])
-        m = df.pivot(index="Gator Window", columns="Gator Focal Window", values="Gator Focal Score").fillna(0)
-        names = sorted(set(m.index) | set(m.columns))
-        m = m.reindex(index=names, columns=names, fill_value=0)       # force a square matrix
-        link = linkage(pdist(m, metric="euclidean"), method="complete")
-        self._heatmap_html(m, link, out_html)
+        names = sorted(set(df["Gator Window"]) | set(df["Gator Focal Window"]))
 
-    def _heatmap_html(self, m: pd.DataFrame, link, path: str) -> None:
-        """Interactive version of the clustered heatmap (same tree), with hover values and PNG/SVG export."""
+        def square(column):                                           # rows: window, columns: focal (same order)
+            m = df.pivot(index="Gator Window", columns="Gator Focal Window", values=column).fillna(0)
+            return m.reindex(index=names, columns=names, fill_value=0).to_numpy()
+        has_v1 = "Gator Focal Score (v1)" in df.columns              # a run made with --gfs-baseline subtract
+        v1 = square("Gator Focal Score (v1)" if has_v1 else "Gator Focal Score")
+        baselines = self._baselines()
+        above = square("Gator Focal Score") if has_v1 else None       # pairwise, as the run computed it
+        if above is None and baselines and all(nm in baselines for nm in names):
+            from ..analysis.scoring import above_baseline
+            above = above_baseline(v1, np.array([baselines[nm] for nm in names])[None, :])   # each focal's baseline
+        trees = {"v1": self._tree(v1)}
+        if above is not None:
+            trees["subtract"] = self._tree(above)
+        self._heatmap_html(names, v1, trees, out_html, self._network_families(), baselines,
+                           above if has_v1 else None)
+
+    @staticmethod
+    def _tree(m):
+        """(leaf order, icoord, dcoord): complete linkage on each window's row of scores."""
+        dend = dendrogram(linkage(pdist(m, metric="euclidean"), method="complete"), no_plot=True)
+        return dend["leaves"], dend["icoord"], dend["dcoord"]
+
+    def _baselines(self):
+        """window -> query baseline (concatenated_scores/query_baseline.tsv), for the heatmap's value switch."""
+        path = os.path.join(getattr(self.cfg, "output_dir", ""), "concatenated_scores", "query_baseline.tsv")
+        if not os.path.exists(path):
+            return None
+        with open(path) as fh:
+            next(fh, None)
+            return {w: float(v) for w, v in (line.rstrip("\n").split("\t")[:2] for line in fh if "\t" in line)}
+
+    def _network_families(self):
+        """The network's families of every unique window at each network cutoff, computed exactly as gator_network does
+        (same scores, average linkage, colours), for the heatmap's family strip. None if they cannot be computed."""
+        try:
+            from ..analysis.network import cluster, describe, families_at, load_results
+            from .network_html import family_colors
+            cuts = sorted({round(float(c), 4) for c in self.cfg.network_cutoffs})
+            net = load_results(self.cfg.output_dir, "mean", cuts[0], tmp_dir=os.path.join(self.cfg.tmp_dir, "heatmap_pairs"))
+            if net.n < 2:
+                return None
+            net.linkage = getattr(self.cfg, "network_linkage", "average")
+            merges = cluster(net, cuts[0], method=net.linkage)
+            out = {"cutoffs": cuts, "windows": net.windows, "labels": [], "names": [], "colors": [],
+                   "run": os.path.basename(os.path.abspath(self.cfg.output_dir)), "linkage": net.linkage or "average",
+                   "baseline": net.baseline or "v1"}
+            for c in cuts:
+                lab = families_at(merges, net.n, c)
+                fams = describe(net, lab)
+                out["labels"].append([int(x) for x in lab])
+                out["names"].append([f.label for f in fams])
+                out["colors"].append(family_colors(fams))
+            return out
+        except Exception as e:                       # the strip is an extra: never let it stop the heatmap
+            log.warning("Heatmap: no family strip (%s)", e)
+            return None
+
+    def _heatmap_html(self, names, v1, trees, path: str, families=None, baselines=None, above=None) -> None:
+        """Interactive heatmap: hover values, PNG/SVG export, rows by the clustering of either score type or by
+        network family, and the family strip."""
         from .heatmap_html import write_heatmap_html
-        dend = dendrogram(link, no_plot=True)
-        leaves = dend["leaves"]
-        write_heatmap_html([str(x) for x in m.index[leaves]], m.iloc[leaves, leaves].to_numpy(), dend["icoord"],
-                           dend["dcoord"], path, "GATOR-GC focal scores")
+        write_heatmap_html(names, v1, trees, path, "GATOR-GC focal scores", families, baselines,
+                           getattr(self.cfg, "gfs_baseline", "v1"), above)
         log.info("Interactive heatmap saved to %s", path)
 
     # ------------------------------------------------------------------ shared helpers
@@ -207,6 +274,29 @@ class FigureMaker:
         """Locus tag without the internal '|_|<genome file>' suffix (the genome is the track name)."""
         return c.locus.split("|_|", 1)[0]
 
+    @staticmethod
+    def _per_query_stats(rows, names) -> Dict[str, str]:
+        """Identity, cover and E-value of EVERY query hitting the gene, '; '-separated in the order of the Query field
+        (e.g. a gene matching cds(DUF4135 and LANC_like)). '-' where a value does not exist: HMM hits have no % identity
+        (only protein-vs-protein alignments do), NRPS/PKS domain hits have neither."""
+        def ok(v):
+            return v not in (None, "", "NA")
+        best: Dict[str, Dict[str, str]] = {}
+        for r in rows:                                     # a query's best hit on the gene (lowest E-value)
+            q = r.get("query_protein")
+            if q and (q not in best or (ok(r.get("evalue")) and (not ok(best[q].get("evalue"))
+                                                              or float(r["evalue"]) < float(best[q]["evalue"])))):
+                best[q] = r
+        found = [best[n] for n in names if n in best]
+        out: Dict[str, str] = {}
+        if not any(ok(r.get(col)) for r in found for col in ("identity_pct", "query_cover_pct", "evalue")):
+            return out
+        for key, col in (("Identity (%)", "identity_pct"), ("Query cover (%)", "query_cover_pct"), ("E-value", "evalue")):
+            vals = [r[col] if ok(r.get(col)) else "-" for r in found]
+            if any(v != "-" for v in vals) or key == "Identity (%)":
+                out[key] = "; ".join(vals)
+        return out
+
     def _tooltip(self, c: CDSMeta) -> Dict[str, str]:
         """Extra rows for the hover tip of the interactive HTML. Locus tag, product, position and strand are NOT
         repeated here: the viewer already shows them from the feature's qualifiers (protein_id, product, location)."""
@@ -215,12 +305,7 @@ class FigureMaker:
         names = sorted({r["query_protein"] for r in rows if r.get("query_protein")}) or ([str(c.gator_hit)] if c.gator_hit else [])
         if names:
             tip["Query"] = ", ".join(names)
-        stats = [r for r in rows if r.get("evalue") not in (None, "", "NA")]
-        if stats:                                          # the best hit (lowest E-value) when several queries hit the gene
-            best = min(stats, key=lambda r: float(r["evalue"]))
-            for key, col in (("Identity (%)", "identity_pct"), ("Query cover (%)", "query_cover_pct"), ("E-value", "evalue")):
-                if best.get(col) not in (None, "", "NA"):
-                    tip[key] = best[col]
+        tip.update(self._per_query_stats(rows, names))
         if c.gator_nrps or c.gator_pks:
             tip["NRPS/PKS"] = "/".join(k for k, f in (("NRPS", c.gator_nrps), ("PKS", c.gator_pks)) if f)
         if c.locus in self.opacity:
@@ -308,6 +393,117 @@ class FigureMaker:
         self._save_html(gv, os.path.join(self.cfg.conservation_plots_dir, f"{info.track_name}.html"),
                         self._sequences([(info.track_name, info.cds)]))
 
+    # Neighborhood figures: a menu showing the focal window and its best N neighbours (5 / 10 / 20 / all). The figure is
+    # matplotlib's SVG: one group per track (its genes), one per gap between two tracks (their links) and a few for the
+    # colour bar and scale bar. Tracks are ordered best score first, so showing N hides the tracks below the Nth, the links
+    # that reach them, moves the colour bar and scale bar up and crops the figure; the features table follows.
+    TRACKS_JS = """<script id="gator-tracks">
+window.addEventListener("load", function () {
+  var SHOWN = __SHOWN__;
+  var svg = Array.prototype.find.call(document.querySelectorAll("svg"), function (s) { return s.querySelector("#figure_1"); });
+  if (!svg || typeof FEATURES_JSON === "undefined") return;
+  var fig = svg.querySelector("#figure_1"), vb = svg.viewBox.baseVal, H0 = vb.height, h0 = svg.getAttribute("height");
+  var tracks = [], links = [], decor = [], gaps = [];
+  Array.prototype.forEach.call(fig.children, function (g) {
+    if (g.id === "patch_1") return;
+    var feat = g.querySelector("[id^=Feature]"), link = g.querySelector("[id^=Link]"), b = g.getBBox();
+    if (feat && FEATURES_JSON[feat.id]) {
+      var fb = feat.getBBox();
+      tracks.push({g: g, name: FEATURES_JSON[feat.id].track, mid: fb.y + fb.height / 2, bottom: b.y + b.height});
+    } else if (link && typeof LINKS_JSON !== "undefined" && LINKS_JSON[link.id]) {
+      links.push({g: g, a: LINKS_JSON[link.id].track1, b: LINKS_JSON[link.id].track2});
+    } else if (b.height > 0 && b.width < 0.15 * vb.width && b.x > vb.width / 2) {   // the colour bar (narrow, right) and its labels
+      decor.push({g: g, kind: "bar", x: b.x + b.width / 2, top: b.y, bottom: b.y + b.height, t: g.getAttribute("transform") || ""});
+    } else if (b.height > 0) {                       // e.g. the gap between two tracks that share no link: hidden with them
+      gaps.push({g: g, top: b.y});
+    }
+  });
+  if (tracks.length < 3) return;
+  tracks.sort(function (x, y) { return x.mid - y.mid; });
+  // the scale bar is drawn inside the bottom track's group, below its genes: take it out, to move it with the colour bar
+  var low = tracks[tracks.length - 1], fbot = Math.max.apply(null, Array.prototype.map.call(
+    low.g.querySelectorAll("[id^=Feature]"), function (f) { var b = f.getBBox(); return b.y + b.height; }));
+  Array.prototype.slice.call(low.g.children).forEach(function (c) {
+    var b = c.getBBox();
+    if (!/^Feature/.test(c.id) && (b.width > 0 || b.height > 0) && b.y >= fbot - 0.5) {
+      fig.appendChild(c); decor.push({g: c, kind: "scale", top: b.y, bottom: b.y + b.height, t: c.getAttribute("transform") || ""});
+    }
+  });
+  var lb = low.g.getBBox(); low.bottom = lb.y + lb.height;
+  var rank = {}; tracks.forEach(function (t, i) { rank[t.name] = i; });
+  var bottomAll = Math.max.apply(null, tracks.map(function (t) { return t.bottom; }));
+  var decoBottom = decor.length ? Math.max.apply(null, decor.map(function (d) { return d.bottom; })) : 0;
+  var bars = decor.filter(function (d) { return d.kind === "bar"; });
+  // the colour bar's own height: its drawing (bars, ticks, outline), not its labels; the labels are kept at their size
+  var barTop = Infinity, barBottom = -Infinity, texts = [];
+  function box(e) {                                   // bounding box in figure units, the element's own transforms applied
+    var b = e.getBBox(), m = fig.getCTM().inverse().multiply(e.getCTM()), p = svg.createSVGPoint(), ys = [];
+    [[b.x, b.y], [b.x + b.width, b.y], [b.x, b.y + b.height], [b.x + b.width, b.y + b.height]].forEach(function (c) {
+      p.x = c[0]; p.y = c[1]; ys.push(p.matrixTransform(m).y); });
+    return {y: Math.min.apply(null, ys), bottom: Math.max.apply(null, ys), w: b.width, h: b.height};
+  }
+  bars.forEach(function (d) {
+    Array.prototype.forEach.call(d.g.querySelectorAll("path, image, rect, use"), function (e) {
+      if (e.closest("[id^=text_]")) return;
+      var b = box(e); if (b.h <= 0) return;             // flat items (ticks, axis lines) do not define the height
+      barTop = Math.min(barTop, b.y); barBottom = Math.max(barBottom, b.bottom);
+    });
+    Array.prototype.forEach.call(d.g.querySelectorAll("[id^=text_]"), function (t) {
+      var b = t.getBBox(); texts.push({g: t, y: b.y + b.height / 2, t: t.getAttribute("transform") || ""});   // local units
+    });
+  });
+  if (!isFinite(barTop)) { barTop = 0; barBottom = 0; }
+  var margin = H0 - Math.max(bottomAll, decoBottom);
+  var opts = [5, 10, 20].filter(function (k) { return k < tracks.length - 1; });
+  var bar = document.createElement("span");
+  bar.style.cssText = "margin-right:auto;font:14px sans-serif;align-self:center";
+  bar.innerHTML = "Windows shown: focal + <select id='gator-shown'>" + opts.map(function (k) {
+      return "<option value='" + k + "'>" + k + " best</option>"; }).join("")
+    + "<option value='0'>all " + (tracks.length - 1) + "</option></select> neighbours";
+  var anchor = document.getElementById("download_png");
+  if (anchor && anchor.parentElement) { anchor.parentElement.style.display = "flex"; anchor.parentElement.insertBefore(bar, anchor.parentElement.firstChild); }
+  var sel = bar.querySelector("select");
+  function table() { try { return Tabulator.findTable("#tabulator")[0]; } catch (e) { return null; } }
+  function apply(n) {
+    var last = n > 0 ? Math.min(n, tracks.length - 1) : tracks.length - 1;
+    tracks.forEach(function (t, i) { t.g.style.display = i <= last ? "" : "none"; });
+    links.forEach(function (l) { l.g.style.display = Math.max(rank[l.a], rank[l.b]) <= last ? "" : "none"; });
+    var lastMid = tracks[last].mid;
+    gaps.forEach(function (x) { x.g.style.display = x.top < lastMid ? "" : "none"; });
+    var bottom = Math.max.apply(null, tracks.slice(0, last + 1).map(function (t) { return t.bottom; }));
+    var all = last === tracks.length - 1, shift = Math.max(0, bottomAll - bottom);
+    // the colour bar: centred on the tracks shown and shortened (vertically only, so its bars keep the width of the
+    // conservation figures' colour bar), its labels moved with it at their own size
+    var top = tracks[0].mid, span = Math.max(1, tracks[last].mid - top), h = barBottom - barTop;
+    // as tall as _bar_ratio makes it for a figure of the shown windows (1.4 in + 0.1 in per window, at most 3 in;
+    // matplotlib's SVG has 72 units per inch), and never taller than the tracks shown
+    var want = 72 * Math.min(3, 1.4 + 0.1 * (last + 1));
+    var k = all ? 1 : Math.min(1, want / Math.max(h, 1e-9), span / Math.max(h, 1e-9)), c0 = (barTop + barBottom) / 2, c1 = all ? c0 : top + span / 2;
+    var barTf = all ? "" : "translate(0," + c1 + ") scale(1," + k + ") translate(0," + (-c0) + ")";
+    texts.forEach(function (x) {                      // undo the vertical scale on each label, around its own centre
+      var tf = all || k === 1 ? "" : "translate(0," + x.y + ") scale(1," + (1 / k) + ") translate(0," + (-x.y) + ")";
+      x.g.setAttribute("transform", (tf + " " + x.t).trim());
+    });
+    var newBottom = bottom;
+    decor.forEach(function (d) {                      // outer transform first, then the group's own
+      var tf = d.kind === "scale" ? (shift ? "translate(0," + (-shift) + ")" : "") : barTf;
+      d.g.setAttribute("transform", (tf + " " + d.t).trim());
+      newBottom = Math.max(newBottom, d.kind === "scale" ? d.bottom - shift : c1 + (d.bottom - c0) * k);
+    });
+    var H = all ? H0 : Math.min(H0, newBottom + margin);
+    svg.setAttribute("viewBox", [vb.x, vb.y, vb.width, H].join(" "));
+    var m = /^([0-9.]+)(.*)$/.exec(h0 || "");
+    if (m) svg.setAttribute("height", (parseFloat(m[1]) * H / H0).toFixed(3) + m[2]);
+    var t = table(), names = tracks.slice(0, last + 1).map(function (x) { return x.name; });
+    if (t) { try { last < tracks.length - 1 ? t.setFilter("track", "in", names) : t.clearFilter(); } catch (e) { /* ignore */ } }
+  }
+  var start = SHOWN > 0 && SHOWN < tracks.length - 1 ? SHOWN : 0;
+  if (start && opts.indexOf(start) < 0) { var o = document.createElement("option"); o.value = start; o.textContent = start + " best"; sel.insertBefore(o, sel.firstChild); }
+  sel.value = String(start);
+  sel.onchange = function () { apply(parseInt(sel.value, 10)); };
+  setTimeout(function () { apply(start); }, 0);
+});
+</script>"""
     TOOLTIP_CSS = ("<style id=\"gator-tooltip-fix\">"
                    ".tippy-box{max-width:none !important;} .tippy-content{white-space:nowrap;} "
                    ".tippy-content table{width:max-content;}</style>")
@@ -357,7 +553,7 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
 
     @staticmethod
     def _widen_tooltips(path: str, seqs: Optional[Dict[str, str]] = None, gfs: Optional[Dict[str, str]] = None,
-                        conservation_title: str = "conservation") -> None:
+                        conservation_title: str = "conservation", shown: Optional[int] = None) -> None:
         """Post-process a saved HTML figure: (1) tooltips (Tippy.js) are capped at 350 px, so long names overflow the dark
         box; let it grow to the longest string. (2) click a row of the features table to copy that protein as FASTA.
         (3) no 'segment' rows or column. (4) the features table shows query, role, hit statistics, NRPS/PKS,
@@ -373,6 +569,8 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
         if "gator-table" not in html:
             extra += (FigureMaker.TABLE_JS.replace("__GFS__", json.dumps(gfs or {}).replace("</", "<\\/"))
                       .replace("__CONS__", json.dumps(conservation_title)))
+        if shown is not None and "gator-tracks" not in html:   # neighborhood figures: how many windows to show (0 = all)
+            extra += FigureMaker.TRACKS_JS.replace("__SHOWN__", str(int(shown)))
         if extra:
             html = html.replace("</head>", extra + "</head>", 1) if "</head>" in html else extra + html
         with open(path, "w", encoding="utf-8") as fh:
@@ -401,10 +599,13 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
                     out[f"{track}|{tag}"] = f">{tag} {c.product or ''} [{track}]\n{seq}\n".replace("  ", " ")
         return out
 
-    def _save_html(self, gv, path: str, seqs: Optional[Dict[str, str]] = None, gfs: Optional[Dict[str, str]] = None) -> None:
+    SHOWN_NEIGHBORS = 5        # neighbours a run's neighborhood figure opens on (its menu shows 10, 20 or all)
+
+    def _save_html(self, gv, path: str, seqs: Optional[Dict[str, str]] = None, gfs: Optional[Dict[str, str]] = None,
+                   shown: Optional[int] = None) -> None:
         try:
             gv.savefig_html(path)
-            self._widen_tooltips(path, seqs, gfs, f"conservation ({self.cfg.conservation_plot}) %")
+            self._widen_tooltips(path, seqs, gfs, f"conservation ({self.cfg.conservation_plot}) %", shown)
         except Exception as e:  # noqa: BLE001 - e.g. a pygenomeviz without savefig_html (needs 1.x)
             log.warning("Interactive HTML not written for %s: %s", os.path.basename(path), e)
         finally:
@@ -491,4 +692,5 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
                for n in ranked}
         self._save_html(gv, out_path or os.path.join(self.cfg.neighborhood_plots_dir, f"{info.track_name}_neighborhoods.html"),
                         self._sequences([(self.windows.info[n].track_name, self.windows.info[n].cds) for n in ranked]),
-                        {k: v for k, v in gfs.items() if v})
+                        {k: v for k, v in gfs.items() if v},
+                        0 if out_path else self.SHOWN_NEIGHBORS)     # gator-gc-neighborhoods: every window the user chose

@@ -9,6 +9,8 @@ from dataclasses import asdict
 from operator import attrgetter
 from typing import Dict, List, Set, Tuple
 
+import numpy as np
+
 from ..core.config import GENOME_SEP, WINDOW_EXT, GatorConfig
 from ..core.models import Hit, PresenceAbsence
 from ..analysis.scoring import FocalScore
@@ -94,9 +96,14 @@ class TableWriter:
         with open(path, "a", newline="") as fh:
             w = csv.writer(fh)
             if new:
-                w.writerow(["Gator Focal Window", "Gator Window", "Gator Focal Score"])
-            for j in self._ranked(score):
-                w.writerow([pa.focal, win_names[j], float(score.gfs[j])])
+                w.writerow(["Gator Focal Window", "Gator Window", "Gator Focal Score"]
+                           + (["Gator Focal Score (v1)"] if score.v1 is not None else []))
+            if score.v1 is None:
+                for j in self._ranked(score):
+                    w.writerow([pa.focal, win_names[j], float(score.gfs[j])])
+                return
+            for j in np.flatnonzero(score.v1 != 0)[np.argsort(-score.gfs[score.v1 != 0], kind="stable")]:
+                w.writerow([pa.focal, win_names[j], round(float(score.gfs[j]), 6), float(score.v1[j])])
 
     # ---- deduplication outputs ----
     def write_unique_comp(self, dup_to_focal: Dict[str, str], reassigned: Dict[str, str]) -> Set[str]:
@@ -111,18 +118,16 @@ class TableWriter:
         return unique
 
     def write_concatenated(self, unique_windows: Set[str]) -> None:
-        """Keep only comparisons where both windows survived deduplication."""
-        rows: List[Tuple[str, str, str]] = []
+        """Keep only comparisons where both windows survived deduplication (all columns: with --gfs-baseline subtract,
+        the score used by the run, then the v1 score)."""
         with open(self.cfg.dedup_gfs, newline="") as fh:
             reader = csv.reader(fh)
-            next(reader)
-            for focal, win, gfs in reader:
-                if focal in unique_windows and win in unique_windows:
-                    rows.append((focal, win, gfs))
+            head = next(reader)
+            rows = [r for r in reader if r[0] in unique_windows and r[1] in unique_windows]
         os.makedirs(self.cfg.concatenated_dir, exist_ok=True)
         with open(self.cfg.concatenated_gfs, "w", newline="") as fh:
             w = csv.writer(fh)
-            w.writerow(["Gator Focal Window", "Gator Window", "Gator Focal Score"])
+            w.writerow(head)
             w.writerows(rows)
 
     def read_concatenated(self) -> Tuple[Dict[str, List[str]], Dict[str, Dict[str, float]]]:
@@ -131,8 +136,8 @@ class TableWriter:
         with open(self.cfg.concatenated_gfs, newline="") as fh:
             reader = csv.reader(fh)
             next(reader)
-            for focal, win, gfs in reader:
-                scores[focal][win] = float(gfs)
+            for row in reader:                                 # a 4th column (score above the baseline) may follow
+                scores[row[0]][row[1]] = float(row[2])
         ranked: Dict[str, List[str]] = {}
         for focal, d in scores.items():
             by_score = sorted(d.items(), key=lambda kv: kv[1], reverse=True)

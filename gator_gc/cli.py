@@ -32,7 +32,8 @@ def config_from_args(a) -> GatorConfig:
         rule_optional=list(getattr(a, "ro", None) or []),
         hmm_evalue=a.he, query_overlap=a.qo,
         dedup_batch=a.dedup_batch, dedup_exact=a.dedup_exact, score_tables=a.score_tables, dedup_method=a.dedup_method, conservation_plot=a.conservation_plot,
-        max_neighbors=a.max_neighbors, max_heatmap=a.max_heatmap, max_unique=a.max_unique, stop_after=a.stop_after or "",
+        max_neighbors=a.max_neighbors, max_heatmap=a.max_heatmap, diamond_cluster_above=a.diamond_cluster_above, dedup_cutoff=a.dedup_cutoff, scoring=a.scoring,
+        network_neighbors=a.network_neighbors, network_linkage=a.network_linkage, gfs_baseline=a.gfs_baseline, gfs_floor=a.gfs_floor, stop_after=a.stop_after or "",
         no_network=a.no_network, network_cutoffs=tuple(a.network_cutoffs), network_metadata=a.network_metadata,
         network_max_pairs=a.network_max_pairs,
     )
@@ -103,8 +104,19 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Collapse windows with identical proteins before aligning.")
     dd.add_argument("--dedup-method", choices=["iterative", "all-vs-all"], default="iterative", metavar="", dest="dedup_method",
                     help="iterative (default) or all-vs-all (one DIAMOND run; more memory).")
-    dd.add_argument("--max-unique", type=int, default=100_000, metavar="", dest="max_unique",
-                    help="Stop before deduplication above this many distinct windows (default: 100000; 0 = no limit).")
+    dd.add_argument("--dedup-cutoff", type=float, default=1.0, metavar="", dest="dedup_cutoff",
+                    help="Group windows with focal score >= this (default: 1.0; below 1.0 both directions must reach it).")
+    dd.add_argument("--gfs-baseline", choices=["v1", "subtract"], default="v1", metavar="", dest="gfs_baseline",
+                    help="Gator focal score: v1 (default, as GATOR-GC 1.x) or subtract (the score above what the query\n"
+                         "genes alone give, so a window sharing only the query genes scores 0 at any window length).\n"
+                         "Used for deduplication, tables, figures and network; the v1 score is kept in an extra column.")
+    dd.add_argument("--scoring", choices=["auto", "exact", "families"], default="auto", metavar="", dest="scoring",
+                    help="auto (default): exact up to --diamond-cluster-above windows of distinct protein content, protein\n"
+                         "families above. "
+                         "exact: DIAMOND per window (1.x). families: protein families, bounded output (docs/scaling.md).")
+    dd.add_argument("--diamond-cluster-above", type=int, default=100_000, metavar="", dest="diamond_cluster_above",
+                    help="With --scoring auto: protein-family scoring when more windows than this have distinct protein\n"
+                         "content, counted before deduplication (default: 100000).")
 
     o = p.add_argument_group("Output")
     o.add_argument("-o", type=str, metavar="", required=True, help="Output directory. Required.")
@@ -132,6 +144,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Family cutoffs on the average focal score (default: 0.3 0.5 0.7).")
     n.add_argument("--network-max-pairs", type=int, default=50_000_000, metavar="", dest="network_max_pairs",
                    help="Window pairs kept in memory (default: 50M, about 5-8 GB).")
+    n.add_argument("--network-linkage", choices=["average", "complete", "single"], default="average", metavar="",
+                   dest="network_linkage",
+                   help="Families at a cutoff: average (default), complete (every pair >= cutoff) or single linkage.")
+    n.add_argument("--network-neighbors", type=int, default=30, metavar="", dest="network_neighbors",
+                   help="Family scoring: best neighbours kept per window (default: 30).")
+    n.add_argument("--gfs-floor", type=float, default=-1.0, metavar="", dest="gfs_floor",
+                   help="Family scoring: lowest pair score kept (default: the lowest --network-cutoffs).")
     n.add_argument("--network-metadata", default=None, metavar="", dest="network_metadata",
                    help="TSV/CSV to colour the network (first column: genome file or window).")
 
@@ -146,6 +165,24 @@ def build_parser() -> argparse.ArgumentParser:
                    help="With --resume: redo tables and figures of a finished run.")
     r.add_argument("-v", action="store_true", default=False, help="Verbose (debug) log.")
     return p
+
+
+def rule_syntax_error(text: str) -> str:
+    """The error message for a -rule that cannot be parsed (names are checked later, once the queries are loaded), or ''.
+    An option glued to the rule (``'a and b'--resume``, no space after the quote) gets its own hint."""
+    import re
+    from .search.rules import Rule, RuleSyntaxError
+    glued = re.search(r"(?:^|[\s)'\"])(--?[A-Za-z][\w-]*)", text)
+    try:
+        Rule.parse(text)
+    except RuleSyntaxError as e:
+        hint = (f" The rule contains '{glued.group(1)}', which looks like an option: is a space missing after the rule's "
+                "closing quote?") if glued else ""
+        return f"-rule: {e}.{hint}"
+    if glued:
+        return (f"-rule: the rule contains '{glued.group(1)}', which looks like an option: is a space missing after the "
+                "rule's closing quote?")
+    return ""
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -166,8 +203,16 @@ def _main(argv: Optional[List[str]] = None) -> int:
                      "are required in -rule")
     if args.rule and not args.q:
         parser.error("-rule needs the query files under -q, e.g.  -q all.faa pf.hmm -rule \"a and (b or c)\"")
+    if args.rule:
+        check = rule_syntax_error(args.rule)
+        if check:
+            parser.error(check)
     if args.ro and not args.rule:
         parser.error("-ro (optional queries) is used together with -q and -rule; without a rule use -op")
+    if not 0 < args.dedup_cutoff <= 1:
+        parser.error("--dedup-cutoff must be above 0 and at most 1")
+    if args.network_neighbors < 1:
+        parser.error("--network-neighbors must be at least 1")
     if args.stop_after == "windows" and args.wgbff == "unique":
         parser.error("-wgbff unique needs the deduplication, which --stop-after windows skips: use -wgbff all")
     if args.ng and args.wgbff:
