@@ -10,24 +10,17 @@ from typing import List, Optional
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="gator-gc-network", formatter_class=argparse.RawTextHelpFormatter,
-        description="Similarity network of the unique windows of a gator-gc run, from their Gator focal scores: gene cluster\n"
-                    "families at several cutoffs, labels, colours, files for Cytoscape/Gephi and an interactive network.html.\n"
-                    "Runs on an existing results folder, so settings can be changed without running gator-gc again.")
-    ap.add_argument("results", help="a gator-gc results folder (-o of gator-gc)")
+        description="Build (or redo) the similarity network of a finished gator-gc run.")
+    ap.add_argument("results", help="output folder of a finished gator-gc run")
     ap.add_argument("-c", "--cutoffs", type=float, nargs="+", default=[0.3, 0.5, 0.7],
-                    help="family cutoffs: windows group while their average similarity is at least the cutoff (default: 0.3 0.5 0.7)")
+                    help="family cutoffs on the average focal score (default: 0.3 0.5 0.7)")
     ap.add_argument("-s", "--similarity", choices=["mean", "min", "max"], default="mean",
-                    help="one similarity per pair from the two Gator focal scores (each window as focal): mean (default),\n"
-                         "min (both must explain each other: stricter) or max")
-    ap.add_argument("-m", "--metadata", help="table to annotate and colour the network: TSV/CSV with a header, first column = genome\n"
-                                             "file or window name (e.g. genome, genus, source, compound)")
-    ap.add_argument("--label-by", help="metadata column added to family labels (its most common value), e.g. genus")
-    ap.add_argument("--truth", help="metadata column with curated family labels: reports how well the families match them at\n"
-                                    "each cutoff (adjusted Rand index, V-measure, purity) in benchmark.tsv")
+                    help="pair similarity from the two focal scores: mean (default), min (stricter) or max")
+    ap.add_argument("-m", "--metadata", help="TSV/CSV to annotate and colour the network (first column: genome file or window)")
+    ap.add_argument("--label-by", help="metadata column added to family labels, e.g. genus")
+    ap.add_argument("--truth", help="metadata column with curated families: writes benchmark.tsv (ARI, V-measure, purity)")
     ap.add_argument("--max-pairs", type=int, default=50_000_000, metavar="N",
-                    help="pairs of windows kept in memory (default 50,000,000; 100-150 bytes each at the peak, about\n"
-                         "5-8 GB); beyond it the\n"
-                         "weakest pairs of the largest groups are left out and the log says which families are approximate")
+                    help="window pairs kept in memory (default: 50M, about 5-8 GB)")
     ap.add_argument("-o", "--output", help="output folder (default: <results>/gator_network)")
     return ap
 

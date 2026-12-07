@@ -87,6 +87,30 @@ Rules use antiSMASH-style syntax (`and`, `or`, `xor`, `not`, parentheses) plus `
 - `-n` (dry run) checks a rule and its roles in seconds before a long run.
 - `--resume`: if a long run stops, repeat the same command and it continues; you can later try another rule or option on the saved search without searching again.
 
+## Options
+
+`gator-gc -h` lists every option, one line each. The main ones:
+
+| Group | Options |
+|---|---|
+| Input | `-rq` / `-op` (simple mode), `-q` with `-rule` / `-ro` (rule mode), `-d` database, `-g` moved genome files |
+| DIAMOND | `-t` threads, `-qc` cover, `-idt` identity, `-us` ultra-sensitive, `-bs` block size, `-k` max targets |
+| HMM | `-e` NRPS/PKS E-value, `-he` custom HMM E-value |
+| Windows | `-rd` max distance between required genes, `-we` extension, `-qo` query-overlap check |
+| Deduplication | `--dedup-exact`, `--dedup-batch`, `--dedup-method` ([details](docs/deduplication.md)) |
+| Output | `-o`, `-cp`, `-nc`, `-nn`, `--max-neighbors`, `--max-heatmap`, `--score-tables`, `-wgbff unique\|all`, `--keep-tmp` |
+| Network | `--no-network`, `--network-cutoffs`, `--network-max-pairs`, `--network-metadata` ([details](docs/network.md)) |
+| Run control | `-n` dry run, `--resume`, `--force`, `-v` ([resuming](docs/resume.md)) |
+
+Anything skipped in the run can be made later from the results folder, without searching again
+([follow-up commands](docs/follow-up.md)):
+
+```bash
+gator-gc-genbanks results unique                       # window GenBank files (-wgbff)
+gator-gc-network results -c 0.4 0.6                    # network with other cutoffs (--no-network)
+gator-gc-neighborhoods results -w 12 3 40 -n figure2   # chosen windows, in your order
+```
+
 ## Example
 
 An example with the prodigiosin enzymes (required and optional proteins) and ten genomes from *Streptomyces*, *Serratia*, *Pseudoalteromonas* and *Hahella* is in `example/`:
@@ -105,7 +129,7 @@ Every output file is described in [docs/outputs.md](docs/outputs.md), with the h
 
 [Installation](docs/installation.md) · [Queries and rules](docs/usage.md) · [Genome database](docs/database.md) · [Outputs](docs/outputs.md) ·
 [Networks and families](docs/network.md) · [Deduplication](docs/deduplication.md) · [HMM searches](docs/hmm-search.md) · [Query overlap](docs/query-overlap.md) ·
-[Resuming and re-running](docs/resume.md) · [Migrating from 1.x](docs/migrating-from-1.x.md) · [Development](docs/development.md)
+[Resuming and re-running](docs/resume.md) · [After a run](docs/follow-up.md) · [Migrating from 1.x](docs/migrating-from-1.x.md) · [Development](docs/development.md)
 
 ## Troubleshooting
 

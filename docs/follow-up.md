@@ -28,8 +28,8 @@ gator-gc-genbanks results unique -g /new/genomes  # if the genome files moved si
 ```
 
 The files are identical to the ones the run writes (`windows_genbanks/window_N--<genome>.gbff`). Switching between
-`unique` and `all` replaces the earlier set; `-w` adds files without removing others. `-ng` is still accepted and means
-the default (none).
+`unique` and `all` replaces the earlier set; `-w` adds files without removing others. The old `-ng` flag still works (it is the default) but is no
+longer listed in `gator-gc -h`.
 
 ## Neighborhood figures in your own order
 

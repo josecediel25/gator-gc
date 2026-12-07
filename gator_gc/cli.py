@@ -50,139 +50,97 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("--doctor", action=DoctorAction, nargs=0,
                    help="Check the installation (Python, packages, DIAMOND, bundled HMMs) and exit.")
-    g = p.add_argument_group("Input Options")
+    g = p.add_argument_group("Input")
     g.add_argument("-rq", type=str, nargs="+", metavar="", required=False,
-                   help="SIMPLE MODE. REQUIRED queries: one or more files, protein FASTA and/or HMM profiles (detected\n"
-                        "automatically). A window must contain all of them (AND). Cannot be combined with -q / -rule.")
+                   help="Simple mode: required queries (protein FASTA and/or HMM files). A window must contain all of them.")
     g.add_argument("-op", type=str, nargs="+", metavar="", required=False,
-                   help="SIMPLE MODE. OPTIONAL queries (protein FASTA and/or HMM files): shown on figures and used in\n"
-                        "scoring, never part of the window definition.")
+                   help="Simple mode: optional queries. Scored and drawn, never define windows.")
     g.add_argument("-q", type=str, nargs="+", metavar="", required=False,
-                   help="RULE MODE. All query files (protein FASTA and/or HMM profiles, any number of sequences/profiles\n"
-                        "per file), used together with -rule. Only the proteins/profiles named in the rule are used (all required);\n"
-                        "the others are ignored, so -q files can be large libraries. Cannot be combined with -rq / -op.")
+                   help="Rule mode: query files (FASTA and/or HMM) used with -rule. Queries not named in -rule/-ro are ignored.")
     g.add_argument("-g", type=str, nargs="+", metavar="", required=False,
-                   help="Optional. GenBank locations (directories/wildcards), only needed if the files moved since "
-                        "pre-gator-gc indexed them; by default the paths stored in the database are used. "
-                        "A relocated copy may be compressed (.gz/.xz) or not.")
+                   help="GenBank locations, only if the files moved since pre-gator-gc (default: paths stored in the database).")
     g.add_argument("-d", type=str, metavar="", required=True,
-                   help="Directory containing the PRE-GATOR-GC databases (.dmnd and .gatordb files). (Required)")
+                   help="pre-gator-gc database directory (.dmnd and .gatordb). Required.")
 
-    a = p.add_argument_group("Diamond Options")
+    a = p.add_argument_group("DIAMOND")
     a.add_argument("-t", type=int, default=multiprocessing.cpu_count(), metavar="",
-                   help="Number of CPUs to use for the DIAMOND and HMM searches. (Default: all available CPUs)")
+                   help="Threads (default: all CPUs).")
     a.add_argument("-us", action="store_true", default=False,
-                   help="Enable ultra-sensitive DIAMOND alignment. This overrides query cover and protein percent "
-                        "values only for the window search.(Default: False)")
+                   help="Ultra-sensitive genome search (-qc/-idt then apply only to window comparisons).")
     a.add_argument("-qc", type=float, default=70, metavar="",
-                   help="Minimum percent query cover for diamond search (Default: 70). If ultra sensitive was "
-                        "enabled, query cover value is used only for all vs all comparisons")
+                   help="Minimum query cover %% (default: 70).")
     a.add_argument("-idt", type=float, default=35, metavar="",
-                   help="Minimum percent identity for diamond search. (Default: 35). If ultra sensitive was "
-                        "enabled, percent identity value is used only for all vs all comparisons")
+                   help="Minimum identity %% (default: 35).")
     a.add_argument("-bs", type=float, default=2, metavar="",
-                   help="DIAMOND block size. It controls DIAMOND memory and disk space. For large datasets, "
-                        "increase this but keep an eye on memory and disk (Default: 2)")
+                   help="Block size: more memory and disk, faster on big databases (default: 2).")
     a.add_argument("-k", type=int, default=int(1e50), metavar="",
-                   help="Number of target sequences. (Default: 1e50)")
+                   help="Maximum target sequences (default: all).")
 
-    h = p.add_argument_group("HMM Options")
+    h = p.add_argument_group("HMM")
     h.add_argument("-e", type=float, default=1e-4, metavar="",
-                   help="E-value threshold for the NRPS/PKS domain search. (Default: 1e-4)")
+                   help="E-value for the NRPS/PKS domain search (default: 1e-4).")
+    h.add_argument("-he", type=float, default=1e-5, metavar="",
+                   help="Domain E-value for custom HMMs (default: 1e-5).")
 
-    w = p.add_argument_group("GATOR-GC Options")
+    w = p.add_argument_group("Windows")
+    w.add_argument("-rule", type=str, metavar="", required=False,
+                   help="Rule mode: boolean rule (and, or, xor, not, parentheses) over query names, e.g.\n"
+                        "  \"GTP_cyclohydroI and PTPS and (QueE or QueC) and not bTGT\"\n"
+                        "cds(...) must hold within ONE gene, e.g. \"cds(LANC_like and not Pkinase)\".")
+    w.add_argument("-ro", type=str, nargs="+", metavar="", required=False, dest="ro",
+                   help="Rule mode: optional queries (names, space or comma separated). Scored and drawn, never define windows.")
     w.add_argument("-rd", type=float, default=86, metavar="",
-                   help="Maximum distance in kilobases between required genes to define a gator window. "
-                        "(Default: 86 kb for bacteria, 174 kb for fungi, 262 kb for plants)")
-    w.add_argument("-qo", type=str, default="warn", choices=["warn", "error", "off"], metavar="",
-                   help="Before the genome search, check whether query proteins/HMMs overlap (above -qc/-idt, or an HMM\n"
-                        "matching a query protein, or NRPS/PKS queries of the same class): such queries hit the same genes.\n"
-                        "warn: report them (default); error: report and stop; off: skip the check.")
+                   help="Maximum distance (kb) between required genes (default: 86).")
     w.add_argument("-we", type=int, default=10, metavar="",
-                   help="Extension in kilobases from the start and end positions of the gator windows. (Default: 10 kb)")
+                   help="Window extension (kb) on each side (default: 10).")
+    w.add_argument("-qo", type=str, default="warn", choices=["warn", "error", "off"], metavar="",
+                   help="Overlapping queries (same genes): warn (default), error, or off.")
 
-    c = p.add_argument_group("Window rule and HMM options (HMM queries require pyhmmer)")
-    c.add_argument("-rule", type=str, metavar="", required=False,
-                   help="Boolean rule a window must satisfy. Names are FASTA header ids (first word is enough) and HMM\n"
-                        "names/accessions, combined with\n"
-                        "and, or, xor, not and parentheses (any case, may span lines), antiSMASH style, e.g.\n"
-                        "  \"GTP_cyclohydroI and PTPS and (QueE or QueC) and not(dpdA1 or bTGT)\"\n"
-                        "cds(...) is the same-gene scope: true when ONE gene satisfies everything inside, e.g.\n"
-                        "  \"(LanB_N or LanB_C) and cds(LANC_like and not Pkinase) and not YcaO\"\n"
-                        "(a LanC gene with no kinase hit; a plain 'not Pkinase' would look at the whole window).\n"
-                        "Rule mode only: give the query files with -q. Quote names containing spaces or parentheses.")
-    c.add_argument("-ro", type=str, nargs="+", metavar="", required=False, dest="ro",
-                   help="Rule mode only: optional queries (names as in -rule), space or comma separated, e.g.  -ro d e   or   -ro d,e\n"
-                        "They are searched and scored (GFS) and drawn as optional, but never define or join windows.\n"
-                        "Queries named neither in -rule nor here are ignored.")
-    c.add_argument("-he", type=float, default=1e-5, metavar="",
-                   help="Domain E-value threshold for custom HMMs. (Default: 1e-5)")
-
-    dd = p.add_argument_group("Deduplication Options")
+    dd = p.add_argument_group("Deduplication")
     dd.add_argument("--dedup-batch", type=int, default=8, metavar="", dest="dedup_batch",
-                    help="Focal windows aligned per DIAMOND call (same results, fewer calls). 1 = one window per call.\n"
-                         "(Default: 8)")
+                    help="Focal windows per DIAMOND call (default: 8).")
     dd.add_argument("--dedup-exact", action="store_true", dest="dedup_exact",
-                    help="Collapse windows with identical protein sequences before aligning anything. Same unique windows;\n"
-                         "the per-focal score tables no longer list the collapsed windows (see unq_comp.tsv).")
+                    help="Collapse windows with identical proteins before aligning.")
     dd.add_argument("--dedup-method", choices=["iterative", "all-vs-all"], default="iterative", metavar="", dest="dedup_method",
-                    help="iterative (default): rounds of focal windows against a shrinking database.\n"
-                         "all-vs-all: one DIAMOND run over all windows, then the rounds run in memory. Fewest DIAMOND calls;\n"
-                         "best when most windows are different (needs memory for the distinct alignment pairs).")
+                    help="iterative (default) or all-vs-all (one DIAMOND run; more memory).")
 
-    o = p.add_argument_group("Output Options")
-    o.add_argument("-o", type=str, metavar="", required=True, help="Directory to save GATOR-GC results.")
+    o = p.add_argument_group("Output")
+    o.add_argument("-o", type=str, metavar="", required=True, help="Output directory. Required.")
     o.add_argument("-cp", "--conservation-plot", choices=["weighted", "unique"], default="weighted", metavar="",
                    dest="conservation_plot",
-                   help="Conservation shown in the conservation AND neighborhood figures. weighted (default): share of ALL\n"
-                        "windows that carry the gene (each unique window counts once per window it represents). unique: share\n"
-                        "of the unique windows. Both are always written to gator_conservation_tables.")
-    o.add_argument("-nc", action="store_true", help="Disable creation of GATOR conservation figures.")
-    o.add_argument("-nn", action="store_true", help="Disable creation of GATOR neighborhoods figures.")
+                   help="Conservation in figures: weighted (all windows, default) or unique (unique windows).")
+    o.add_argument("-nc", action="store_true", help="No conservation figures.")
+    o.add_argument("-nn", action="store_true", help="No neighborhood figures (later: gator-gc-neighborhoods).")
     o.add_argument("--max-neighbors", type=int, default=0, metavar="", dest="max_neighbors",
-                   help="Neighborhood figures: draw the focal window plus its N best-scoring neighbors (default: 0 = all).\n"
-                        "The score tables always list every window.")
-    o.add_argument("--no-network", action="store_true", dest="no_network",
-                   help="Do not build the similarity network (gator_network/: families, Cytoscape/Gephi files, network.html).")
-    o.add_argument("--network-cutoffs", type=float, nargs="+", default=[0.3, 0.5, 0.7], metavar="", dest="network_cutoffs",
-                   help="Network family cutoffs: windows group while their average Gator focal score is at least the cutoff\n"
-                        "(default: 0.3 0.5 0.7). Redo the network with other settings: gator-gc-network <results>.")
-    o.add_argument("--network-max-pairs", type=int, default=50_000_000, metavar="", dest="network_max_pairs",
-                   help="Pairs of windows the network keeps in memory (default 50,000,000; 100-150 bytes each at the peak,\n"
-                        "so about 5-8 GB). Beyond it, the log says which families are approximate. See docs/network.md.")
-    o.add_argument("--network-metadata", default=None, metavar="", dest="network_metadata",
-                   help="Table (TSV/CSV with header; first column = genome file or window name) to annotate and colour the\n"
-                        "network, e.g. taxonomy or source. See docs/network.md.")
+                   help="Neighborhood figures: focal window plus its N best neighbors (default: 0 = all).")
     o.add_argument("--max-heatmap", type=int, default=4000, metavar="", dest="max_heatmap",
-                   help="Skip the clustered heatmap when there are more unique windows than this (default: 4000). The\n"
-                        "interactive clustermap_gfs.html is made up to this size, the static SVG up to 300 windows.")
-    o.add_argument("-n", "--dry-run", action="store_true", dest="n",
-                   help="Dry run: load the queries, resolve the rule and roles, run the overlap check, write the log and\n"
-                        "run_parameters.txt, then stop before the genome search.")
-    o.add_argument("-wgbff", choices=["unique", "all"], default=None, metavar="{unique,all}", dest="wgbff",
-                   help="Write window GenBank files (windows_genbanks/window_N--<genome>.gbff): 'unique' for the unique\n"
-                        "windows after deduplication, 'all' for every window. Default: none (each needs its contig parsed\n"
-                        "from the genome file, hours on big runs). Written last; on a finished --resume run, adding or\n"
-                        "changing -wgbff writes only these files. gator_hits.tsv is always written.")
-    o.add_argument("-ng", action="store_true",
-                   help="No window GenBank files: now the default (kept so older commands still work).")
-    o.add_argument("--resume", action="store_true",
-                   help="Checkpoint after each long stage (genome search, HMM search, windows, deduplication). If the run stops,\n"
-                        "repeat the SAME command with --resume (same -o) and it continues from the last checkpoint. The saved search is kept after a\n"
-                        "successful run: repeat the command with --resume and a different -rule (naming the same or fewer queries), -rd, -we, dedup or\n"
-                        "figure options to skip the searches. Other changes (query files, thresholds, database) need a new -o.")
+                   help="Skip the heatmap above this many unique windows (default: 4000).")
     o.add_argument("--score-tables", action="store_true", dest="score_tables",
-                   help="Also write the per-focal tables: gator_scores/ (each gene's weighted contribution to every window's\n"
-                        "focal score) and presence_absence/ (gene x window, 1/0), plus deduplication_data/deduplication_gfs.csv.\n"
-                        "Off by default: concatenated_scores/concatenated_gfs.csv and deduplication_data/unq_comp.tsv are always\n"
-                        "written. One file per unique window each, so they add up on big runs.")
-    o.add_argument("--force", action="store_true",
-                   help="With --resume: redo the score tables and figures even when the finished run used exactly the same options\n"
-                        "(otherwise 'nothing to do' is reported and the saved results are left alone).")
+                   help="Also write per-focal tables (gator_scores/, presence_absence/).")
+    o.add_argument("-wgbff", choices=["unique", "all"], default=None, metavar="{unique,all}", dest="wgbff",
+                   help="Write window GenBank files (default: none; later: gator-gc-genbanks).")
+    o.add_argument("-ng", action="store_true", help=argparse.SUPPRESS)  # old flag; no GenBank files is the default
     o.add_argument("--keep-tmp", action="store_true", dest="keep_tmp",
-                   help="Keep the <output>/tmp working directory (intermediate FASTA/DIAMOND files) for debugging.")
+                   help="Keep <output>/tmp for debugging.")
 
-    p.add_argument("-v", action="store_true", default=False, help="Enable verbose (DEBUG) output. (Default: False)")
+    n = p.add_argument_group("Network")
+    n.add_argument("--no-network", action="store_true", dest="no_network",
+                   help="No similarity network (later: gator-gc-network).")
+    n.add_argument("--network-cutoffs", type=float, nargs="+", default=[0.3, 0.5, 0.7], metavar="", dest="network_cutoffs",
+                   help="Family cutoffs on the average focal score (default: 0.3 0.5 0.7).")
+    n.add_argument("--network-max-pairs", type=int, default=50_000_000, metavar="", dest="network_max_pairs",
+                   help="Window pairs kept in memory (default: 50M, about 5-8 GB).")
+    n.add_argument("--network-metadata", default=None, metavar="", dest="network_metadata",
+                   help="TSV/CSV to colour the network (first column: genome file or window).")
+
+    r = p.add_argument_group("Run control")
+    r.add_argument("-n", "--dry-run", action="store_true", dest="n",
+                   help="Check queries and rule, write run_parameters.txt, stop before the search.")
+    r.add_argument("--resume", action="store_true",
+                   help="Save checkpoints; repeat the same command to continue. See docs/resume.md.")
+    r.add_argument("--force", action="store_true",
+                   help="With --resume: redo tables and figures of a finished run.")
+    r.add_argument("-v", action="store_true", default=False, help="Verbose (debug) log.")
     return p
 
 
