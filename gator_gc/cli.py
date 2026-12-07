@@ -32,7 +32,7 @@ def config_from_args(a) -> GatorConfig:
         rule_optional=list(getattr(a, "ro", None) or []),
         hmm_evalue=a.he, query_overlap=a.qo,
         dedup_batch=a.dedup_batch, dedup_exact=a.dedup_exact, score_tables=a.score_tables, dedup_method=a.dedup_method, conservation_plot=a.conservation_plot,
-        max_neighbors=a.max_neighbors, max_heatmap=a.max_heatmap,
+        max_neighbors=a.max_neighbors, max_heatmap=a.max_heatmap, max_unique=a.max_unique, stop_after=a.stop_after or "",
         no_network=a.no_network, network_cutoffs=tuple(a.network_cutoffs), network_metadata=a.network_metadata,
         network_max_pairs=a.network_max_pairs,
     )
@@ -103,6 +103,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Collapse windows with identical proteins before aligning.")
     dd.add_argument("--dedup-method", choices=["iterative", "all-vs-all"], default="iterative", metavar="", dest="dedup_method",
                     help="iterative (default) or all-vs-all (one DIAMOND run; more memory).")
+    dd.add_argument("--max-unique", type=int, default=100_000, metavar="", dest="max_unique",
+                    help="Stop before deduplication above this many distinct windows (default: 100000; 0 = no limit).")
 
     o = p.add_argument_group("Output")
     o.add_argument("-o", type=str, metavar="", required=True, help="Output directory. Required.")
@@ -136,6 +138,8 @@ def build_parser() -> argparse.ArgumentParser:
     r = p.add_argument_group("Run control")
     r.add_argument("-n", "--dry-run", action="store_true", dest="n",
                    help="Check queries and rule, write run_parameters.txt, stop before the search.")
+    r.add_argument("--stop-after", choices=["windows"], default=None, metavar="windows", dest="stop_after",
+                   help="Finish after building the windows: hits and windows.tsv only (no scores, figures, network).")
     r.add_argument("--resume", action="store_true",
                    help="Save checkpoints; repeat the same command to continue. See docs/resume.md.")
     r.add_argument("--force", action="store_true",
@@ -164,6 +168,8 @@ def _main(argv: Optional[List[str]] = None) -> int:
         parser.error("-rule needs the query files under -q, e.g.  -q all.faa pf.hmm -rule \"a and (b or c)\"")
     if args.ro and not args.rule:
         parser.error("-ro (optional queries) is used together with -q and -rule; without a rule use -op")
+    if args.stop_after == "windows" and args.wgbff == "unique":
+        parser.error("-wgbff unique needs the deduplication, which --stop-after windows skips: use -wgbff all")
     if args.ng and args.wgbff:
         parser.error("-ng (no GenBank files) and -wgbff (write them) contradict each other: use one")
     if args.ro:

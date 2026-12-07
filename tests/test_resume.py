@@ -445,3 +445,96 @@ def test_resume_refuses_a_build_that_was_started_without_it():
                 assert "unfinished" in str(e)
     finally:
         restore()
+
+
+def _limit_pipeline(d, out, ran, **kw):
+    """A pipeline whose stages are fakes except the --max-unique check; 4 windows, 3 distinct protein sets."""
+    import gator_gc.workflow.pipeline as pl
+    from gator_gc.core.models import WindowInfo, WindowSet
+    from gator_gc.data.fileio import FastaDBWriter
+    pl.check_binaries = lambda *a: None; pl.pyhmmer_available = lambda: True
+    qf = os.path.join(d, "q.faa")
+    cfg = GatorConfig(db_dir=d, output_dir=out, required_faa=[qf], resume=True, threads=1, **kw)
+    p = pl.GatorPipeline(cfg)
+
+    def build():
+        os.makedirs(cfg.tmp_dir, exist_ok=True)
+        w = FastaDBWriter(os.path.join(cfg.tmp_dir, "p.faa"))
+        for n, seqs in ((1, "MKK MAA"), (2, "MAA MKK"), (3, "MCC"), (4, "MDD")):     # 1 and 2: same proteins
+            for i, s in enumerate(seqs.split()):
+                w.write(f"window_{n}--g", f"{n}|{i}", s)
+        w.close()
+        from gator_gc.data.fileio import FastaDB
+        p.proteome = FastaDB(w.path, w.index)
+        p.windows = WindowSet(info={f"window_{n}--g.gbff": WindowInfo(f"window_{n}--g.gbff", 10, []) for n in range(1, 5)})
+
+    def stage(name, fn=None):
+        def f():
+            ran.append(name)
+            if fn:
+                fn()
+        return f
+    for n, f in (("classify_queries", None), ("check_query_overlaps", None), ("search_genome_database", None),
+                 ("search_custom_hmms", None), ("find_windows", None), ("build_windows", build),
+                 ("deduplicate", lambda: p.check_unique_limit()), ("write_scores", None), ("make_figures", None),
+                 ("make_network", None), ("make_genbanks", None)):
+        setattr(p, n, stage(n, f))
+    p.load_hmms = lambda: None
+    p.write_parameters = lambda: None; p.write_results = lambda s: ran.append("status: " + s)
+    return p
+
+
+def test_max_unique_stops_before_deduplication_and_resume_with_no_limit_reuses_the_windows():
+    from gator_gc.core.exceptions import TooManyWindowsError
+    from gator_gc.data.gatordb import GatorDB
+    with tempfile.TemporaryDirectory() as d:
+        db = GatorDB(os.path.join(d, "x.gatordb"), create=True); db.finalize(n_cds=1)
+        open(os.path.join(d, "x.dmnd"), "w").write(""); open(os.path.join(d, "q.faa"), "w").write(">a\nMKK\n")
+        out = os.path.join(d, "out")
+        ran = []
+        p = _limit_pipeline(d, out, ran, max_unique=2)
+        try:
+            p.run(); assert False
+        except TooManyWindowsError as e:
+            assert "3 distinct windows" in str(e) and "--max-unique 0" in str(e) and "--resume" in str(e)
+        assert ran[-2:] == ["deduplicate", ran[-1]] and ran[-1].startswith("status: STOPPED before deduplication"), ran
+        assert os.path.exists(os.path.join(out, "tmp", "p.faa"))                    # kept: the checkpoint needs it
+        ran = []
+        _limit_pipeline(d, out, ran, max_unique=3).run()                            # at the limit: goes on
+        assert ran[0] == "deduplicate" and ran[-1] == "status: completed", ran       # windows reused from the checkpoint
+        ran = []
+        p = _limit_pipeline(d, os.path.join(d, "out0"), ran, max_unique=0); p.run()  # 0: no limit
+        assert "status: completed" in ran
+
+
+def test_stop_after_windows_finishes_with_the_windows_and_resume_without_it_continues():
+    from gator_gc.data.gatordb import GatorDB
+    with tempfile.TemporaryDirectory() as d:
+        db = GatorDB(os.path.join(d, "x.gatordb"), create=True); db.finalize(n_cds=1)
+        open(os.path.join(d, "x.dmnd"), "w").write(""); open(os.path.join(d, "q.faa"), "w").write(">a\nMKK\n")
+        out = os.path.join(d, "out")
+        ran = []
+        _limit_pipeline(d, out, ran, stop_after="windows").run()
+        assert ran[-2:] == ["build_windows", "status: completed (windows only: --stop-after windows)"], ran
+        ran = []
+        _limit_pipeline(d, out, ran, stop_after="windows", genbanks="all").run()      # -wgbff all: only the GenBank files
+        assert ran == ["make_genbanks", "status: completed (windows only: --stop-after windows)"], ran
+        ran = []
+        _limit_pipeline(d, out, ran).run()                                          # the full run, from the windows
+        assert ran[:2] == ["deduplicate", "write_scores"] and ran[-1] == "status: completed", ran
+
+
+def test_stop_after_windows_refuses_wgbff_unique_and_fingerprints_are_cached_but_not_pickled():
+    import pickle
+    from gator_gc.cli import main
+    from gator_gc.data.fileio import FastaDBWriter
+    try:
+        main(["-rq", "q.faa", "-d", "db", "-o", "o", "--stop-after", "windows", "-wgbff", "unique"]); assert False
+    except SystemExit as e:
+        assert e.code == 2
+    with tempfile.TemporaryDirectory() as d:
+        w = FastaDBWriter(os.path.join(d, "p.faa")); w.write("window_1--g", "1|0", "MKK"); w.close()
+        from gator_gc.data.fileio import FastaDB
+        db = FastaDB(w.path, w.index)
+        assert db.fingerprints() is db.fingerprints()
+        assert "_prints" not in pickle.loads(pickle.dumps(db)).__dict__

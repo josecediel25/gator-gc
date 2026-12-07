@@ -25,6 +25,10 @@ SAME command (same `-o`) and it continues after the last finished stage.
   deduplication, scores and figures; `-rule` (same or fewer names), `-rd` or `-we` rebuilds the windows
   from the saved search. The outputs of the redone stages are deleted first, so old and new never mix. Without
   `--resume` nothing is kept. To free the space, delete `<output>/checkpoint` and `<output>/tmp`.
+- **A run stopped by `--max-unique`** (too many distinct windows, see [deduplication](deduplication.md)) keeps its
+  windows checkpoint. Add `--max-unique 0` to the same command to go on: the deduplication starts right away.
+- **`--stop-after windows`** finishes after building the windows (hits, `windows.tsv`, and `-wgbff all` if asked). The
+  same command with `--resume` and without `--stop-after` later continues from the saved windows.
 - Granularity is the stage: a stop in the middle of the DIAMOND search or of the deduplication repeats that stage.
 
 ## Repeating a finished run

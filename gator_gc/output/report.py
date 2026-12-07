@@ -163,6 +163,9 @@ def gator_parameters_text(p, partial: bool = False) -> str:
     _section(lines, "Deduplication")
     _kv(lines, "Method (--dedup-method)", cfg.dedup_method)
     _kv(lines, "Focal windows per DIAMOND call", cfg.dedup_batch if cfg.dedup_method == "iterative" else "n/a (single run)")
+    _kv(lines, "Distinct window limit (--max-unique)", f"{cfg.max_unique:,}" if cfg.max_unique else "none")
+    if cfg.stop_after:
+        _kv(lines, "Stop after (--stop-after)", f"{cfg.stop_after}: no deduplication, scores, figures or network")
     _kv(lines, "Exact-duplicate collapse", "on (--dedup-exact)" if cfg.dedup_exact else "off")
 
     _section(lines, "Database")
@@ -203,6 +206,10 @@ def gator_results_text(p, status: str) -> str:
     if p.final_windows:
         _kv(lines, "Windows found", len(p.final_windows))
         _kv(lines, "Genomes with windows", len({w[0].genome_contig_id.split('|-|')[0] for w in p.final_windows}))
+    if getattr(p, "n_distinct", None) is not None:
+        _kv(lines, "Distinct windows (protein sets)", p.n_distinct)
+    if getattr(p, "table_estimate", None) is not None:
+        _kv(lines, "Score table estimate", p.table_estimate.text())
     if p.dedup is not None:
         _kv(lines, "Unique windows", len(p.dedup.unique_windows))
     _kv(lines, "Process log", p.cfg.log_file)

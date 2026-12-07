@@ -97,10 +97,10 @@ Rules use antiSMASH-style syntax (`and`, `or`, `xor`, `not`, parentheses) plus `
 | DIAMOND | `-t` threads, `-qc` cover, `-idt` identity, `-us` ultra-sensitive, `-bs` block size, `-k` max targets |
 | HMM | `-e` NRPS/PKS E-value, `-he` custom HMM E-value |
 | Windows | `-rd` max distance between required genes, `-we` extension, `-qo` query-overlap check |
-| Deduplication | `--dedup-exact`, `--dedup-batch`, `--dedup-method` ([details](docs/deduplication.md)) |
+| Deduplication | `--dedup-exact`, `--dedup-batch`, `--dedup-method`, `--max-unique` ([details](docs/deduplication.md)) |
 | Output | `-o`, `-cp`, `-nc`, `-nn`, `--max-neighbors`, `--max-heatmap`, `--score-tables`, `-wgbff unique\|all`, `--keep-tmp` |
 | Network | `--no-network`, `--network-cutoffs`, `--network-max-pairs`, `--network-metadata` ([details](docs/network.md)) |
-| Run control | `-n` dry run, `--resume`, `--force`, `-v` ([resuming](docs/resume.md)) |
+| Run control | `-n` dry run, `--stop-after windows`, `--resume`, `--force`, `-v` ([resuming](docs/resume.md)) |
 
 Anything skipped in the run can be made later from the results folder, without searching again
 ([follow-up commands](docs/follow-up.md)):
@@ -110,6 +110,10 @@ gator-gc-genbanks results unique                       # window GenBank files (-
 gator-gc-network results -c 0.4 0.6                    # network with other cutoffs (--no-network)
 gator-gc-neighborhoods results -w 12 3 40 -n figure2   # chosen windows, in your order
 ```
+
+Very large searches (a gene found in most genomes, such as an integrase) can give hundreds of thousands of distinct
+windows. Comparing them all would take days, so above `--max-unique` (100,000 distinct windows) the run stops after
+building the windows, estimates the size of the score table from a sample, and says how to go on ([why](docs/deduplication.md#when-there-are-too-many-distinct-windows---max-unique)).
 
 ## Example
 

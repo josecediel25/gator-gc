@@ -122,13 +122,20 @@ class FastaDB:
     def fingerprints(self) -> Dict[str, str]:
         """window -> digest of its sorted protein sequences. Equal digests = same protein content (order, ids and
         non-coding sequence are ignored), so such windows are guaranteed to be GFS == 1.0 against each other."""
+        cached = getattr(self, "_prints", None)
+        if cached is not None:
+            return cached
         out: Dict[str, str] = {}
         with open(self.path, "rb") as fh:
             for window, (offset, length) in sorted(self.index.items(), key=lambda kv: kv[1][0]):
                 fh.seek(offset)
                 seqs = sorted(fh.read(length).split(b"\n")[1::2])          # records are '>header\nsequence\n'
                 out[window] = hashlib.blake2b(b"\n".join(seqs), digest_size=16).hexdigest()
+        self._prints = out
         return out
+
+    def __getstate__(self):
+        return {k: v for k, v in self.__dict__.items() if k != "_prints"}
 
     def subset(self, exclude: Set[str], out_path: str) -> "FastaDB":
         """Copy every window except those in ``exclude`` into a new database."""

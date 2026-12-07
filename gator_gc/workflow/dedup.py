@@ -165,9 +165,9 @@ class Deduplicator:
             st.n_exact = len(exact)
         remaining = [w for w in order if w not in exact]
 
-        with Progress("Deduplication", st.n_targets, "windows resolved") as bar:
+        # exact duplicates are resolved instantly: start the bar there so the ETA uses the alignment speed only
+        with Progress("Deduplication", st.n_targets, "windows resolved", initial=st.n_exact) as bar:
             st.bar = bar
-            bar.set(st.n_exact)
             if cfg.dedup_method == "all-vs-all":
                 self._all_vs_all(st, remaining, db)
             else:

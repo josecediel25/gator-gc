@@ -20,7 +20,8 @@ FORMAT = "2"
 # options that do not change the data computed before the figures (or are paths derived from the output directory)
 _IGNORED = {"output_dir", "threads", "verbose", "keep_tmp", "command_line", "resume", "dry_run",
             "no_conservation_figs", "max_neighbors", "max_heatmap", "genomes", "force",
-            "no_network", "network_cutoffs", "network_metadata", "network_max_pairs", "genbanks"}
+            "no_network", "network_cutoffs", "network_metadata", "network_max_pairs", "genbanks",
+            "max_unique", "stop_after"}
 
 
 # options that only affect what happens AFTER the searches (windows, scoring, deduplication, outputs)
@@ -79,7 +80,7 @@ def output_fingerprint(cfg, db_stamp: str, also_ignore: tuple = ()) -> str:
     ``--force`` are left out). Equal hashes on a finished run mean there is nothing left to do. ``also_ignore=
     ("genbanks",)``: equal hashes mean only the window GenBank choice (-wgbff) changed."""
     return _fingerprint(cfg, db_stamp, {"output_dir", "threads", "verbose", "keep_tmp", "command_line", "resume", "dry_run",
-                                        "genomes", "force", *also_ignore}, {})
+                                        "genomes", "force", "max_unique", *also_ignore}, {})
 
 
 def search_fingerprint(cfg, db_stamp: str) -> str:

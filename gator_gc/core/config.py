@@ -107,6 +107,8 @@ class GatorConfig:
     dry_run: bool = False                                    # resolve queries, rule and roles, then stop before the genome search
     dedup_batch: int = 8                                     # focal windows per DIAMOND call (same results as 1)
     dedup_exact: bool = False                                # collapse windows with identical proteins before aligning
+    max_unique: int = 100_000                               # stop before deduplication above this many distinct windows (0: no limit)
+    stop_after: str = ""                                     # 'windows': finish after building the windows
     score_tables: bool = False                              # also write gator_scores/ and presence_absence/
     dedup_method: str = "iterative"                          # iterative | all-vs-all
     conservation_plot: str = "weighted"                      # figures colour genes by: weighted (all windows) | unique

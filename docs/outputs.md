@@ -18,6 +18,9 @@ What a run writes, how to read it, and how to keep figures manageable on big dat
 | `gator_network/` | similarity network and gene cluster families: `network.html`, node/edge/family tables, Cytoscape (`.cyjs` + style) and GraphML files; one node per family above 20,000 windows; see [network.md](network.md) |
 | `gator_gc.log`, `run_parameters.txt` | the full process log and the record of the run |
 
+A run with `--stop-after windows`, or one stopped by `--max-unique`, has only `windows_genbanks/`, the settings,
+the log and `run_parameters.txt` (and the window GenBank files with `-wgbff all`).
+
 <img src="../images/clustermap_gfs.svg">
 
 Heatmap of the focal scores of the example (exported with the SVG button of `concatenated_scores/clustermap_gfs.html`). Genes in the figures are coloured by role: required (purple), optional (orange), other (green); red edges mark contig edges; transparency shows conservation among windows.

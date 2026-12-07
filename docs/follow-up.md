@@ -14,6 +14,10 @@ Each run saves what they need: `gator_gc_settings.json` (the run's options, mach
 `windows_genbanks/windows.tsv` (every window's genome, contig, start, end and number of CDS), next to
 `windows_genbanks/gator_hits.tsv`.
 
+A run with `--stop-after windows` (no deduplication) works too, for `gator-gc-genbanks <results> all` and
+`gator-gc-neighborhoods` (the figure then has no conservation or scores). `unique` and `gator-gc-network` need the
+deduplication.
+
 ## Window GenBank files
 
 `gator-gc` writes **no** window GenBank files by default: each one needs its contig read and parsed from the genome

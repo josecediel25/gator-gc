@@ -11,7 +11,7 @@ from typing import Dict, List, Optional, Set
 from .checkpoint import output_fingerprint, SEARCH, WINDOWS, FULL, Checkpoints, run_fingerprint, search_fingerprint, windows_fingerprint
 from ..core.config import KB, WINDOW_EXT, GatorConfig
 from .dedup import DedupResult, Deduplicator
-from ..core.exceptions import GatorError
+from ..core.exceptions import GatorError, TooManyWindowsError
 from ..data.fileio import FastaDB, FastaDBWriter, create_directory, find_databases, remove_files
 from ..data.gatordb import GatorDB
 from ..search.modular import modular_domain_hits
@@ -111,8 +111,9 @@ class GatorPipeline:
                 self._report_stop()
             if self._nothing_to_do:
                 pass                                              # a finished identical run: leave every saved file as it is
-            elif self.cfg.resume and not ok:
-                log.info("Repeat the same command to continue from the last checkpoint (%s).", self.cfg.checkpoint_dir)
+            elif self.cfg.resume and not ok:                   # keep tmp/: the checkpoint needs the window proteins
+                if not getattr(self, "_limit_stop", False):    # (a --max-unique stop says itself how to go on)
+                    log.info("Repeat the same command to continue from the last checkpoint (%s).", self.cfg.checkpoint_dir)
             elif ok and self.cfg.resume and self.proteome is not None:
                 self._trim_tmp(keep=self.proteome.path)          # keep only the windows' protein FASTA for later re-runs
                 log.info("Kept for re-runs (--resume): %s in %s and %s in %s. Delete both to free the space.",
@@ -157,6 +158,8 @@ class GatorPipeline:
                   ("GenBank files", self.make_genbanks))
         if self.cfg.dry_run:                         # everything up to and including the overlap check, then report
             stages = stages[:3] + (("resolve rule (dry run)", self.dry_run_report),)
+        elif self.cfg.stop_after == "windows":       # the window catalogue only: hits, windows.tsv (and -wgbff all)
+            stages = stages[:7] + (stages[-1:] if self.cfg.genbanks != "none" else ())
         ck, first = self._open_checkpoints(stages)
         if self._nothing_to_do:
             return
@@ -179,10 +182,14 @@ class GatorPipeline:
                     kind = SEARCH if name in self.SEARCH_STAGES else WINDOWS if name in self.WINDOWS_STAGES else FULL
                     ck.save(i, name, {a: getattr(self, a) for a in self.CHECKPOINT_STATE}, kind,
                             {"known": sorted(self._known_names())} if kind == SEARCH and self.cfg.rule else None)
+        except TooManyWindowsError as e:            # a deliberate stop: the windows are written (and checkpointed)
+            self.write_results(f"STOPPED before deduplication - {e}")
+            raise
         except Exception as e:                      # the parameters file records how the run ended, then the CLI reports it
             self.write_results(f"FAILED - {type(e).__name__}: {e}")
             raise
-        self.write_results("dry run completed - genome search not run" if self.cfg.dry_run else "completed")
+        self.write_results("dry run completed - genome search not run" if self.cfg.dry_run else
+                           "completed (windows only: --stop-after windows)" if self.cfg.stop_after == "windows" else "completed")
         if ck is not None and self._output_fp and not self.cfg.dry_run:
             ck.mark_done(self._output_fp)
 
@@ -530,7 +537,40 @@ class GatorPipeline:
         self.tables.write_hits(all_hits, self.windows.locus_to_window)
         self.tables.write_windows(self.windows)       # where every window is: for gator-gc-genbanks / -neighborhoods
 
+    def check_unique_limit(self) -> int:
+        """Distinct windows (distinct protein sets); from 20,000 the score-table size is estimated on a sample, and above
+        --max-unique the run stops. Deduplication and the score table grow with the square of this number."""
+        from .estimate import ESTIMATE_FROM, estimate_table
+
+        prints = self.proteome.fingerprints()
+        n = self.n_distinct = len(set(prints.values()))
+        log.info("Distinct windows (distinct protein sets): %d of %d", n, len(prints))
+        est = None
+        if n >= ESTIMATE_FROM:
+            try:
+                est = estimate_table(self.cfg, self.windows, self.proteome, prints)
+            except Exception as e:                       # an estimate must never stop the run
+                log.warning("Could not estimate the score-table size: %s", e)
+        self.table_estimate = est
+        limit = self.cfg.max_unique
+        if limit and n > limit:
+            self._limit_stop = True
+            raise TooManyWindowsError(
+                f"{n:,} distinct windows, more than --max-unique {limit:,}. Deduplication compares every distinct window "
+                f"with every other (up to {n * (n - 1):.2g} pairs)"
+                + (f"; {est.text()}" if est else "") + ". "
+                "The windows are written (windows_genbanks/gator_hits.tsv, windows.tsv). Options: narrow the search "
+                "(a second required gene in -rule, a smaller -rd) or split the genomes, e.g. by taxon; keep only the "
+                "window catalogue with --stop-after windows; or go on anyway with --max-unique 0"
+                + (" (add it to the same command with --resume: the searches and windows are reused)." if self.cfg.resume
+                   else " (start with --resume to reuse the searches and windows next time)."))
+        if est:
+            log.warning("Large deduplication: %d distinct windows; %s. The time shows in the Deduplication bar's ETA "
+                        "after its first minutes.", n, est.text())
+        return n
+
     def deduplicate(self) -> None:
+        self.check_unique_limit()
         remove_files([self.cfg.dedup_gfs])           # the rounds append to this file: never start from a partial one
         req_opt = {h.locus for d in (self.req_hits, self.opt_hits) for lst in d.values() for h in lst}
         self.dedup = Deduplicator(self.cfg, self.windows, self.proteome, req_opt, self.tables).run()
