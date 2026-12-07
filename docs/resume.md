@@ -22,7 +22,7 @@ SAME command (same `-o`) and it continues after the last finished stage.
   checkpoint and the windows' protein FASTA in `<output>/tmp`) and the deduplication result, and logs how much space
   that takes. Re-run the command with `--resume` and only what the change affects is redone: a figure option
   (`-nc`, `--max-neighbors`, ...) redoes only scores and figures; a `--dedup-*` or `-cp` change redoes
-  deduplication, scores and figures; `-rule` (same or fewer names), `-rd`, `-we` or `--no-genbanks` rebuilds the windows
+  deduplication, scores and figures; `-rule` (same or fewer names), `-rd` or `-we` rebuilds the windows
   from the saved search. The outputs of the redone stages are deleted first, so old and new never mix. Without
   `--resume` nothing is kept. To free the space, delete `<output>/checkpoint` and `<output>/tmp`.
 - Granularity is the stage: a stop in the middle of the DIAMOND search or of the deduplication repeats that stage.

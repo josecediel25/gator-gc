@@ -20,12 +20,12 @@ FORMAT = "2"
 # options that do not change the data computed before the figures (or are paths derived from the output directory)
 _IGNORED = {"output_dir", "threads", "verbose", "keep_tmp", "command_line", "resume", "dry_run",
             "no_conservation_figs", "max_neighbors", "max_heatmap", "genomes", "force",
-            "no_network", "network_cutoffs", "network_metadata", "network_max_pairs"}
+            "no_network", "network_cutoffs", "network_metadata", "network_max_pairs", "genbanks"}
 
 
 # options that only affect what happens AFTER the searches (windows, scoring, deduplication, outputs)
 _DEDUP_ONLY = {"score_tables", "dedup_batch", "dedup_exact", "dedup_method", "conservation_plot", "no_neighborhood_figs"}
-_DOWNSTREAM = {"rule", "rule_optional", "required_distance_kb", "window_extension_kb", "no_genbanks"} | _DEDUP_ONLY
+_DOWNSTREAM = {"rule", "rule_optional", "required_distance_kb", "window_extension_kb"} | _DEDUP_ONLY
 SEARCH, WINDOWS, FULL = "search", "windows", "full"
 
 
@@ -74,11 +74,12 @@ def windows_fingerprint(cfg, db_stamp: str) -> str:
     return _fingerprint(cfg, db_stamp, _IGNORED | _DEDUP_ONLY, {})
 
 
-def output_fingerprint(cfg, db_stamp: str) -> str:
+def output_fingerprint(cfg, db_stamp: str, also_ignore: tuple = ()) -> str:
     """Hash of everything that shapes the final outputs, figure options included (only paths, threads, logging and
-    ``--force`` are left out). Equal hashes on a finished run mean there is nothing left to do."""
+    ``--force`` are left out). Equal hashes on a finished run mean there is nothing left to do. ``also_ignore=
+    ("genbanks",)``: equal hashes mean only the window GenBank choice (-wgbff) changed."""
     return _fingerprint(cfg, db_stamp, {"output_dir", "threads", "verbose", "keep_tmp", "command_line", "resume", "dry_run",
-                                        "genomes", "force"}, {})
+                                        "genomes", "force", *also_ignore}, {})
 
 
 def search_fingerprint(cfg, db_stamp: str) -> str:
@@ -192,19 +193,21 @@ class Checkpoints:
     def _done_file(self) -> str:
         return os.path.join(self.dir, "done.json")
 
-    def mark_done(self, output_fp: str) -> None:
+    def mark_done(self, output_fp: str, output_fp_no_genbanks: str = "") -> None:
         os.makedirs(self.dir, exist_ok=True)
         with open(self._done_file(), "w") as fh:
-            json.dump({"output": output_fp, "saved": time.strftime("%Y-%m-%d %H:%M:%S")}, fh)
+            json.dump({"output": output_fp, "output_no_genbanks": output_fp_no_genbanks,
+                       "saved": time.strftime("%Y-%m-%d %H:%M:%S")}, fh)
 
-    def done_at(self, output_fp: str) -> Optional[str]:
-        """When a finished run with exactly these options completed, or None."""
+    def done_at(self, output_fp: str, key: str = "output") -> Optional[str]:
+        """When a finished run with exactly these options completed, or None (``key="output_no_genbanks"``: the same
+        options apart from -wgbff)."""
         try:
             with open(self._done_file()) as fh:
                 d = json.load(fh)
         except (OSError, ValueError):
             return None
-        return d.get("saved") if d.get("output") == output_fp else None
+        return d.get("saved") if output_fp and d.get(key) == output_fp else None
 
     def clear_done(self) -> None:
         try:

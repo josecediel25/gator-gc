@@ -186,7 +186,9 @@ def gator_parameters_text(p, partial: bool = False) -> str:
     _kv(lines, "Neighborhood figures", "off (-nn)" if cfg.no_neighborhood_figs else "on")
     _kv(lines, "Neighbors per neighborhood figure (--max-neighbors)", cfg.max_neighbors or "all")
     _kv(lines, "Clustered heatmap limit (--max-heatmap)", f"{cfg.max_heatmap} unique windows" if cfg.max_heatmap else "none")
-    _kv(lines, "Window GenBank files", "off (-ng)" if cfg.no_genbanks else "on")
+    _kv(lines, "Window GenBank files", {"none": "none (add later: gator-gc-genbanks <results> unique|all)",
+                                         "unique": "unique windows (-wgbff unique)", "all": "every window (-wgbff all)"}
+        .get(cfg.genbanks, cfg.genbanks))
     _kv(lines, "Resume checkpoints (--resume)", "on" if cfg.resume else "off")
     _kv(lines, "Keep tmp (--keep-tmp)", cfg.keep_tmp)
     _kv(lines, "Verbose console (-v)", cfg.verbose)

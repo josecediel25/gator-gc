@@ -45,7 +45,7 @@ def test_window_builder_from_index_without_genbank_parsing():
                         (6000, 6300, -1, "t2", None, "MR"), (9000, 9300, 1, "t3", "far", "MW"),
                         (30_000, 30_300, 1, "t4", "outside", "MQ")])
         w.finalize(); db = GatorDB(os.path.join(d, "x.gatordb"))
-        cfg = GatorConfig(db_dir="x", output_dir=out, threads=1, window_extension_kb=1, no_genbanks=True)
+        cfg = GatorConfig(db_dir="x", output_dir=out, threads=1, window_extension_kb=1)
         hit = Hit("qA", "req", False, False, 5000, 5300, "t1|_|G.gbk", "G.gbk|-|c1")
         hit2 = Hit("qB", "req", False, False, 6000, 6300, "t2|_|G.gbk", "G.gbk|-|c1")
         writer = FastaDBWriter(os.path.join(d, "p.faa"))
@@ -171,6 +171,8 @@ def test_builder_makes_one_write_call_per_genome_and_keeps_window_numbers():
             writer = FastaDBWriter(os.path.join(d, "p.faa"))
             ws = W.WindowBuilder(cfg, db, {}, {}, writer).build(hits)
             writer.close()
+            assert calls == []                                                                         # building writes no GenBank
+            assert W.write_genbanks(cfg, db, ws, list(ws.info)) == 2
             assert [(i.name.split("--")[0]) for i in ws.info.values()] == ["window_1", "window_2"]     # numbering: contig name order
             (gname, items), = calls
             assert gname == "G.gbff" and len(calls) == 1                                               # one call per genome
@@ -204,8 +206,9 @@ def test_windows_are_written_by_several_processes_with_the_same_numbering_and_er
             w.finalize(); db = GatorDB(os.path.join(d, "x.gatordb"))
             cfg = GatorConfig(db_dir="x", output_dir=out, threads=3, window_extension_kb=1)
             writer = FastaDBWriter(os.path.join(d, "p.faa"))
-            W.WindowBuilder(cfg, db, {}, {}, writer).build(hits)
+            ws = W.WindowBuilder(cfg, db, {}, {}, writer).build(hits)
             writer.close()
+            W.write_genbanks(cfg, db, ws, list(ws.info))
             files = sorted(os.listdir(cfg.genbanks_dir))
             assert files == [f"window_{n}--G{n - 1}.gbff" for n in range(1, 7)], files        # every window, numbered in genome order
             first = open(os.path.join(cfg.genbanks_dir, files[0])).read().split("\n")
@@ -214,7 +217,7 @@ def test_windows_are_written_by_several_processes_with_the_same_numbering_and_er
             # a worker's error reaches the caller (the genome file changed since indexing)
             open(os.path.join(d, "G3.gbff"), "a").write("extra")
             try:
-                W.WindowBuilder(cfg, db, {}, {}, FastaDBWriter(os.path.join(d, "p2.faa"))).build(hits); assert False
+                W.write_genbanks(cfg, db, ws, list(ws.info)); assert False
             except GenomeProcessingError as e:
                 assert "changed since it was indexed" in str(e)
     finally:
@@ -414,7 +417,7 @@ def test_window_rows_read_ahead_on_threads_give_identical_windows():
         for threads in (1, 4):
             o = os.path.join(d, f"out{threads}")
             os.makedirs(o)
-            cfg = GatorConfig(db_dir="x", output_dir=o, threads=threads, window_extension_kb=3, no_genbanks=True)
+            cfg = GatorConfig(db_dir="x", output_dir=o, threads=threads, window_extension_kb=3)
             writer = FastaDBWriter(os.path.join(o, "p.faa"))
             b = WindowBuilder(cfg, db, hits_by, {}, writer)
             b.BATCH = 7                                                    # many batches, two in flight

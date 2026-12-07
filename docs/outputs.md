@@ -6,7 +6,9 @@ What a run writes, how to read it, and how to keep figures manageable on big dat
 
 | Folder / file | Content |
 |---|---|
-| `windows_genbanks/` | one GenBank file per window and `gator_hits.tsv` (every hit with window, coordinates, identity, coverage, E-value) |
+| `windows_genbanks/` | `gator_hits.tsv` (every hit with window, coordinates, identity, coverage, E-value), `windows.tsv` (each window's genome, contig and coordinates) and, with `-wgbff unique\|all` or later `gator-gc-genbanks`, one GenBank file per window ([follow-up commands](follow-up.md)) |
+| `gator_gc_settings.json` | the run's options, machine-readable (read by the follow-up commands) |
+| `gator_neighborhoods_custom/` | figures made later with `gator-gc-neighborhoods` (your windows, your order) |
 | `concatenated_scores/` | `concatenated_gfs.csv`: every focal score between unique windows (the input of the network and the heatmap); `clustermap_gfs.html`, the interactive clustered heatmap (PNG/SVG/CSV export) |
 | `deduplication_data/` | `unq_comp.tsv`: which window each window was collapsed into |
 | `presence_absence/` (only with `--score-tables`) | per focal window: a window x gene table of presence (1) and absence (0), columns are locus tags of the focal window |
@@ -96,7 +98,7 @@ completed at the end (or on failure) with a results section:
 * input files with a SHA-256 prefix (queries, HMM files), HMM profile names and accessions, threshold type and E-value, hit cache location
 * DIAMOND settings (`-qc -idt -us -bs -k`), modular-domain E-value, threads
 * database: paths, sizes and the build metadata stored in the index (genome count, CDS count, build date, settings)
-* output switches (`-nc -nn -ng --keep-tmp -v`)
+* output switches (`-nc -nn -wgbff --keep-tmp -v`)
 * results: status (`completed` or `FAILED - reason`), windows found, genomes with windows, unique windows after deduplication,
   per-stage timing table
 

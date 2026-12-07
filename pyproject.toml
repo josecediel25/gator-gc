@@ -52,6 +52,8 @@ Changelog = "https://github.com/chevrettelab/gator-gc/blob/main/CHANGELOG.md"
 gator-gc = "gator_gc.cli:main"
 pre-gator-gc = "gator_gc.pre_cli:main"
 gator-gc-network = "gator_gc.network_cli:main"
+gator-gc-genbanks = "gator_gc.genbanks_cli:main"
+gator-gc-neighborhoods = "gator_gc.neighborhoods_cli:main"
 
 [tool.setuptools.dynamic]
 version = { attr = "gator_gc.__version__" }

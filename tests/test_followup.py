@@ -1,0 +1,157 @@
+"""Follow-up commands on a finished run: windows rebuilt from the results folder, gator-gc-genbanks and
+gator-gc-neighborhoods (custom order)."""
+import importlib
+import os
+import sys
+import tempfile
+import types
+
+sys.path.insert(0, os.path.dirname(__file__))
+from helpers import _RecordingWriter, _strict_pygenomeviz_stub      # noqa: E402
+
+from gator_gc.core.config import GatorConfig                         # noqa: E402
+from gator_gc.core.models import Hit                                 # noqa: E402
+from gator_gc.data.fileio import FastaDBWriter                       # noqa: E402
+
+
+def _finished_run(d):
+    """A small finished run: 4 genomes, one window each (query 'qA' on the first gene), windows 1 and 2 identical."""
+    import gator_gc.analysis.windows as W
+    from gator_gc.data.gatordb import GatorDB
+    from gator_gc.data.indexing import iter_genbank_records
+    from gator_gc.output.tables import TableWriter
+    from gator_gc.workflow.pipeline import write_settings
+    w = GatorDB(os.path.join(d, "db", "x.gatordb"), create=True) if os.makedirs(os.path.join(d, "db")) is None else None
+    hits = []
+    for i in range(4):
+        path = os.path.join(d, f"G{i}.gbff")
+        open(path, "w").write(f"LOCUS       c{i}  9000 bp\nORIGIN\n{'a' * 50}\n//\n")
+        (off, n, _), = list(iter_genbank_records(path))
+        gid = w.add_genome(f"G{i}.gbff", path, os.path.getsize(path))
+        cid = w.add_contig(gid, f"c{i}", 9000, off, n)
+        w.add_cds(cid, [(1000, 1300, 1, f"t{i}a", "synthase", "MKKLLVAAG"),
+                        (1400, 1700, -1, f"t{i}b", "hypothetical protein", "MSSSNNNQQ" if i < 2 else f"MRRWW{i}"),
+                        (1800, 2100, 1, f"t{i}c", "kinase", "MAAAAPPPP")])
+        hits.append([Hit("qA", "req", False, False, 1000, 1300, f"t{i}a|_|G{i}.gbff", f"G{i}.gbff|-|c{i}", 55.0, 90.0, 1e-30)])
+    w.finalize()
+    db = GatorDB(os.path.join(d, "db", "x.gatordb"))
+    open(os.path.join(d, "db", "x.dmnd"), "w").write("")
+    out = os.path.join(d, "out")
+    os.makedirs(out)
+    cfg = GatorConfig(db_dir=os.path.join(d, "db"), output_dir=out, threads=1, window_extension_kb=1)
+    req = {h[0].genome_contig_id: h for h in hits}
+    writer = FastaDBWriter(os.path.join(d, "p.faa"))
+    ws = W.WindowBuilder(cfg, db, req, {}, writer).build(hits)
+    writer.close()
+    tables = TableWriter(cfg)
+    tables.write_hits([h for lst in hits for h in lst], ws.locus_to_window)
+    tables.write_windows(ws)
+    write_settings(cfg, {"window_protein_residues": writer.residues})
+    os.makedirs(cfg.dedup_dir)
+    names = sorted(n[:-5] for n in ws.info)
+    with open(cfg.unq_comp_tsv, "w") as fh:                           # window 2 is a copy of window 1
+        fh.write(f"{names[0]}\t{names[0]}\n{names[1]}\t{names[0]}\n{names[2]}\t{names[2]}\n{names[3]}\t{names[3]}\n")
+    return cfg, db, ws
+
+
+def _cds(ws):
+    return {n: [(c.start, c.end, c.strand, c.locus, c.product, c.gator_query, c.gator_hit, c.cds_id) for c in i.cds]
+            for n, i in ws.info.items()}
+
+
+def test_windows_rebuilt_from_a_finished_run_are_the_ones_the_run_built():
+    from gator_gc.workflow.from_results import FinishedRun
+    with tempfile.TemporaryDirectory() as d:
+        cfg, db, ws = _finished_run(d)
+        run = FinishedRun(cfg.output_dir)
+        again, _ = run.rebuild(run.all())
+        assert _cds(again) == _cds(ws) and again.where == ws.where
+        assert run.unique() == ["window_1--G0", "window_3--G2", "window_4--G3"]
+        assert run.resolve(["3", "window_1", "window_4--G3.gbff"]) == ["window_3--G2", "window_1--G0", "window_4--G3"]
+        assert run.window_protein_residues == sum(len(s) for s in ("MKKLLVAAG", "MSSSNNNQQ", "MAAAAPPPP")) * 2 + \
+            sum(len(s) for s in ("MKKLLVAAG", "MRRWW2", "MAAAAPPPP", "MKKLLVAAG", "MRRWW3", "MAAAAPPPP"))
+
+
+def test_gator_gc_genbanks_writes_unique_all_or_chosen_windows():
+    import gator_gc.analysis.windows as W
+    from gator_gc import genbanks_cli
+    saved_bio, real = sys.modules.get("Bio"), W.GenbankWindowWriter
+    stub = types.ModuleType("Bio"); stub.SeqIO = types.ModuleType("Bio.SeqIO")
+    sys.modules["Bio"], W.GenbankWindowWriter = stub, _RecordingWriter
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            cfg, db, ws = _finished_run(d)
+            gb = lambda: sorted(f for f in os.listdir(cfg.genbanks_dir) if f.startswith("window_"))   # noqa: E731
+            assert gb() == []                                                       # the run wrote none (default)
+            assert genbanks_cli.main([cfg.output_dir, "unique"]) == 0
+            assert gb() == ["window_1--G0.gbff", "window_3--G2.gbff", "window_4--G3.gbff"]
+            assert genbanks_cli.main([cfg.output_dir, "all"]) == 0
+            assert gb() == [f"window_{n}--G{n - 1}.gbff" for n in range(1, 5)]
+            assert genbanks_cli.main([cfg.output_dir, "unique"]) == 0               # switching back removes the others
+            assert len(gb()) == 3
+            assert genbanks_cli.main([cfg.output_dir, "-w", "2"]) == 0 and "window_2--G1.gbff" in gb()
+            assert genbanks_cli.main([os.path.join(d, "nope"), "all"]) == 1             # not a results folder: clear error
+    finally:
+        W.GenbankWindowWriter = real
+        if saved_bio is None:
+            sys.modules.pop("Bio", None)
+        else:
+            sys.modules["Bio"] = saved_bio
+
+
+def test_gator_gc_neighborhoods_draws_the_windows_in_the_given_order_with_links():
+    import gator_gc.search.tools as tools
+    stub, calls = _strict_pygenomeviz_stub()
+    saved = {k: sys.modules.get(k) for k in ("pygenomeviz", "gator_gc.output.plotting")}
+    sys.modules["pygenomeviz"] = stub
+    sys.modules.pop("gator_gc.output.plotting", None)
+    blast = []
+
+    class FakeDiamond:                                       # links: identical sequences
+        def __init__(self, *a, **k): pass
+        def makedb(self, fasta, db):
+            open(db, "w").write(open(fasta).read()); return db
+        def blastp(self, query, db, out, qc, idt, columns=None, dbsize=None, **k):
+            blast.append(dbsize)
+            recs = []
+            lines = open(query).read().split("\n")
+            for h, s in zip(lines[0::2], lines[1::2]):
+                if h.startswith(">"):
+                    recs.append((h[1:], s))
+            with open(out, "w") as fh:
+                for qh, qs in recs:
+                    for sh, ss in recs:
+                        if qs == ss:
+                            fh.write("\t".join([qh, sh, "1", str(len(qs)), "1", str(len(ss)), "50.0", "100.0"]) + "\n")
+    real = tools.Diamond
+    tools.Diamond = FakeDiamond
+    try:
+        importlib.import_module("gator_gc.output.plotting")
+        from gator_gc.neighborhoods_cli import make_figure
+        from gator_gc.output.plotting import FigureMaker
+        order = []
+        real_save = FigureMaker._save_html
+        FigureMaker._save_html = lambda self, gv, path, *a, **k: (order.extend(gv.tracks), real_save(self, gv, path, *a, **k))
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                cfg, db, ws = _finished_run(d)
+                path = make_figure(cfg.output_dir, ["3", "window_1", "4"], name="fig2")
+                assert path == os.path.join(cfg.output_dir, "gator_neighborhoods_custom", "fig2.html") and os.path.exists(path)
+                assert [t.split("--")[0] for t in order] == ["window_3", "window_1", "window_4"]      # the order given
+                assert any(c[0] == "link" for c in calls)                                     # links between neighbours
+                assert blast and blast[0] == FinishedRunResidues(cfg)                         # E-values as in the run
+                assert os.listdir(os.path.join(cfg.output_dir, "gator_neighborhoods_custom")) == ["fig2.html"]  # no temp files
+        finally:
+            FigureMaker._save_html = real_save
+    finally:
+        tools.Diamond = real
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+
+def FinishedRunResidues(cfg):
+    from gator_gc.workflow.from_results import FinishedRun
+    return FinishedRun(cfg.output_dir).window_protein_residues

@@ -78,6 +78,7 @@ class WindowSet:
 
     info: Dict[str, WindowInfo] = field(default_factory=dict)
     locus_to_window: Dict[str, int] = field(default_factory=dict)
+    where: Dict[str, tuple] = field(default_factory=dict)     # window -> (genome id, contig, start on the contig)
 
     def __len__(self) -> int:
         return len(self.info)

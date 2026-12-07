@@ -96,7 +96,7 @@ class GatorConfig:
     db_dir: str
     output_dir: str
     genomes: List[str] = field(default_factory=list)      # optional: only to relocate GenBank files moved since indexing
-    no_genbanks: bool = False                             # skip writing window .gbff files (no genome parsing at all)
+    genbanks: str = "none"                                 # window .gbff files (-wgbff): none | unique | all
     required_faa: List[str] = field(default_factory=list)    # protein FASTA files (-rq)
     optional_faa: List[str] = field(default_factory=list)    # protein FASTA files (-op)
     required_hmms: List[str] = field(default_factory=list)   # HMM files whose profiles are required
@@ -152,6 +152,12 @@ class GatorConfig:
     def genbanks_dir(self) -> str: return self._p("windows_genbanks")
     @property
     def hits_tsv(self) -> str: return self._p("windows_genbanks", "gator_hits.tsv")
+
+    @property
+    def windows_tsv(self) -> str: return self._p("windows_genbanks", "windows.tsv")
+
+    @property
+    def settings_json(self) -> str: return self._p("gator_gc_settings.json")
     @property
     def pa_dir(self) -> str: return self._p("presence_absence")
     @property

@@ -456,7 +456,9 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
         gv.add_link(a, b, color="grey", inverted_color="green", alpha=0.5, curve=True, ignore_outside_range=True,
                     v_tooltip=item.identity)
 
-    def _render_neighborhood(self, focal: str) -> None:
+    def _render_neighborhood(self, focal: str, out_path: Optional[str] = None) -> None:
+        """Focal window on top, then ``self.ranked[focal]`` in that order (by score in a run; any order the user gives
+        with gator-gc-neighborhoods), each flipped to the focal's orientation, with homology links between neighbours."""
         info = self.windows.info[focal]
         ranked = self.ranked[focal]                       # focal first, then by descending GFS
         if self.cfg.max_neighbors > 0:
@@ -480,6 +482,6 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
         gfs = {self.windows.info[n].track_name: ("focal window" if n == focal else
                                                  f"GFS {own[n]:.2f}" if isinstance(own.get(n), (int, float)) else "")
                for n in ranked}
-        self._save_html(gv, os.path.join(self.cfg.neighborhood_plots_dir, f"{info.track_name}_neighborhoods.html"),
+        self._save_html(gv, out_path or os.path.join(self.cfg.neighborhood_plots_dir, f"{info.track_name}_neighborhoods.html"),
                         self._sequences([(self.windows.info[n].track_name, self.windows.info[n].cds) for n in ranked]),
                         {k: v for k, v in gfs.items() if v})

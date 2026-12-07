@@ -22,7 +22,7 @@ def config_from_args(a) -> GatorConfig:
     rq_faa, rq_hmm = split_query_files(a.rq or [])
     op_faa, op_hmm = split_query_files((a.op or []) + (a.q or []))   # -q (rule mode): all start optional, the rule promotes
     return GatorConfig(
-        required_faa=rq_faa, optional_faa=op_faa, genomes=a.g or [], dry_run=a.n, no_genbanks=a.ng, db_dir=a.d, output_dir=a.o,
+        required_faa=rq_faa, optional_faa=op_faa, genomes=a.g or [], dry_run=a.n, genbanks=a.wgbff or "none", db_dir=a.d, output_dir=a.o,
         threads=a.t, ultra_sensitive=a.us, query_cover=a.qc, identity=a.idt,
         block_size=a.bs, max_targets=a.k, evalue=a.e,
         required_distance_kb=a.rd, window_extension_kb=a.we,
@@ -159,8 +159,13 @@ def build_parser() -> argparse.ArgumentParser:
     o.add_argument("-n", "--dry-run", action="store_true", dest="n",
                    help="Dry run: load the queries, resolve the rule and roles, run the overlap check, write the log and\n"
                         "run_parameters.txt, then stop before the genome search.")
+    o.add_argument("-wgbff", choices=["unique", "all"], default=None, metavar="{unique,all}", dest="wgbff",
+                   help="Write window GenBank files (windows_genbanks/window_N--<genome>.gbff): 'unique' for the unique\n"
+                        "windows after deduplication, 'all' for every window. Default: none (each needs its contig parsed\n"
+                        "from the genome file, hours on big runs). Written last; on a finished --resume run, adding or\n"
+                        "changing -wgbff writes only these files. gator_hits.tsv is always written.")
     o.add_argument("-ng", action="store_true",
-                   help="Do not write window GenBank files (then no genome file is read at all).")
+                   help="No window GenBank files: now the default (kept so older commands still work).")
     o.add_argument("--resume", action="store_true",
                    help="Checkpoint after each long stage (genome search, HMM search, windows, deduplication). If the run stops,\n"
                         "repeat the SAME command with --resume (same -o) and it continues from the last checkpoint. The saved search is kept after a\n"
@@ -201,6 +206,8 @@ def _main(argv: Optional[List[str]] = None) -> int:
         parser.error("-rule needs the query files under -q, e.g.  -q all.faa pf.hmm -rule \"a and (b or c)\"")
     if args.ro and not args.rule:
         parser.error("-ro (optional queries) is used together with -q and -rule; without a rule use -op")
+    if args.ng and args.wgbff:
+        parser.error("-ng (no GenBank files) and -wgbff (write them) contradict each other: use one")
     if args.ro:
         args.ro = [n for tok in args.ro for n in tok.split(",") if n]
     if args.q and not args.rule:

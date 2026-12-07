@@ -155,6 +155,7 @@ class FastaDBWriter:
         self._current: Optional[str] = None
         self._start = 0
         self.index: Dict[str, Tuple[int, int]] = {}
+        self.residues = 0                         # amino acids written: the DIAMOND --dbsize of all window proteins
 
     def write(self, window_name: str, header: str, seq: str) -> None:
         key = strip_ext(window_name)
@@ -164,6 +165,7 @@ class FastaDBWriter:
                 raise GatorError(f"Window {key} written in non-contiguous blocks")
             self._current, self._start = key, self._offset
         data = f">{header}\n{seq}\n".encode()
+        self.residues += len(seq)
         self._fh.write(data)
         self._offset += len(data)
 

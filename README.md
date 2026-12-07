@@ -38,6 +38,9 @@ Paper: [Targeted genome mining with GATOR-GC maps the evolutionary landscape of 
   curated labels with `--truth`. Sparse and exact, tested to 300,000 windows. Re-run alone with `gator-gc-network`;
   skip with `--no-network`.
 - **Interactive heatmap** of the focal scores with hover values and PNG/SVG export.
+- **After a run, without re-running:** `gator-gc-genbanks` writes window GenBank files (unique or all; the run writes
+  none unless `-wgbff` is given), and `gator-gc-neighborhoods` draws the windows you choose in your order, for papers
+  ([follow-up commands](docs/follow-up.md)).
 - **Interactive figures:** hover, zoom and filter in HTML instead of static SVG.
 - **Easier to trust:** full log, `run_parameters.txt`, `--dry-run`, `--doctor`.
 

@@ -14,7 +14,6 @@ import sys
 from collections import deque
 from collections import defaultdict
 from dataclasses import dataclass
-from itertools import groupby
 from typing import Dict, List, Optional, Tuple
 
 from ..core.config import EDGE_THRESHOLD, FIELD_SEP, GENOME_SEP, KB, WINDOW_EXT, GatorConfig
@@ -79,39 +78,14 @@ class WindowBuilder:
         jobs.sort(key=lambda j: (j[0], j[1], min(h.start_position for h in j[2])))   # deterministic numbering
 
         result, number = WindowSet(), 0
-        writer = None if self.cfg.no_genbanks else GenbankWindowWriter(self.cfg, self.db)
-        workers = self.cfg.threads if writer is not None and self.cfg.threads > 1 else 0
-        ctx = multiprocessing.get_context("fork") if sys.platform == "linux" else None
-        pool = make_pool(workers, ctx) if workers else None
-        pending: deque = deque()                     # (future, windows) of genomes being written by the workers
         bar = Progress("Building windows", len(jobs), "windows")
-        done = 0
         try:
-            for genome_id, genome_group in groupby(self._prefetch(jobs), key=lambda j: j[0]):
-                to_write = []
-                for contig, group in groupby(genome_group, key=lambda j: j[1]):
-                    specs = []
-                    for _, _, hits, ctg, lo, hi, rows in group:
-                        number += 1
-                        specs.append(self._build_one(number, genome_id, ctg, hits, result, lo, hi, rows))
-                    to_write.append((contig, ctg, specs))
-                n_windows = sum(len(specs) for _, _, specs in to_write)
-                if pool is not None and to_write:             # genomes are independent: write them in parallel
-                    pending.append((pool.submit(writer.write_genome, genome_id, to_write, writer._path(genome_id)), n_windows))
-                    while len(pending) > 2 * workers:         # bounded queue: memory stays small
-                        done += self._finished(pending)
-                        bar.set(done)
-                else:
-                    if writer:
-                        writer.write_genome(genome_id, to_write)      # window numbers are fixed above; writing order is free
-                    done += n_windows
-                    bar.set(done)
-            while pending:
-                done += self._finished(pending)
-                bar.set(done)
+            for genome_id, contig, hits, ctg, lo, hi, rows in self._prefetch(jobs):
+                number += 1
+                self._build_one(number, genome_id, ctg, hits, result, lo, hi, rows)
+                result.where[f"window_{number}--{os.path.splitext(genome_id)[0]}{WINDOW_EXT}"] = (genome_id, contig, lo)
+                bar.set(number)
         finally:
-            if pool is not None:
-                close_pool(pool, failed=sys.exc_info()[0] is not None)
             bar.close(summary=sys.exc_info()[0] is None)
         return result
 
@@ -192,6 +166,56 @@ class WindowBuilder:
         return WindowSpec(number, min_start, max_end, annotations)
 
 
+def write_genbanks(cfg: GatorConfig, db: GatorDB, windows: WindowSet, names) -> int:
+    """Window GenBank files (-wgbff), written after the deduplication for the given windows: each window's contig is
+    read from its genome file and cut, as before, by up to ``cfg.threads`` processes (one genome per task). Same files as
+    writing them while building the windows. Returns the number written."""
+    os.makedirs(cfg.genbanks_dir, exist_ok=True)
+    by_genome: Dict[str, Dict[str, List[WindowSpec]]] = {}
+    for name in names:
+        info, where = windows.info.get(name), windows.where.get(name)
+        if info is None or where is None:
+            continue
+        genome_id, contig, start = where
+        ann = {c.locus: (c.gator_query, c.gator_nrps, c.gator_pks, c.gator_hit) for c in info.cds}
+        by_genome.setdefault(genome_id, {}).setdefault(contig, []).append(
+            WindowSpec(info.number, start, start + info.record_length, ann))
+    writer = GenbankWindowWriter(cfg, db)
+    workers = cfg.threads if cfg.threads > 1 else 0
+    ctx = multiprocessing.get_context("fork") if sys.platform == "linux" else None
+    pool = make_pool(workers, ctx) if workers else None
+    pending: deque = deque()
+    total = sum(len(s) for c in by_genome.values() for s in c.values())
+    bar = Progress("Writing GenBank files", total, "windows")
+    done = 0
+    try:
+        for genome_id in sorted(by_genome):
+            items = []
+            for contig in sorted(by_genome[genome_id]):
+                ctg = db.contig(genome_id, contig)
+                if ctg is None:
+                    raise GenomeProcessingError(f"Contig '{contig}' of genome '{genome_id}' is not in the database index")
+                items.append((contig, ctg, sorted(by_genome[genome_id][contig], key=lambda s: s.number)))
+            n = sum(len(s) for _, _, s in items)
+            if pool is not None:
+                pending.append((pool.submit(writer.write_genome, genome_id, items, writer._path(genome_id)), n))
+                while len(pending) > 2 * workers:                       # bounded queue: memory stays small
+                    done += WindowBuilder._finished(pending)
+                    bar.set(done)
+            else:
+                writer.write_genome(genome_id, items)
+                done += n
+                bar.set(done)
+        while pending:
+            done += WindowBuilder._finished(pending)
+            bar.set(done)
+    finally:
+        if pool is not None:
+            close_pool(pool, failed=sys.exc_info()[0] is not None)
+        bar.close(summary=sys.exc_info()[0] is None)
+    return total
+
+
 class GenbankWindowWriter:
     """Writes ``window_N--<genome id>`` GenBank slices. Per genome the file is opened once and its contig records
     are read in ascending offset order (one sequential pass, also for .gz/.xz); only contigs that carry a window are
@@ -210,7 +234,7 @@ class GenbankWindowWriter:
         path = self.relocated.get(gid, path)
         if not os.path.isfile(path):
             raise GenomeProcessingError(f"GenBank file not found: {path}. If the genomes moved, pass their "
-                                        "location with -g, or skip window GenBank files with -ng.")
+                                        "location with -g (gator-gc or gator-gc-genbanks).")
         if not relocated and os.path.getsize(path) != size:       # relocated copies may be (de)compressed: record check below
             raise GenomeProcessingError(f"{path} changed since it was indexed (size differs); rebuild the database.")
         return path

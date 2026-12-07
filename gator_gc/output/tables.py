@@ -43,6 +43,17 @@ class TableWriter:
             w.writerows(rows)
         log.debug("Wrote %s", self.cfg.hits_tsv)
 
+    def write_windows(self, windows) -> None:
+        """windows.tsv: every window's genome, contig and coordinates (0-based start, end) and size in CDS: the map
+        the follow-up commands use to rebuild windows from the database without the run's checkpoints."""
+        os.makedirs(os.path.dirname(self.cfg.windows_tsv), exist_ok=True)
+        with open(self.cfg.windows_tsv, "w", newline="") as fh:
+            w = csv.writer(fh, delimiter="\t")
+            w.writerow(["window", "genome", "contig", "start", "end", "cds"])
+            for name, info in sorted(windows.info.items(), key=lambda kv: kv[1].number):
+                genome, contig, start = windows.where[name]
+                w.writerow([name[:-len(WINDOW_EXT)], genome, contig, start, start + info.record_length, len(info.cds)])
+
     @staticmethod
     def _short(loci: List[str]) -> List[str]:
         """Column headers: the locus tag only. The ``|_|<genome file>`` suffix is the same for every focal locus and the

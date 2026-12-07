@@ -9,7 +9,7 @@ import sys
 from typing import Dict, List, Optional, Set
 
 from .checkpoint import output_fingerprint, SEARCH, WINDOWS, FULL, Checkpoints, run_fingerprint, search_fingerprint, windows_fingerprint
-from ..core.config import KB, GatorConfig
+from ..core.config import KB, WINDOW_EXT, GatorConfig
 from .dedup import DedupResult, Deduplicator
 from ..core.exceptions import GatorError
 from ..data.fileio import FastaDB, FastaDBWriter, create_directory, find_databases, remove_files
@@ -153,7 +153,8 @@ class GatorPipeline:
                   ("deduplicate", self.deduplicate),
                   ("write scores", self.write_scores),
                   ("figures", self.make_figures),
-                  ("network", self.make_network))
+                  ("network", self.make_network),
+                  ("GenBank files", self.make_genbanks))
         if self.cfg.dry_run:                         # everything up to and including the overlap check, then report
             stages = stages[:3] + (("resolve rule (dry run)", self.dry_run_report),)
         ck, first = self._open_checkpoints(stages)
@@ -316,6 +317,7 @@ class GatorPipeline:
         attach_log_file(self.cfg.log_file,          # from here on everything is also written to <out>/gator_gc.log;
                         append=self.cfg.resume and os.path.exists(self.cfg.log_file))   # a resume adds to it
         os.makedirs(self.cfg.tmp_dir, exist_ok=True)
+        write_settings(self.cfg)
         self.dmnd_db, gatordb = find_databases(self.cfg.db_dir)
         self.db = GatorDB(gatordb)
         log.info("Database: %s genomes, %s CDS (built %s)", *(self.db.meta().get(k, "?") for k in ("n_genomes", "n_cds", "created")))
@@ -523,8 +525,10 @@ class GatorPipeline:
                 .build(self.final_windows)
         finally:
             self.proteome = writer.close()
+        write_settings(self.cfg, {"window_protein_residues": writer.residues})   # for gator-gc-neighborhoods' E-values
         all_hits = [h for d in (self.req_hits, self.opt_hits) for lst in d.values() for h in lst]
         self.tables.write_hits(all_hits, self.windows.locus_to_window)
+        self.tables.write_windows(self.windows)       # where every window is: for gator-gc-genbanks / -neighborhoods
 
     def deduplicate(self) -> None:
         remove_files([self.cfg.dedup_gfs])           # the rounds append to this file: never start from a partial one
@@ -571,3 +575,50 @@ class GatorPipeline:
         except (ValueError, FileNotFoundError, MemoryError) as e:
             log.warning("Network: skipped: %s. The other results are complete; fix it and run gator-gc-network %s",
                         e or type(e).__name__, cfg.output_dir)
+
+    def make_genbanks(self) -> None:
+        """Window GenBank files (-wgbff unique|all), last: the results are complete without them, and
+        ``gator-gc-genbanks <results>`` writes them later from any finished run."""
+        from ..analysis.windows import write_genbanks
+
+        cfg = self.cfg
+        if cfg.genbanks == "none":
+            log.info("Window GenBank files: not written (-wgbff unique|all, or later: gator-gc-genbanks %s unique|all)",
+                     cfg.output_dir)
+            return
+        names = list(self.windows.info) if cfg.genbanks == "all" else sorted(self.dedup.unique_windows)
+        remove_old_genbanks(cfg.genbanks_dir)
+        n = write_genbanks(cfg, self.db, self.windows, names)
+        log.info("Window GenBank files (%s): %d written to %s", cfg.genbanks, n, cfg.genbanks_dir)
+
+
+def remove_old_genbanks(folder: str) -> None:
+    """Window .gbff files of an earlier choice (unique/all) would mix with the new ones."""
+    if os.path.isdir(folder):
+        for f in os.listdir(folder):
+            if f.startswith("window_") and f.endswith(WINDOW_EXT):
+                os.remove(os.path.join(folder, f))
+
+
+def write_settings(cfg, extra: Optional[dict] = None) -> None:
+    """gator_gc_settings.json: this run's options, machine-readable (run_parameters.txt is for people). The follow-up
+    commands (gator-gc-genbanks, gator-gc-neighborhoods) read the database, thresholds and paths from it."""
+    import dataclasses
+    import json
+    data = dataclasses.asdict(cfg)
+    try:                                        # a resumed run keeps what an earlier stage recorded
+        with open(cfg.settings_json) as fh:
+            old = json.load(fh)
+        data["window_protein_residues"] = old.get("window_protein_residues")
+    except (OSError, ValueError):
+        pass
+    data.update(extra or {})
+    for key in ("db_dir", "output_dir"):
+        data[key] = os.path.abspath(data[key])
+    for key in ("required_faa", "optional_faa", "required_hmms", "optional_hmms", "genomes"):
+        data[key] = [os.path.abspath(p) for p in data.get(key) or []]
+    try:
+        with open(cfg.settings_json, "w") as fh:
+            json.dump(data, fh, indent=1, default=str)
+    except OSError as e:
+        log.warning("Could not write %s: %s", cfg.settings_json, e)

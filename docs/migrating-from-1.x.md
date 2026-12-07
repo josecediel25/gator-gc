@@ -15,6 +15,7 @@ bugs that were fixed. The paper describes 1.0.0; to reproduce its results exactl
 | conservation and neighborhood figures and the heatmap as SVG | interactive HTML (pan/zoom, tooltips, features table); export SVG from each page |
 | `gator_scores/` and `presence_absence/` (with `-v`) were always written | only with `--score-tables`; all scores are in `concatenated_scores/concatenated_gfs.csv`. The tables have locus tag only headers (not `locus_tag\|_\|genome`), and the focal-window column is dropped from `*_GFS.csv` |
 | install: `conda env create` + `pip install .` (setup.py + `bin/` scripts) | same still works, and `pip install gator-gc` works without conda (DIAMOND still needs to be on PATH; see [installation](installation.md)) |
+| every window got a `.gbff` file | none by default (`-wgbff unique\|all`, or later `gator-gc-genbanks`) |
 | spliced (`join`) CDS with a `/translation` were missing from the database | included; use `pre-gator-gc --skip-compound` for the old behaviour |
 
 ## New features

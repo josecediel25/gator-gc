@@ -15,7 +15,8 @@
 
 Consequences
 * `gator-gc` no longer needs `-g` (paths are in the index; pass `-g` only if files moved).
-* `gator-gc -ng` skips the window `.gbff` files, so **no genome file is read at all**.
+* By default `gator-gc` writes no window `.gbff` files, so **no genome file is read at all**; `-wgbff unique|all`, or
+  `gator-gc-genbanks` after the run, reads only the contigs of the windows written.
 * Window `.gbff` output parses one contig record (seek + read), once per contig, not whole genomes.
 * No intermediate protein FASTA is written: the proteins are streamed from the `.gatordb` into the NRPS/PKS search and
   piped into `diamond makedb` (it reads stdin when `--in` is omitted), so the sequences never take a third copy on disk
