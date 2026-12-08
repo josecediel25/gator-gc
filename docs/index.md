@@ -1,17 +1,16 @@
 # GATOR-GC documentation
 
-| Page | What is in it |
+| Page | Contents |
 |---|---|
-| [Installation](installation.md) | pip-only, conda, DIAMOND, `--doctor` |
-| [Queries and rules](usage.md) | `-rq/-op`, `-q/-rule/-ro`, HMM libraries, the rule language |
-| [The genome database](database.md) | `pre-gator-gc`, `.gatordb`, compressed genomes, `--update`, resuming a build |
-| [Outputs](outputs.md) | tables, figures, conservation, run reports |
-| [After a run](follow-up.md) | `gator-gc-genbanks`, `gator-gc-neighborhoods` (custom order), `gator-gc-network` on finished results |
-| [Networks and families](network.md) | GCF families, `network.html`, Cytoscape/Gephi files, `--truth` benchmark |
-| [Deduplication](deduplication.md) | speed options and what they change |
-| [Very large runs](scaling.md) | protein-family scoring above `--diamond-cluster-above`: how it works, what differs from 1.x, measured cost |
-| [HMM searches](hmm-search.md) | performance, reproducible E-values |
-| [Query overlap check](query-overlap.md) | queries that hit the same genes |
-| [Resuming and re-running](resume.md) | `--resume`, trying other rules without searching again, reading the log |
-| [Migrating from 1.x](migrating-from-1.x.md) | what changed, what is faster, bugs fixed |
-| [Development](development.md) | code layout, tests, releasing |
+| [Installation](installation.md) | conda, pip, DIAMOND, `--doctor` |
+| [Queries and rules](usage.md) | `-rq/-op`, `-q/-rule/-ro`, the rule language, antiSMASH rules, the genome prefilter, HMM searches |
+| [The genome database](database.md) | `pre-gator-gc`, identical proteins, `--update`, `--resume` |
+| [Outputs](outputs.md) | results folder, hit statistics, figures, conservation, heatmap, run reports |
+| [Networks and families](network.md) | families, `network.html`, Cytoscape/Gephi, `--gfs-baseline`, `--truth` |
+| [Deduplication](deduplication.md) | `--dedup-cutoff`, speed options |
+| [Very large runs](scaling.md) | protein-family scoring |
+| [After a run](follow-up.md) | `gator-gc-network`, `gator-gc-genbanks`, `gator-gc-neighborhoods` |
+| [Resuming and re-running](resume.md) | `--resume`, what each change redoes, the log |
+| [Query overlap](query-overlap.md) | queries that hit the same genes |
+| [Migrating from 1.x](migrating-from-1.x.md) | what to do differently, bugs fixed |
+| [Development](development.md) | layout, tests, tools |

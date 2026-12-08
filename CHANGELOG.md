@@ -12,13 +12,14 @@ Same method, faster and able to handle far larger searches. **Databases built wi
 - Protein-family scoring for very large runs (`--scoring`, `--diamond-cluster-above`, `--network-neighbors`, `--gfs-floor`); see [docs/scaling.md](docs/scaling.md).
 - `--gfs-baseline subtract`: the Gator focal score above what the query genes alone give.
 - `--dedup-cutoff` to group near-identical windows.
-- Rule mode (`-q`, `-rule`, `-ro`, `cds(...)`) and HMM profiles as queries.
+- Rule mode (`-q`, `-rule`, `-ro`, `cds(...)`, `minimum(...)`) and HMM profiles as queries.
+- antiSMASH 8 detection rules in `-rule` (`@deazapurine`), with their profiles and cutoffs bundled (`--antismash-rules` for another version).
 - Genome prefilter: only hits in genomes that could hold a window are located.
 - `--resume` for `gator-gc` and `pre-gator-gc`; `--force`; `--stop-after windows`.
 - `pre-gator-gc --update` / `--merge-shards`; compressed genomes (`.gz`, `.xz`) read directly.
 - Query overlap check (`-qo`), `-n/--dry-run`, `--doctor`, `--version`.
 - Deduplication options `--dedup-batch`, `--dedup-exact`, `--dedup-method all-vs-all`.
-- Interactive conservation and neighborhood figures (neighborhoods open on the best 5 neighbours; 10, 20 or all from a menu); unique and weighted conservation; hit statistics in `gator_hits.tsv` and the figures.
+- Interactive conservation and neighborhood figures (up to 300 neighbours drawn, `--max-neighbors`; they open on the best 5, with 10, 20 or all from a menu; above 1,000 unique windows they are made on request with `gator-gc-neighborhoods --focal`); unique and weighted conservation; hit statistics in `gator_hits.tsv` and the figures.
 - Progress bars with ETA, `gator_gc.log` at DEBUG level, `run_parameters.txt`.
 - Install with `pip` (DIAMOND from `PATH` or `GATOR_GC_DIAMOND`).
 
