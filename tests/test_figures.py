@@ -37,8 +37,18 @@ def test_figures_use_the_pygenomeviz_1x_api_and_font_fallback():
             assert os.path.exists(os.path.join(cfg.conservation_plots_dir, "window_1--A.html"))
             assert os.path.exists(os.path.join(cfg.neighborhood_plots_dir, "window_1--A_neighborhoods.html"))
             assert not [f for r, _, fs in os.walk(d) for f in fs if f.endswith(".svg")]
+            # the same figure from the on-disk link store, keyed by window file name as the deduplication writes it:
+            # its links must still land on the tracks (named without the extension)
+            from gator_gc.data.linkstore import LinkWriter
+            w = LinkWriter(os.path.join(d, "links.sqlite"))
+            w.add({wa.name: {wb.name: [hom]}}, {"l1": {"l4"}})
+            n_links = sum(c[0] == "link" for c in calls)
+            fm = plotting.FigureMaker(cfg, ws, {wa.name: {"l1": 1.0}}, links=w.close(), ranked={wa.name: [wa.name, wb.name]})
+            fm.render_all({wa.name}, heatmap=False, conservation=False, neighborhoods=True)
+            new_links = [c for c in calls if c[0] == "link"][n_links:]
+            assert [(a[0], b[0]) for _, a, b in new_links] == [(wa.track_name, wb.track_name)]
         kinds = [c[0] for c in calls]
-        assert "link" in kinds and "colorbar" in kinds and "sublabel" in kinds and kinds.count("scale_bar") == 2
+        assert "link" in kinds and "colorbar" in kinds and "sublabel" in kinds and kinds.count("scale_bar") == 3       # conservation + two neighborhood figures
         assert plotting.FigureMaker._blend("#008423", 0) == "#ffffff" and plotting.FigureMaker._blend("#008423", 1) == "#008423"
         html = os.path.join(tempfile.mkdtemp(), "f.html"); open(html, "w").write("<html><head></head><body></body></html>")
         plotting.FigureMaker._widen_tooltips(html); plotting.FigureMaker._widen_tooltips(html)
@@ -63,7 +73,7 @@ def test_figures_use_the_pygenomeviz_1x_api_and_font_fallback():
         assert any(c[0] == "feature" and c[2] == "" for c in calls)         # unlabeled features get "" (never None)
         feats = [c for c in calls if c[0] == "feature" and "qualifiers" in c[3]]
         assert feats and all({"protein_id", "product"} <= set(c[3]["qualifiers"]) for c in feats)
-        assert len([c for c in feats if c[1] == wa.track_name]) == 3 * 2            # one feature per gene (3 genes, 2 figures): no white duplicates
+        assert len([c for c in feats if c[1] == wa.track_name]) == 3 * 3            # one feature per gene (3 genes, 3 figures): no white duplicates
         assert any("Contig edge" in c[3]["extra_tooltip"] for c in feats) is False   # no edge genes in this fixture
         tips = [c[3]["extra_tooltip"] for c in calls if c[0] == "feature" and "extra_tooltip" in c[3]]
         assert tips and all("Role" in t and not ({"Locus tag", "Product", "Position"} & set(t)) for t in tips)
@@ -99,6 +109,31 @@ def test_figures_at_scale_neighbor_cap_and_heatmap_limit():
         for k, v in saved.items():
             if v is None: sys.modules.pop(k, None)
             else: sys.modules[k] = v
+
+
+def test_neighborhood_figures_are_skipped_above_the_limit(monkeypatch, caplog):
+    import logging
+    import types
+    import gator_gc.workflow.pipeline as pl
+    from gator_gc.output.tables import TableWriter
+    monkeypatch.setattr(pl, "NEIGHBORHOOD_MAX", 2)
+    with tempfile.TemporaryDirectory() as d:
+        cfg = GatorConfig(db_dir=d, output_dir=d, threads=1)
+        class W: info = {n: 1 for n in ("A.win", "B.win", "C.win")}
+        class D: unique_windows = {"A.win", "B.win", "C.win"}; conservation = links = hits = None
+        p = pl.GatorPipeline.__new__(pl.GatorPipeline)
+        p.cfg, p.windows, p.dedup, p.tables, p.final_windows = cfg, W, D, TableWriter(cfg), [1, 2, 3]
+        p.db = type("X", (), {"path": ""})()
+        got = {}
+        class FM:
+            def __init__(s, cfg, w, c, l, h, ranked, scores, db_path=None): got["ranked"] = ranked
+            def render_all(s, *a, **k): got.update(k)
+        fake = types.ModuleType("gator_gc.output.plotting"); fake.FigureMaker = FM
+        monkeypatch.setitem(sys.modules, "gator_gc.output.plotting", fake)
+        with caplog.at_level(logging.INFO, logger="gator_gc"):
+            p.make_figures()                         # no concatenated_gfs.csv needed: the scores are not read
+        assert got["neighborhoods"] is False and got["ranked"] is None and got["heatmap"] is True
+        assert "gator-gc-neighborhoods" in caplog.text and "--focal" in caplog.text
 
 
 def test_neighborhood_figures_list_every_unique_window():

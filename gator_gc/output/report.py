@@ -103,7 +103,16 @@ def gator_parameters_text(p, partial: bool = False) -> str:
         _kv(lines, "Optional queries (-ro)", ", ".join(cfg.rule_optional))
     _kv(lines, "Rule (normalized)", p.rule.pretty(width=88, indent=" " * (_W + 6)))
     _kv(lines, "Rule precedence", "not > and > xor > or")
-    _kv(lines, "Max distance (-rd)", f"{cfg.required_distance_kb:g} kb between rule-feature hits")
+    subs = p.rule.subrules if p.rule is not None else {}
+    if subs:
+        asm = p.antismash
+        _kv(lines, "antiSMASH rules", f"antiSMASH {asm.version} ({asm.dir})")
+        for name, sub in subs.items():
+            from ..search.rules import Rule
+            _kv(lines, f"  @{name}", f"{asm.get(name).strictness}, within {sub[2] / 1000:g} kb (CUTOFF): "
+                + Rule(sub[3]).pretty(width=88, indent=" " * (_W + 6)))
+    _kv(lines, "Max distance (-rd)", f"{cfg.required_distance_kb:g} kb between rule-feature hits"
+        + (" (default: the largest @rule CUTOFF)" if subs and "-rd" not in (cfg.command_line or "").split() else ""))
     _kv(lines, "Window extension (-we)", f"{cfg.window_extension_kb:g} kb on each side")
     terms = sorted(p.rule.terms) if p.rule else []
     for name in terms:

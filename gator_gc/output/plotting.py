@@ -55,7 +55,13 @@ class FigureMaker:
                  scores: Optional[Dict[str, Dict[str, float]]] = None,
                  db_path: Optional[str] = None) -> None:
         self.cfg, self.windows, self.db_path = cfg, windows, db_path
-        self.links, self.hits = links or {}, hits or {}
+        from ..data.linkstore import DictLinks
+        # links and hits: a LinkStore on disk (runs: read per figure), or dicts (small figures)
+        self.store = links if hasattr(links, "links") and hasattr(links, "has_hits") else DictLinks(links, hits)
+        if not self.store.exists():
+            log.warning("Figure links not found (%s, in tmp/, was deleted): figures are drawn without links between "
+                        "tracks; rerun the deduplication to get them", getattr(self.store, "path", "?"))
+            self.store = DictLinks()
         self.ranked, self.scores = ranked or {}, scores or {}
         # locus -> conservation, first window wins (same as the old next(...) scan, but O(1) lookup)
         self.opacity: Dict[str, float] = {}
@@ -615,8 +621,8 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
     def _focal_hits(self, cds: List[CDSMeta]) -> Tuple[Set[str], Optional[int]]:
         """Hits (in other windows) of the first required CDS of the focal window; sets the reference strand."""
         for c in cds:
-            if c.gator_query == "req" and c.locus in self.hits:
-                return set(self.hits[c.locus]), c.strand
+            if c.gator_query == "req" and self.store.has_hits(c.locus):
+                return self.store.hits(c.locus), c.strand
         log.debug("No focal hits found; neighbors will not be flipped")
         return set(), None
 
@@ -642,29 +648,31 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
 
     def _best_items(self, current: str, nxt: str) -> Dict[str, Homology]:
         best: Dict[str, Homology] = {}
-        for item in self.links.get(current, {}).get(nxt, ()):
+        for item in self.store.links(current, nxt):
             prev = best.get(item.locus_query)
             if (item.query_nrps or item.query_pks) and prev is not None and item.bit_score <= prev.bit_score:
                 continue
             best[item.locus_query] = item
         return best
 
-    def _add_link(self, gv, item: Homology, i: int, flips: List[bool]) -> None:
+    def _add_link(self, gv, item: Homology, i: int, flips: List[bool], tracks: Tuple[str, str]) -> None:
+        """A link between tracks i and i+1, named ``tracks`` (the names stored with a link can be the window's file
+        name, with its extension, while the tracks are named without it)."""
         if i >= len(flips) - 1:
             return
         qs, qe = self._aa_to_nt(item.query_aa_start, item.query_aa_end, item.query_start, item.query_end, item.query_strand)
         hs, he = self._aa_to_nt(item.hit_aa_start, item.hit_aa_end, item.hit_start, item.hit_end, item.hit_strand)
-        a = (item.query_window, qs, qe)
-        b = (item.hit_window, hs, he)
+        a = (tracks[0], qs, qe)
+        b = (tracks[1], hs, he)
         if flips[i] and i != 0:
-            a = (item.query_window, item.record_length_query - qe, item.record_length_query - qs)
+            a = (tracks[0], item.record_length_query - qe, item.record_length_query - qs)
         if flips[i + 1]:
-            b = (item.hit_window, item.record_length_hit - he, item.record_length_hit - hs)
+            b = (tracks[1], item.record_length_hit - he, item.record_length_hit - hs)
         # v_tooltip shows the identity on hover in the HTML; unlike v it does not recolour the link
         gv.add_link(a, b, color="grey", inverted_color="green", alpha=0.5, curve=True, ignore_outside_range=True,
                     v_tooltip=item.identity)
 
-    def _render_neighborhood(self, focal: str, out_path: Optional[str] = None) -> None:
+    def _render_neighborhood(self, focal: str, out_path: Optional[str] = None, shown: Optional[int] = None) -> None:
         """Focal window on top, then ``self.ranked[focal]`` in that order (by score in a run; any order the user gives
         with gator-gc-neighborhoods), each flipped to the focal's orientation, with homology links between neighbours."""
         info = self.windows.info[focal]
@@ -683,8 +691,9 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
             t = gv.add_feature_track(other.track_name, other.record_length, labelmargin=0.03, line_kws=TRACK_LINE)
             self._add_cds(t, False, cds)
         for i in range(len(ranked) - 1):
+            pair = (self.windows.info[ranked[i]].track_name, self.windows.info[ranked[i + 1]].track_name)
             for item in self._best_items(ranked[i], ranked[i + 1]).values():
-                self._add_link(gv, item, i, flips)
+                self._add_link(gv, item, i, flips, pair)
         self._colorbar(gv, len(ranked), len(ranked), 0.5)
         own = self.scores.get(focal, {})
         gfs = {self.windows.info[n].track_name: ("focal window" if n == focal else
@@ -693,4 +702,4 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
         self._save_html(gv, out_path or os.path.join(self.cfg.neighborhood_plots_dir, f"{info.track_name}_neighborhoods.html"),
                         self._sequences([(self.windows.info[n].track_name, self.windows.info[n].cds) for n in ranked]),
                         {k: v for k, v in gfs.items() if v},
-                        0 if out_path else self.SHOWN_NEIGHBORS)     # gator-gc-neighborhoods: every window the user chose
+                        shown if shown is not None else 0 if out_path else self.SHOWN_NEIGHBORS)   # custom: all chosen

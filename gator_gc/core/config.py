@@ -34,6 +34,7 @@ COMPRESSION_SUFFIXES = (".gz", ".xz")      # GenBank files may be gzip/xz compre
 _PLAIN_EXTENSIONS = ("*.gbk", "*.gbff", "*.gb")
 GENBANK_EXTENSIONS = _PLAIN_EXTENSIONS + tuple(e + c for e in _PLAIN_EXTENSIONS for c in COMPRESSION_SUFFIXES)
 KB = 1000                 # kilobases -> bases
+NEIGHBORHOOD_MAX = 1000   # above this many unique windows a run draws no neighborhood figures (gator-gc-neighborhoods --focal)
 EDGE_THRESHOLD = 500      # CDS closer than this (bp) to a contig end are flagged "contig_edge"
 WINDOW_EXT = ".gbff"      # extension carried by internal window names
 FIELD_SEP = "|-|"         # separates fields inside protein ids / hit ids
@@ -103,6 +104,7 @@ class GatorConfig:
     optional_hmms: List[str] = field(default_factory=list)
     rule: Optional[str] = None                               # boolean window rule; default = AND of all required
     rule_optional: List[str] = field(default_factory=list)   # rule mode (-ro): optional queries, scored but not in the rule
+    antismash_rules: str = ""                                # folder of the antiSMASH rules/profiles, set when -rule uses @rules
     hmm_evalue: float = 1e-5
     dry_run: bool = False                                    # resolve queries, rule and roles, then stop before the genome search
     dedup_batch: int = 8                                     # focal windows per DIAMOND call (same results as 1)
@@ -130,7 +132,7 @@ class GatorConfig:
     window_extension_kb: int = 10
     no_conservation_figs: bool = False
     no_neighborhood_figs: bool = False
-    max_neighbors: int = 0                                   # windows drawn under the focal one in a neighborhood figure (0 = all)
+    max_neighbors: int = 300                                 # windows drawn under the focal one in a neighborhood figure (0 = all)
     max_heatmap: int = 4000                                  # skip the clustered heatmap above this many unique windows
     no_network: bool = False                                 # skip the similarity network (gator_network/)
     network_cutoffs: Tuple[float, ...] = (0.3, 0.5, 0.7)     # family cutoffs (average GFS within a family)

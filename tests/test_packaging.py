@@ -86,7 +86,7 @@ def test_console_scripts_point_at_callables():
     for target in scripts.values():
         mod, func = target.split(":")
         assert callable(getattr(importlib.import_module(mod), func))
-    assert data["tool"]["setuptools"]["package-data"]["gator_gc.flat"] == ["modular_domains.hmmdb"]
+    assert data["tool"]["setuptools"]["package-data"]["gator_gc.flat"] == ["modular_domains.hmmdb", "antismash/*"]
 
 
 @pytest.mark.parametrize("module,prog", [("gator_gc.cli", "gator-gc"), ("gator_gc.pre_cli", "pre-gator-gc")])

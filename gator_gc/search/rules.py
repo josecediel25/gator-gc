@@ -1,4 +1,6 @@
-"""Boolean window rules, antiSMASH style: ``not > and > xor > or``, parentheses, and ``cds(...)`` (same-gene scope).
+"""Boolean window rules, antiSMASH style: ``not > and > xor > or``, parentheses, ``cds(...)`` (same-gene scope),
+``minimum(n, [a, b, ...])`` (at least n of the list) and ``@name`` (an antiSMASH detection rule, checked within its own
+CUTOFF; see search/antismash.py).
 
 A term is true for a window when the window has a hit for it. Syntax and examples: docs/usage.md."""
 from __future__ import annotations
@@ -15,14 +17,16 @@ class RuleSyntaxError(GatorError):
 
 
 _OPS = {"AND", "OR", "XOR", "NOT"}
-_TOKEN = re.compile(r'\s*(?:(?P<lp>\()|(?P<rp>\))|"(?P<q>[^"]*)"|(?P<w>[^\s()"]+))')
+_TOKEN = re.compile(r'\s*(?:(?P<lp>\()|(?P<rp>\))|(?P<lb>\[)|(?P<rb>\])|(?P<comma>,)|"(?P<q>[^"]*)"|(?P<w>[^\s()\[\],"]+))')
 
 def rule_names(text: str) -> Set[str]:
-    """Every name/identifier written in a rule (operators and parentheses excluded)."""
-    return {value for kind, value in _tokenize(text) if kind == "NAME"}
+    """Every name/identifier written in a rule (operators, parentheses and the count of minimum(n, ...) excluded)."""
+    toks = _tokenize(text)
+    return {v for i, (k, v) in enumerate(toks) if k == "NAME" and not (i >= 2 and toks[i - 2][0] == "MIN")}
 
 
-Node = tuple  # ("T", name) | ("NOT", n) | ("CDS", n) | ("AND"|"OR"|"XOR", a, b)
+Node = tuple  # ("T", name) | ("NOT", n) | ("CDS", n) | ("AND"|"OR"|"XOR", a, b) | ("MIN", count, (n, ...))
+#              | ("SUB", rule name, cutoff in bp, n): an antiSMASH rule, true where n holds within cutoff of one gene
 
 
 def _tokenize(text: str) -> List[Tuple[str, str]]:
@@ -36,12 +40,22 @@ def _tokenize(text: str) -> List[Tuple[str, str]]:
             out.append(("LP", "("))
         elif m.group("rp"):
             out.append(("RP", ")"))
+        elif m.group("lb"):
+            out.append(("LB", "["))
+        elif m.group("rb"):
+            out.append(("RB", "]"))
+        elif m.group("comma"):
+            out.append(("COMMA", ","))
         elif m.group("q") is not None:
             out.append(("NAME", m.group("q")))
         else:
             w = m.group("w")
             if w.lower() == "cds" and text[pos:].lstrip().startswith("("):
                 out.append(("CDS", w))
+            elif w.lower() == "minimum" and text[pos:].lstrip().startswith("("):
+                out.append(("MIN", w))
+            elif text[pos:pos + 1] == "(" and w.upper() not in _OPS:
+                raise RuleSyntaxError(f"{w}() is not supported (only cds(...) and minimum(n, [...]))")
             else:
                 out.append((w.upper(), w) if w.upper() in _OPS else ("NAME", w))
     return out
@@ -108,26 +122,91 @@ class _Parser:
                 raise RuleSyntaxError("Missing closing parenthesis for cds(")
             self._take()
             return ("CDS", inner)
+        if kind == "MIN":
+            return self._minimum()
         if kind == "NAME":
-            return ("T", self.resolve(self._take()[1]))
+            node = self.resolve(self._take()[1])
+            if isinstance(node, str):
+                return ("T", node)
+            if self.in_cds and (_has_cds(node) or _has_sub(node)):
+                raise RuleSyntaxError("cds() cannot hold another cds() or an @rule")
+            return node
         raise RuleSyntaxError("Rule ends unexpectedly" if kind is None else f"Expected a name or '(' but found '{self.t[self.i][1]}'")
 
 
-def _eval(n: Node, present: Set[str], genes: Optional[Iterable[Set[str]]] = None) -> bool:
-    """``present``: names found in the window (or, inside cds(), in one gene). ``genes``: the name set of each gene."""
+    def _minimum(self):
+        """minimum(n, [a, b, ...]): at least n of the listed names (or expressions) hold."""
+        self._take()
+        if self._peek() != "LP":
+            raise RuleSyntaxError("minimum must be followed by '(': minimum(2, [a, b, c])")
+        self._take()
+        count = self._take()[1] if self._peek() == "NAME" else ""
+        if not count.isdigit():
+            raise RuleSyntaxError(f"minimum(n, [...]) needs a whole number first, not '{count}'")
+        if self._peek() != "COMMA":
+            raise RuleSyntaxError("minimum(n, [...]): expected ',' after the number")
+        self._take()
+        if self._peek() != "LB":
+            raise RuleSyntaxError("minimum(n, [...]): expected '[' before the list")
+        self._take()
+        items = [self._or()]
+        while self._peek() == "COMMA":
+            self._take()
+            items.append(self._or())
+        if self._peek() != "RB":
+            raise RuleSyntaxError("minimum(n, [...]): missing ']'")
+        self._take()
+        if self._peek() != "RP":
+            raise RuleSyntaxError("Missing closing parenthesis for minimum(")
+        self._take()
+        if int(count) > len(items):
+            raise RuleSyntaxError(f"minimum({count}, [...]) can never hold: the list has {len(items)} item(s)")
+        return ("MIN", int(count), tuple(items))
+
+
+def _gap(a: Tuple[int, int], b: Tuple[int, int]) -> int:
+    """Distance between two genes (0 when they overlap)."""
+    return max(0, b[0] - a[1], a[0] - b[1])
+
+
+def _eval(n: Node, present: Set[str], genes: Optional[List[Set[str]]] = None,
+          spans: Optional[List[Tuple[int, int]]] = None) -> bool:
+    """``present``: names found in the window (or, inside cds(), in one gene). ``genes``: the name set of each gene;
+    ``spans``: each gene's (start, end), in the same order (only for @rules)."""
     k = n[0]
     if k == "T":
         return n[1] in present
     if k == "NOT":
-        return not _eval(n[1], present, genes)
+        return not _eval(n[1], present, genes, spans)
     if k == "CDS":                                           # one single gene must satisfy the whole inner expression
         return any(_eval(n[1], g) for g in (genes or ()))
-    a = _eval(n[1], present, genes)
+    if k == "MIN":
+        return sum(1 for c in n[2] if _eval(c, present, genes, spans)) >= n[1]
+    if k == "SUB":                                           # antiSMASH: genes within CUTOFF of one gene with a hit
+        return _eval_sub(n, genes or [], spans or [])
+    a = _eval(n[1], present, genes, spans)
     if k == "AND":
-        return a and _eval(n[2], present, genes)
+        return a and _eval(n[2], present, genes, spans)
     if k == "OR":
-        return a or _eval(n[2], present, genes)
-    return a != _eval(n[2], present, genes)   # XOR
+        return a or _eval(n[2], present, genes, spans)
+    return a != _eval(n[2], present, genes, spans)   # XOR
+
+
+def _eval_sub(n: Node, genes: List[Set[str]], spans: List[Tuple[int, int]]) -> bool:
+    """An antiSMASH rule holds when, around some gene with its own hit for one of the rule's names (the anchor; a name
+    under not() does not count), the genes within the rule's CUTOFF of that gene satisfy its conditions. antiSMASH
+    (apply_cluster_rules) tries every gene with a detection hit, but keeps a rule only when the anchor itself
+    contributes a match, so genes hitting only other profiles never start one."""
+    _, _, cutoff, inner = n
+    names = _positive_terms(inner)
+    for i, g in enumerate(genes):
+        if not g & names:
+            continue
+        near = [j for j in range(len(genes)) if _gap(spans[i], spans[j]) <= cutoff]
+        sub = [genes[j] for j in near]
+        if _eval(inner, set().union(*sub), sub, [spans[j] for j in near]):
+            return True
+    return False
 
 
 def _necessary(n: Node, sets):
@@ -141,20 +220,55 @@ def _necessary(n: Node, sets):
         return sets.get(n[1], np.empty(0, dtype=np.int64))
     if k == "NOT":
         return None
-    if k == "CDS":
-        return _necessary(n[1], sets)
+    if k in ("CDS", "SUB"):
+        return _necessary(n[-1], sets)
+    if k == "MIN":                                           # at least one item must hold (none when n = 0)
+        if n[1] == 0:
+            return None
+        parts = [_necessary(c, sets) for c in n[2]]
+        if any(p is None for p in parts):
+            return None
+        out = parts[0]
+        for p in parts[1:]:
+            out = np.union1d(out, p)
+        return out
     a, b = _necessary(n[1], sets), _necessary(n[2], sets)
     if k == "AND":
         return b if a is None else a if b is None else np.intersect1d(a, b, assume_unique=True)
     return None if a is None or b is None else np.union1d(a, b)       # OR, XOR
 
 
+def _children(n: Node) -> Tuple[Node, ...]:
+    k = n[0]
+    return () if k == "T" else n[2] if k == "MIN" else (n[3],) if k == "SUB" else n[1:]
+
+
 def _has_cds(n: Node) -> bool:
-    return n[0] == "CDS" or (n[0] != "T" and any(_has_cds(c) for c in n[1:]))
+    return n[0] == "CDS" or any(_has_cds(c) for c in _children(n))
+
+
+def _has_sub(n: Node) -> bool:
+    return n[0] == "SUB" or any(_has_sub(c) for c in _children(n))
+
+
+def _subs(n: Node) -> Dict[str, Node]:
+    out = {n[1]: n} if n[0] == "SUB" else {}
+    for c in _children(n):
+        out.update(_subs(c))
+    return out
+
+
+def _positive_terms(n: Node) -> Set[str]:
+    """Names that can make the expression true by being present (not those only under not())."""
+    if n[0] == "T":
+        return {n[1]}
+    if n[0] == "NOT":
+        return set()
+    return set().union(set(), *(_positive_terms(c) for c in _children(n)))
 
 
 def _terms(n: Node) -> Set[str]:
-    return {n[1]} if n[0] == "T" else set().union(*(_terms(c) for c in n[1:]))
+    return {n[1]} if n[0] == "T" else set().union(set(), *(_terms(c) for c in _children(n)))
 
 
 def _is_conjunction(n: Node) -> bool:
@@ -176,10 +290,13 @@ def _flatten(n: Node, op: str) -> List[Node]:
 def _render_parts(n: Node):
     """(operator word, rendered operands) for a binary chain, else None."""
     kind = n[0]
-    if kind in ("T", "NOT", "CDS"):
+    if kind in _ATOMS:
         return None
     parts = _flatten(n, kind)
-    return kind.lower(), [_render(p) if p[0] in ("T", "NOT", "CDS") else f"({_render(p)})" for p in parts]
+    return kind.lower(), [_render(p) if p[0] in _ATOMS else f"({_render(p)})" for p in parts]
+
+
+_ATOMS = ("T", "NOT", "CDS", "MIN", "SUB")
 
 
 def _render(n: Node) -> str:
@@ -192,6 +309,10 @@ def _render(n: Node) -> str:
         return f"not({_render(n[1])})"
     if n[0] == "CDS":
         return f"cds({_render(n[1])})"
+    if n[0] == "MIN":
+        return f"minimum({n[1]}, [{', '.join(_render(c) for c in n[2])}])"
+    if n[0] == "SUB":
+        return f"@{n[1]}"
     op, parts = _render_parts(n)
     return f" {op} ".join(parts)
 
@@ -203,12 +324,18 @@ class Rule:
         self.node = node
         self.terms: FrozenSet[str] = frozenset(_terms(node))
         self.has_cds = _has_cds(node)                 # needs per-gene hits (see evaluate)
+        self.has_sub = _has_sub(node)                 # @rules: needs per-gene hits and positions
+        self.positive_terms: FrozenSet[str] = frozenset(_positive_terms(node))   # names that count by being present
+        self.subrules: Dict[str, Node] = _subs(node)  # name -> ("SUB", name, cutoff bp, conditions)
         self.is_conjunction = _is_conjunction(node)   # plain AND of terms (the classic behaviour)
 
     @classmethod
-    def parse(cls, text: str, known: Optional[Dict[str, str]] = None) -> "Rule":
-        """``known`` maps every accepted spelling (name, accession, ...) to the canonical name."""
-        def resolve(word: str) -> str:
+    def parse(cls, text: str, known: Optional[Dict[str, str]] = None, rules=None) -> "Rule":
+        """``known`` maps every accepted spelling (name, accession, ...) to the canonical name. ``rules`` (an
+        AntismashRules) turns ``@name`` into that antiSMASH rule; without it ``@name`` stays a plain name (syntax check)."""
+        def resolve(word: str):
+            if word.startswith("@") and len(word) > 1 and rules is not None:
+                return rules.node(word[1:])
             if known is None:
                 return word
             if word in known:
@@ -227,12 +354,16 @@ class Rule:
             node = ("AND", node, ("T", n))
         return cls(node)
 
-    def evaluate(self, present: Set[str], genes: Optional[Iterable[Set[str]]] = None) -> bool:
+    def evaluate(self, present: Set[str], genes: Optional[List[Set[str]]] = None,
+                 spans: Optional[List[Tuple[int, int]]] = None) -> bool:
         """``present``: names with a hit in the window. ``genes``: for each gene of the window the names it hit
-        (only needed when the rule uses ``cds()``; see ``has_cds``)."""
-        if self.has_cds and genes is None:
-            raise ValueError("this rule uses cds(): pass the per-gene name sets as 'genes'")
-        return _eval(self.node, present, genes)
+        (only needed when the rule uses ``cds()``; see ``has_cds``); ``spans``: each gene's (start, end), same order
+        (only needed for @rules; see ``has_sub``)."""
+        if (self.has_cds or self.has_sub) and genes is None:
+            raise ValueError("this rule uses cds() or an @rule: pass the per-gene name sets as 'genes'")
+        if self.has_sub and spans is None:
+            raise ValueError("this rule uses an @rule: pass the gene positions as 'spans'")
+        return _eval(self.node, present, list(genes) if genes is not None else None, spans)
 
     def possible_genomes(self, sets):
         """Genome ids that could hold a window (see ``_necessary``), or None when the rule cannot exclude any genome."""

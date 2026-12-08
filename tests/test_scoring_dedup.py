@@ -193,8 +193,8 @@ def test_dedup_modes_give_the_same_unique_windows_and_tables():
         pairs = 0
         for f in uniq:
             for h in uniq:
-                a = full.links.get(f + ".gbff", {}).get(h + ".gbff")
-                b = avs.links.get(f + ".gbff", {}).get(h + ".gbff")
+                a = full.links.links(f + ".gbff", h + ".gbff")                # both read from their LinkStore
+                b = avs.links.links(f + ".gbff", h + ".gbff")
                 assert a == b, (f, h)
                 pairs += bool(a)
         assert pairs > 0

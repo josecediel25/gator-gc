@@ -109,6 +109,11 @@ def doctor_report() -> Tuple[str, bool]:
     except Exception as e:                                   # noqa: BLE001 - a diagnostic must never crash
         ok = False
         lines.append(f"[FAIL] could not locate the bundled HMMs: {e}")
+    asm = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "flat", "antismash")
+    if os.path.isfile(os.path.join(asm, "VERSION")):
+        lines.append(f"[ ok ] antiSMASH rules        {open(os.path.join(asm, 'VERSION')).read().strip()} ({asm})")
+    else:
+        lines.append(f"[ -- ] antiSMASH rules        not bundled (only -rule @name needs them): {asm}")
     lines += ["", "Everything needed is installed." if ok else "Something is missing: fix the [FAIL] lines above, then run --doctor again."]
     return "\n".join(lines), ok
 

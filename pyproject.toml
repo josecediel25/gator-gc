@@ -62,7 +62,7 @@ version = { attr = "gator_gc.__version__" }
 include = ["gator_gc*"]
 
 [tool.setuptools.package-data]
-"gator_gc.flat" = ["modular_domains.hmmdb"]
+"gator_gc.flat" = ["modular_domains.hmmdb", "antismash/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -12,7 +12,7 @@ import logging
 import os
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
@@ -135,11 +135,15 @@ def load_results(results_dir: str, similarity: str = "mean", min_cutoff: float =
     index = {w: i for i, w in enumerate(windows)}
     unq = os.path.join(results_dir, "deduplication_data", "unq_comp.tsv")
     if os.path.exists(unq):
+        # one row per grouped window, then rows for windows a later focal window also matched: each window counts once,
+        # under the first focal window that grouped it, and a unique window is never counted as grouped
+        seen: Set[str] = set()
         with open(unq) as fh:
             for row in csv.reader(fh, delimiter="\t"):
                 if len(row) >= 2:
                     w, rep = _stem(row[0]), _stem(row[1])
-                    if w != rep and rep in index:
+                    if w != rep and rep in index and w not in index and w not in seen:
+                        seen.add(w)
                         net.copies.setdefault(rep, []).append(w)
     hits = os.path.join(results_dir, "windows_genbanks", "gator_hits.tsv")
     if os.path.exists(hits):

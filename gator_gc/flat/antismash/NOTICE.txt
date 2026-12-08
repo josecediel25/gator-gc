@@ -1,0 +1,3 @@
+Detection rules and profiles from antiSMASH 8.0.4 (https://github.com/antismash/antismash),
+AGPL-3.0. Cite: Blin et al., antiSMASH. Copied unchanged except that each profile's bit-score
+cutoff from hmmdetails.txt is stored as its domain trusted cutoff (TC2).

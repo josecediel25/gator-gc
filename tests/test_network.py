@@ -239,7 +239,10 @@ def test_run_network_writes_files_page_and_benchmark():
         data = json.loads(re.search(r"const D = (\{.*?\});\n", html, re.S).group(1))
         assert data["cutoffs"] == [0.3, 0.6] and data["start"] == 0 and len(data["nodes"]) == 4
         assert data["nodes"][0]["l"] == "../gator_neighborhoods_plots/window_1--gA_neighborhoods.html"
-        assert data["nodes"][2]["l"] == ""                                         # no figure for C
+        assert data["nodes"][0]["lm"] == 1
+        # no figure for C yet (-nn, or above 1,000 unique windows): linked anyway, with how to make it
+        assert data["nodes"][2]["l"] == "../gator_neighborhoods_plots/window_3--gC_neighborhoods.html"
+        assert data["nodes"][2]["lm"] == 0 and "--focal -w" in html and data["results"]
         assert data["meta"] == ["genus", "family"] and data["bench"][0]["best"] is True
         assert 'id="svg"' in html and "function exportSVG" in html                 # SVG export button
         assert all(f'id="{k}"' in html for k in ("nodeW", "nodeC", "repW", "repC", "edgeW", "edgeA", "edgeMode", "edgeC"))
@@ -380,3 +383,31 @@ def test_mibig_reference_windows_are_marked_for_their_own_shape():
         cy = json.load(open(os.path.join(d, "gator_network", "network_0.3.cyjs")))
         shapes = {n["data"]["name"]: n["data"]["shape"] for n in cy["elements"]["nodes"]}
         assert shapes == {a: "TRIANGLE", b: "ELLIPSE"}
+
+
+def test_benchmark_scores_equal_scikit_learn():
+    import pytest
+    metrics = pytest.importorskip("sklearn.metrics")
+    from gator_gc.analysis.network import benchmark
+    rng = np.random.default_rng(7)
+    for _ in range(200):
+        n = int(rng.integers(2, 60))
+        pred, truth = rng.integers(0, rng.integers(1, 12), n), [f"L{x}" for x in rng.integers(0, rng.integers(1, 9), n)]
+        got = benchmark(list(pred), truth)
+        h, c, v = metrics.homogeneity_completeness_v_measure(truth, pred)
+        for key, want in (("ARI", metrics.adjusted_rand_score(truth, pred)), ("homogeneity", h), ("completeness", c),
+                          ("V_measure", v)):
+            assert abs(got[key] - want) < 1e-3, (key, got[key], want)     # benchmark rounds to 4 decimals
+
+
+def test_grouped_windows_are_counted_once_like_the_run():
+    from gator_gc.analysis.network import load_results
+    with tempfile.TemporaryDirectory() as d:
+        a, b = "window_1--A", "window_2--B"
+        _results(d, {(a, b): 0.5, (b, a): 0.5}, {a: ["window_3--C", "window_4--D"], b: ["window_5--E"]})
+        with open(os.path.join(d, "deduplication_data", "unq_comp.tsv"), "a") as fh:   # the run's "also matched" rows
+            fh.write("window_3--C\twindow_2--B\n")          # a grouped window that a later focal also matched
+            fh.write("window_2--B\twindow_1--A\n")          # a unique window matched by another focal
+        net = load_results(d)
+        assert sorted(map(sorted, net.copies.values())) == [["window_3--C", "window_4--D"], ["window_5--E"]]
+        assert net.n + sum(len(c) for c in net.copies.values()) == 5                  # 5 windows in the run, not 7

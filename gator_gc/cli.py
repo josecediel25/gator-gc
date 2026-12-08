@@ -14,6 +14,7 @@ from .search.queries import split_query_files
 from .core.config import DESCRIPTION, GatorConfig
 from .core.exceptions import GatorError
 from .core.log import Stopwatch, run_logged, setup_logging
+from .search.antismash import rule_refs
 
 
 def config_from_args(a) -> GatorConfig:
@@ -21,14 +22,18 @@ def config_from_args(a) -> GatorConfig:
     -rq / -op / -q accept protein FASTA and HMM files mixed; each file is classified by its content."""
     rq_faa, rq_hmm = split_query_files(a.rq or [])
     op_faa, op_hmm = split_query_files((a.op or []) + (a.q or []))   # -q (rule mode): all start optional, the rule promotes
+    asm = getattr(a, "asm", None)                                     # AntismashRules when -rule names @rules
+    if asm is not None:
+        op_hmm.append(asm.hmm_file)                                   # their profiles, searched with antiSMASH's cutoffs
     return GatorConfig(
         required_faa=rq_faa, optional_faa=op_faa, genomes=a.g or [], dry_run=a.n, genbanks=a.wgbff or "none", db_dir=a.d, output_dir=a.o,
         threads=a.t, ultra_sensitive=a.us, query_cover=a.qc, identity=a.idt,
         block_size=a.bs, max_targets=a.k, evalue=a.e,
-        required_distance_kb=a.rd, window_extension_kb=a.we,
+        required_distance_kb=a.rd if a.rd is not None else asm.cutoff_kb(rule_refs(a.rule)) if asm is not None else 86,
+        window_extension_kb=a.we,
         no_conservation_figs=a.nc, no_neighborhood_figs=a.nn,
         verbose=a.v, keep_tmp=a.keep_tmp, resume=a.resume, force=a.force,
-        required_hmms=rq_hmm, optional_hmms=op_hmm, rule=a.rule,
+        required_hmms=rq_hmm, optional_hmms=op_hmm, rule=a.rule, antismash_rules=asm.dir if asm is not None else "",
         rule_optional=list(getattr(a, "ro", None) or []),
         hmm_evalue=a.he, query_overlap=a.qo,
         dedup_batch=a.dedup_batch, dedup_exact=a.dedup_exact, score_tables=a.score_tables, dedup_method=a.dedup_method, conservation_plot=a.conservation_plot,
@@ -87,11 +92,16 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("-rule", type=str, metavar="", required=False,
                    help="Rule mode: boolean rule (and, or, xor, not, parentheses) over query names, e.g.\n"
                         "  \"GTP_cyclohydroI and PTPS and (QueE or QueC) and not bTGT\"\n"
-                        "cds(...) must hold within ONE gene, e.g. \"cds(LANC_like and not Pkinase)\".")
+                        "cds(...) must hold within ONE gene, e.g. \"cds(LANC_like and not Pkinase)\".\n"
+                        "@name is an antiSMASH detection rule, e.g. \"PF00589 and (@lanthipeptide-class-i or @deazapurine)\".")
+    w.add_argument("--antismash-rules", type=str, default=None, metavar="", dest="antismash_rules",
+                   help="Folder with other antiSMASH rules and profiles for @rules (default: the bundled antiSMASH 8;\n"
+                        "make one with tools/build_antismash_data.py).")
     w.add_argument("-ro", type=str, nargs="+", metavar="", required=False, dest="ro",
                    help="Rule mode: optional queries (names, space or comma separated). Scored and drawn, never define windows.")
-    w.add_argument("-rd", type=float, default=86, metavar="",
-                   help="Maximum distance (kb) between required genes (default: 86).")
+    w.add_argument("-rd", type=float, default=None, metavar="",
+                   help="Maximum distance (kb) between required genes (default: 86; with @rules the largest CUTOFF of\n"
+                        "the @rules named).")
     w.add_argument("-we", type=int, default=10, metavar="",
                    help="Window extension (kb) on each side (default: 10).")
     w.add_argument("-qo", type=str, default="warn", choices=["warn", "error", "off"], metavar="",
@@ -125,8 +135,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Conservation in figures: weighted (all windows, default) or unique (unique windows).")
     o.add_argument("-nc", action="store_true", help="No conservation figures.")
     o.add_argument("-nn", action="store_true", help="No neighborhood figures (later: gator-gc-neighborhoods).")
-    o.add_argument("--max-neighbors", type=int, default=0, metavar="", dest="max_neighbors",
-                   help="Neighborhood figures: focal window plus its N best neighbors (default: 0 = all).")
+    o.add_argument("--max-neighbors", type=int, default=300, metavar="", dest="max_neighbors",
+                   help="Neighborhood figures: focal window plus its N best neighbors (default: 300; 0 = all).")
     o.add_argument("--max-heatmap", type=int, default=4000, metavar="", dest="max_heatmap",
                    help="Skip the heatmap above this many unique windows (default: 4000).")
     o.add_argument("--score-tables", action="store_true", dest="score_tables",
@@ -185,6 +195,23 @@ def rule_syntax_error(text: str) -> str:
     return ""
 
 
+def antismash_rules(args, parser):
+    """The antiSMASH rules when -rule names @rules (every one checked now), else None."""
+    from .search.antismash import AntismashRules, rule_refs
+    from .search.rules import RuleSyntaxError
+    refs = rule_refs(args.rule) if args.rule else []
+    if not refs:
+        return None
+    try:
+        asm = AntismashRules(args.antismash_rules)
+        for name in refs:
+            asm.node(name)
+        asm.hmm_file
+    except (GatorError, RuleSyntaxError) as e:
+        parser.error(f"-rule: {e}")
+    return asm
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     return run_logged(lambda: _main(argv), 'gator-gc', 'If the run was started with --resume, repeat the same command to continue.')
 
@@ -201,12 +228,13 @@ def _main(argv: Optional[List[str]] = None) -> int:
     if args.q and simple:
         parser.error("-q (rule mode) cannot be combined with -rq/-op: put every query file under -q and say which ones "
                      "are required in -rule")
-    if args.rule and not args.q:
-        parser.error("-rule needs the query files under -q, e.g.  -q all.faa pf.hmm -rule \"a and (b or c)\"")
     if args.rule:
         check = rule_syntax_error(args.rule)
         if check:
             parser.error(check)
+    args.asm = antismash_rules(args, parser)
+    if args.rule and not args.q and args.asm is None:
+        parser.error("-rule needs the query files under -q, e.g.  -q all.faa pf.hmm -rule \"a and (b or c)\"")
     if args.ro and not args.rule:
         parser.error("-ro (optional queries) is used together with -q and -rule; without a rule use -op")
     if not 0 < args.dedup_cutoff <= 1:
@@ -219,11 +247,17 @@ def _main(argv: Optional[List[str]] = None) -> int:
         parser.error("-ng (no GenBank files) and -wgbff (write them) contradict each other: use one")
     if args.ro:
         args.ro = [n for tok in args.ro for n in tok.split(",") if n]
+    if args.antismash_rules and args.asm is None:
+        parser.error("--antismash-rules is used with @rules in -rule, e.g. -rule \"@deazapurine\"")
     if args.q and not args.rule:
         parser.error("-q is used together with -rule; without a rule use -rq (required) and -op (optional)")
-    if not (args.q or args.rq):
+    if not (args.q or args.rq or args.asm is not None):
         parser.error("provide queries: -rq FILES [-op FILES], or -q FILES -rule RULE (protein FASTA and HMM files both work)")
     cfg = config_from_args(args)
+    if args.asm is not None and cfg.required_distance_kb < args.asm.cutoff_kb(rule_refs(args.rule)):
+        print(f"Warning: -rd {cfg.required_distance_kb:g} is below the CUTOFF of an @rule "
+              f"({args.asm.cutoff_kb(rule_refs(args.rule)):g} kb): hits further apart than -rd are never in one window, "
+              "so the @rule can miss clusters antiSMASH finds.", file=sys.stderr)
     cfg.command_line = shlex.join(["gator-gc"] + (list(argv) if argv is not None else sys.argv[1:]))
     setup_logging(cfg.verbose)
     print(DESCRIPTION)

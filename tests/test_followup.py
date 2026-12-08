@@ -152,6 +152,56 @@ def test_gator_gc_neighborhoods_draws_the_windows_in_the_given_order_with_links(
                 sys.modules[k] = v
 
 
+def test_gator_gc_neighborhoods_focal_draws_the_runs_own_figure_for_each_window():
+    import gator_gc.search.tools as tools
+    stub, calls = _strict_pygenomeviz_stub()
+    saved = {k: sys.modules.get(k) for k in ("pygenomeviz", "gator_gc.output.plotting")}
+    sys.modules["pygenomeviz"] = stub
+    sys.modules.pop("gator_gc.output.plotting", None)
+
+    class FakeDiamond:
+        def __init__(self, *a, **k): pass
+        def makedb(self, fasta, db):
+            open(db, "w").write(""); return db
+        def blastp(self, query, db, out, qc, idt, columns=None, dbsize=None, **k):
+            open(out, "w").write("")
+    real = tools.Diamond
+    tools.Diamond = FakeDiamond
+    try:
+        importlib.import_module("gator_gc.output.plotting")
+        from gator_gc.neighborhoods_cli import focal_figures
+        from gator_gc.output.plotting import FigureMaker
+        drawn = []
+        real_save = FigureMaker._save_html
+        FigureMaker._save_html = lambda self, gv, path, seqs=None, gfs=None, shown=None: (
+            drawn.append(([t.split("--")[0] for t in gv.tracks], shown, os.path.basename(path)))
+            , real_save(self, gv, path, seqs, gfs, shown))
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                cfg, db, ws = _finished_run(d)
+                names = sorted(n[:-5] for n in ws.info)
+                os.makedirs(cfg.concatenated_dir)
+                with open(cfg.concatenated_gfs, "w") as fh:
+                    fh.write("Gator Focal Window,Gator Window,Gator Focal Score\n")
+                    fh.write(f"{names[2]}.gbff,{names[3]}.gbff,0.8\n{names[2]}.gbff,{names[0]}.gbff,0.3\n")
+                paths = focal_figures(cfg.output_dir, ["3"])
+                assert drawn[0][0] == ["window_3", "window_4", "window_1"]          # by focal score; grouped window 2 left out
+                assert drawn[0][1] == FigureMaker.SHOWN_NEIGHBORS                   # opens on the best 5, like the run's
+                assert paths[0].startswith(cfg.neighborhood_plots_dir) and drawn[0][2].endswith("_neighborhoods.html")
+                drawn.clear()
+                assert len(focal_figures(cfg.output_dir, ["all"])) == 3              # every unique window
+                assert drawn[1][0] == ["window_3", "window_4", "window_1"]
+        finally:
+            FigureMaker._save_html = real_save
+    finally:
+        tools.Diamond = real
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+
 def FinishedRunResidues(cfg):
     from gator_gc.workflow.from_results import FinishedRun
     return FinishedRun(cfg.output_dir).window_protein_residues

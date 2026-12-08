@@ -14,7 +14,7 @@ import threading
 import time
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Callable, Dict, FrozenSet, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from ..core.config import MODULE_TYPE
 from ..core.log import Progress
@@ -79,7 +79,10 @@ class HmmLibrary:
         if not os.path.isfile(path):
             raise GatorError(f"HMM file not found: {path}")
         n = scanned = 0
-        with pyhmmer.plan7.HMMFile(path) as hf:
+        import contextlib
+        import gzip
+        with (gzip.open(path, "rb") if path.endswith(".gz") else contextlib.nullcontext(path)) as src, \
+                pyhmmer.plan7.HMMFile(src) as hf:
             for hmm in hf:
                 scanned += 1
                 name = _s(hmm.name)
@@ -111,7 +114,13 @@ class HmmLibrary:
 
 
 # ------------------------------------------------------------------ core search
-def _threshold_groups(hmms: List, evalue: float, cutoff: str) -> List[Tuple[dict, List]]:
+def _threshold_groups(hmms: List, evalue: float, cutoff: str, trusted: Set[str] = frozenset()) -> List[Tuple[dict, List]]:
+    """Profile groups with their thresholds. ``trusted``: names of profiles always filtered with their own trusted
+    cutoff (TC), whatever ``cutoff`` says: the antiSMASH profiles, which carry antiSMASH's bit-score cutoffs there."""
+    if trusted:
+        own = [h for h in hmms if _s(h.name) in trusted]
+        rest = [h for h in hmms if _s(h.name) not in trusted]
+        return ([({"bit_cutoffs": "trusted"}, own)] if own else []) + (_threshold_groups(rest, evalue, cutoff) if rest else [])
     if cutoff == "evalue":
         return [({"_evalue": evalue}, list(hmms))]      # handled by the reproducible two-phase E-value logic below
     avail, option = _CUT[cutoff]
@@ -178,8 +187,12 @@ def _search_block(groups, block, total: int, weights: Optional[Dict[int, int]] =
         run_opts = {k: v for k, v in opts.items() if k != "_evalue"}
         for top in pyhmmer.hmmsearch(group, block, cpus=1, Z=total, **run_opts):
             name = _query_name(top)
-            if evalue is None:
-                found.extend((name, _s(hit.name), *_hmm_stats(hit)) for hit in top if any(d.reported for d in hit.domains))
+            if evalue is None:                                # bit-score cutoffs: final rows, with each domain's place
+                for hit in top:
+                    doms = tuple((d.alignment.target_from - 1, d.alignment.target_to, float(d.score))
+                                 for d in hit.domains if d.reported)
+                    if doms:
+                        found.append((name, _s(hit.name), *_hmm_stats(hit), doms))
                 continue
             reported = [h for h in top if getattr(h, "reported", True)]
             n_rep = sum(weights.get(int(_s(h.name)), 1) for h in reported) if weights else len(reported)
@@ -331,7 +344,7 @@ def iter_hits(hmms: List, fasta: str, evalue: float, cutoff: str, cpus: int) -> 
 
 
 def iter_hits_db(hmms: List, db, evalue: float, cutoff: str, cpus: int,
-                 label: str = "HMM search") -> Iterator[Tuple[str, str, float, float]]:
+                 label: str = "HMM search", trusted: Set[str] = frozenset()) -> Iterator[Tuple[str, str, float, float]]:
     """Same as :func:`iter_hits` but the proteins come straight from the .gatordb (no temporary FASTA, no extra pass to
     count records: Z comes from the database metadata). Yields (profile name, protein id, full-sequence E-value, % of the
     profile covered)."""
@@ -341,7 +354,8 @@ def iter_hits_db(hmms: List, db, evalue: float, cutoff: str, cpus: int,
         return
 
     def finished_blocks(bar):
-        for item in _search_parallel(_threshold_groups(hmms, evalue, cutoff), _db_blocks(db, 0, searched, residues, cpus),
+        groups = _threshold_groups(hmms, evalue, cutoff, trusted) if trusted else _threshold_groups(hmms, evalue, cutoff)
+        for item in _search_parallel(groups, _db_blocks(db, 0, searched, residues, cpus),
                                      total, cpus, markers=True):
             if item[0] == _MARK:
                 bar.update(item[2])
@@ -510,6 +524,41 @@ class HmmHitCache:
         os.replace(tmp, self._path(key))
 
 
+def equivalence_filter(doms: Dict[str, Dict[str, tuple]], groups: Sequence[FrozenSet[str]],
+                       max_overlap: int = 20) -> Set[Tuple[str, str]]:
+    """antiSMASH's filter_results: on each protein, domains of profiles from one equivalence group that overlap by more
+    than ``max_overlap`` residues are joined, and only the best scoring of each joined set is kept. ``doms``: protein ->
+    profile -> ((start, end, bit score), ...). Returns the (profile, protein) pairs left with no domain."""
+    removed: Set[Tuple[str, str]] = set()
+    for protein, by_name in doms.items():
+        hsps = [(name, a, b, sc) for name, ds in by_name.items() for a, b, sc in ds]
+        for group in groups:
+            if len({h[0] for h in hsps} & group) < 2:
+                continue
+            joined: List[Set[int]] = []
+            for i, h in enumerate(hsps):
+                if h[0] not in group:
+                    continue
+                for j, o in enumerate(hsps):
+                    if i == j or o[0] not in group or min(h[2], o[2]) - max(h[1], o[1]) <= max_overlap:
+                        continue
+                    pair, new = {i, j}, True
+                    for g in joined:
+                        if pair & g:
+                            g.update(pair)
+                            new = False
+                    if new:
+                        joined.append(pair)
+            drop: Set[int] = set()
+            for g in joined:
+                best = max(sorted(g), key=lambda k: hsps[k][3])
+                drop |= g - {best}
+            hsps = [h for k, h in enumerate(hsps) if k not in drop]
+        left = {h[0] for h in hsps}
+        removed |= {(name, protein) for name in by_name if name not in left}
+    return removed
+
+
 def stamp(path: str) -> str:
     st = os.stat(path)
     return f"{st.st_size}-{int(st.st_mtime)}"
@@ -541,18 +590,30 @@ class CustomHmmSearch:
         log.warning("Cache directory %s is not writable; using %s", wanted, fallback)
         return fallback
 
-    def run(self, library: HmmLibrary, files: List[str], dmnd_db: str, db) -> Dict[str, Dict[str, Tuple[float, float]]]:
-        """Return {hmm name: {genome protein id: (E-value, % of profile covered)}}; HMMs without hits are absent."""
+    def run(self, library: HmmLibrary, files: List[str], dmnd_db: str, db,
+            trusted_files: Set[str] = frozenset(), equivalence: Sequence[FrozenSet[str]] = (),
+            helpers: Sequence = ()) -> Dict[str, Dict[str, Tuple[float, float]]]:
+        """Return {hmm name: {genome protein id: (E-value, % of profile covered)}}; HMMs without hits are absent.
+        ``trusted_files``: files whose profiles are filtered with their own bit-score cutoff (TC), not -he (antiSMASH).
+        ``equivalence``: antiSMASH's groups of related profiles; where hits of one group overlap on a protein only the
+        best scoring is kept (see equivalence_filter). ``helpers``: other profiles of those groups, searched only for
+        that comparison (their hits are not returned)."""
         cfg = self.cfg
         db_stamp = stamp(dmnd_db)
         if db is not None:                           # --update adds proteins without touching the main .dmnd
             meta = db.meta()
             db_stamp += f"-{meta.get('n_cds', '')}-{meta.get('updated', '')}"
         cache = HmmHitCache(self._cache_dir())
+        helper_names = sorted(_s(h.name) for h in helpers)
+        eq_tag = hashlib.sha256(repr(sorted(sorted(g) for g in equivalence)).encode()).hexdigest()[:8] if equivalence else ""
         result: Dict[str, Dict[str, Tuple[float, float]]] = {}
         todo: List[Tuple[str, str]] = []
         for f in dict.fromkeys(files):
-            key = cache.key(f, self.CUTOFF, cfg.hmm_evalue, db_stamp, [n for n, src in library.source.items() if src == f])
+            own = [n for n, src in library.source.items() if src == f]
+            if f in trusted_files:
+                key = cache.key(f, f"tc{eq_tag}", cfg.hmm_evalue, db_stamp, own + [f"+{n}" for n in helper_names])
+            else:
+                key = cache.key(f, self.CUTOFF, cfg.hmm_evalue, db_stamp, own)
             cached = cache.load(key)
             if cached is None:
                 todo.append((f, key))
@@ -564,10 +625,47 @@ class CustomHmmSearch:
 
         todo_files = {f for f, _ in todo}
         names = [n for n, src in library.source.items() if src in todo_files]
+        profiles = [library.hmms[n] for n in names]
+        trusted = {n for n in names if library.source[n] in trusted_files}
+        if trusted:
+            profiles += list(helpers)
+            trusted |= set(helper_names)
+            log.info("%d antiSMASH profile(s) use antiSMASH's bit-score cutoffs instead of -he%s", len(trusted) - len(helpers),
+                     f" (+{len(helpers)} related profile(s) searched only to compare scores, as antiSMASH does)"
+                     if helpers else "")
+        log.info("Searching %d custom HMM profile(s) with pyhmmer (E-value %g, %d threads)", len(profiles), cfg.hmm_evalue,
+                 cfg.threads)
+        hits: Dict[str, Dict[str, Tuple[float, float]]] = defaultdict(dict)
+        doms: Dict[str, Dict[str, tuple]] = defaultdict(dict)        # protein -> profile -> domains (antiSMASH profiles)
+        extra = {"trusted": trusted} if trusted else {}
+        for name, protein, evalue, cover, *rest in iter_hits_db(profiles, db, cfg.hmm_evalue, self.CUTOFF, cfg.threads, **extra):
+            hits[name][protein] = (evalue, cover)
+            if rest and name in trusted:
+                doms[protein][name] = rest[0]
+        if equivalence and doms:
+            removed = equivalence_filter(doms, equivalence)
+            for name, protein in removed:
+                hits[name].pop(protein, None)
+            log.info("antiSMASH equivalence groups: %d hit(s) removed (a better scoring related profile covers the same "
+                     "part of the protein)", len(removed))
+        for n in helper_names:
+            hits.pop(n, None)
+        for f, key in todo:
+            per_file = {n: hits[n] for n in names if library.source[n] == f and hits.get(n)}
+            cache.save(key, per_file)
+            result.update(per_file)
+        return result
+
+        todo_files = {f for f, _ in todo}
+        names = [n for n, src in library.source.items() if src in todo_files]
         log.info("Searching %d custom HMM profile(s) with pyhmmer (E-value %g, %d threads)", len(names), cfg.hmm_evalue, cfg.threads)
         hits: Dict[str, Dict[str, Tuple[float, float]]] = defaultdict(dict)
         profiles = [library.hmms[n] for n in names]
-        for name, protein, evalue, cover in iter_hits_db(profiles, db, cfg.hmm_evalue, self.CUTOFF, cfg.threads):
+        trusted = {n for n in names if library.source[n] in trusted_files}
+        if trusted:
+            log.info("%d antiSMASH profile(s) use antiSMASH's bit-score cutoffs instead of -he", len(trusted))
+        extra = {"trusted": trusted} if trusted else {}
+        for name, protein, evalue, cover in iter_hits_db(profiles, db, cfg.hmm_evalue, self.CUTOFF, cfg.threads, **extra):
             hits[name][protein] = (evalue, cover)
         for f, key in todo:
             per_file = {n: hits[n] for n in names if library.source[n] == f and n in hits}

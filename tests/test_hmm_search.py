@@ -141,7 +141,7 @@ def test_block_size_splits_small_databases_across_all_threads():
 def test_search_block_returns_statistics_with_a_fake_pyhmmer():
     import types
     import gator_gc.search.hmm_search as hm
-    aln = types.SimpleNamespace(hmm_from=1, hmm_to=80, hmm_length=100)
+    aln = types.SimpleNamespace(hmm_from=1, hmm_to=80, hmm_length=100, target_from=5, target_to=84)
     hit = types.SimpleNamespace(name=b"123", evalue=4e-9, domains=[types.SimpleNamespace(score=20, reported=True, alignment=aln)])
     class Top(list):
         query = types.SimpleNamespace(name=b"PF1")
@@ -150,7 +150,8 @@ def test_search_block_returns_statistics_with_a_fake_pyhmmer():
     saved = sys.modules.get("pyhmmer")
     sys.modules["pyhmmer"] = fake
     try:
-        assert hm._search_block([({"domE": 1e-5}, [object()])], object(), 10) == [("PF1", "123", 4e-9, 80.0)]
+        assert hm._search_block([({"domE": 1e-5}, [object()])], object(), 10) == [("PF1", "123", 4e-9, 80.0,
+                                                                                    ((4, 84, 20.0),))]
     finally:
         if saved is None: sys.modules.pop("pyhmmer", None)
         else: sys.modules["pyhmmer"] = saved
@@ -272,3 +273,36 @@ def test_a_slow_block_does_not_stop_the_other_workers():
         hm._search_block = saved
     assert out == [("rec", i) for i in range(30)]          # still in block order
     assert seen["others_finished_first"]                    # 12 blocks were searched while block 0 was still running (3 workers)
+
+
+def test_equivalence_filter_keeps_the_best_of_overlapping_related_profiles():
+    from gator_gc.search.hmm_search import equivalence_filter
+    groups = [frozenset({"PKS_KS", "t2ks", "hyb_KS"})]
+    doms = {"p1": {"PKS_KS": ((0, 400, 300.0),), "t2ks": ((10, 410, 350.0),), "LANC_like": ((500, 800, 90.0),)},
+            "p2": {"PKS_KS": ((0, 400, 300.0),), "t2ks": ((390, 700, 350.0),)},          # 10 residues overlap: both kept
+            "p3": {"PKS_KS": ((0, 400, 300.0), (600, 900, 200.0)), "hyb_KS": ((620, 880, 250.0),)}}
+    assert equivalence_filter(doms, groups) == {("PKS_KS", "p1")}      # p3: PKS_KS keeps its first domain
+
+
+def test_custom_search_applies_antismash_groups_and_hides_helper_profiles(tmp_path):
+    import types
+    import gator_gc.search.hmm_search as hm
+    cfg = GatorConfig(db_dir=str(tmp_path), output_dir=str(tmp_path / "out"), threads=1)
+    dmnd = tmp_path / "x.dmnd"; dmnd.write_text("x")
+    asm = tmp_path / "antismash.hmm"; asm.write_text("HMMER3/f fake")
+    lib = type("L", (), {"hmms": {"PKS_KS": types.SimpleNamespace(name=b"PKS_KS")}, "source": {"PKS_KS": str(asm)}})()
+    helper = types.SimpleNamespace(name=b"t2ks")
+    seen = {}
+
+    def fake(hmms, database, e, cut, cpus, trusted=frozenset()):
+        seen.update(profiles=[h.name for h in hmms], trusted=set(trusted))
+        return iter([("PKS_KS", "1", 1e-50, 90.0, ((0, 400, 300.0),)), ("t2ks", "1", 1e-60, 95.0, ((5, 405, 350.0),)),
+                     ("PKS_KS", "2", 1e-40, 80.0, ((0, 400, 280.0),))])
+    orig, hm.iter_hits_db = hm.iter_hits_db, fake
+    try:
+        res = hm.CustomHmmSearch(cfg).run(lib, [str(asm)], str(dmnd), db=None, trusted_files={str(asm)},
+                                          equivalence=[frozenset({"PKS_KS", "t2ks"})], helpers=[helper])
+    finally:
+        hm.iter_hits_db = orig
+    assert seen == {"profiles": [b"PKS_KS", b"t2ks"], "trusted": {"PKS_KS", "t2ks"}}
+    assert res == {"PKS_KS": {"2": (1e-40, 80.0)}}                    # protein 1: t2ks scores better; t2ks not returned

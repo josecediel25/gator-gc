@@ -1,5 +1,5 @@
-"""Interactive clustered heatmap of the Gator focal scores (``clustermap_gfs.html``): one self-contained page with the
-same clustering as ``clustermap_gfs.svg``, hover values, zoom, search, and PNG/SVG export."""
+"""Interactive clustered heatmap of the Gator focal scores (``clustermap_gfs.html``): one self-contained page with
+hover values, zoom, search, and PNG/SVG export."""
 from __future__ import annotations
 
 import base64

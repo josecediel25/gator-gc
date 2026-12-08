@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import time
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from operator import attrgetter
 from typing import Dict, List, Optional, Set, Tuple
@@ -129,18 +130,26 @@ class WindowFinder:
     def find(self, req_hits_by_contig: Dict[str, List[Hit]]) -> List[List[Hit]]:
         windows: List[List[Hit]] = []
         self._dropped: Counter = Counter()           # feature set -> hit runs dropped by the rule (one summary line)
+        # With @rules, hits of names the rule only wants absent (e.g. Pkinase in cds(LANC_like and not Pkinase)) do not
+        # link hits or stretch a window, as in antiSMASH (they never start or extend a cluster): runs are built from the
+        # other hits, and these are only looked up within -rd of a run to check the rule. Plain rules chain every hit.
+        absent_only = self.rule.terms - self.rule.positive_terms if self.rule.has_sub else frozenset()
         for hits in req_hits_by_contig.values():
             hits.sort(key=attrgetter("start_position"))
+            others = [h for h in hits if h.query_protein in absent_only]
+            if others:
+                hits = [h for h in hits if h.query_protein not in absent_only]
+                starts = [h.start_position for h in others]
             run: List[Hit] = []
             prev = None
             for hit in hits:
                 if prev is not None and hit.start_position - prev.end_position <= self.max_gap_bp:
                     run.append(hit)
                 else:
-                    self._keep_if_valid(run, windows)
+                    self._check(run, windows, others, starts if others else None)
                     run = [hit]
                 prev = hit
-            self._keep_if_valid(run, windows)
+            self._check(run, windows, others, starts if others else None)
         self._log_dropped()
         if not windows:
             log.info("No valid windows found for rule: %s. Try different -qc/-idt/-he values, another "
@@ -149,17 +158,34 @@ class WindowFinder:
         log.info("Number of windows found: %d", len(windows))
         return windows
 
-    def _keep_if_valid(self, run: List[Hit], out: List[List[Hit]]) -> None:
+    def _check(self, run: List[Hit], out: List[List[Hit]], others: List[Hit], starts) -> None:
+        """Test a run; ``others`` (hits that only count when absent, sorted) within -rd of it are seen by the rule but
+        not kept in the window."""
+        if not run or not others:
+            self._keep_if_valid(run, out)
+            return
+        lo = run[0].start_position - self.max_gap_bp
+        hi = max(h.end_position for h in run) + self.max_gap_bp
+        near = [h for h in others[max(0, bisect_left(starts, lo) - 1):bisect_right(starts, hi)]
+                if h.end_position >= lo and h.start_position <= hi]
+        self._keep_if_valid(run, out, near)
+
+    def _keep_if_valid(self, run: List[Hit], out: List[List[Hit]], near: Optional[List[Hit]] = None) -> None:
         if not run:
             return
-        present = {h.query_protein for h in run}
-        genes = None
-        if self.rule.has_cds:                    # cds(...): names grouped by gene
+        seen = run + near if near else run
+        present = {h.query_protein for h in seen}
+        genes = spans = None
+        if self.rule.has_cds or self.rule.has_sub:   # cds(...) / @rules: names grouped by gene (with positions)
             by_gene: Dict[str, Set[str]] = {}
-            for h in run:
+            where: Dict[str, Tuple[int, int]] = {}
+            for h in seen:
                 by_gene.setdefault(h.locus, set()).add(h.query_protein)
+                s, e = where.get(h.locus, (h.start_position, h.end_position))
+                where[h.locus] = (min(s, h.start_position), max(e, h.end_position))
             genes = list(by_gene.values())
-        ok = self.rule.evaluate(present, genes)
+            spans = [where[k] for k in by_gene]
+        ok = self.rule.evaluate(present, genes, spans)
         if ok and self.rule.is_conjunction:      # classic mode: each required feature on its own gene
             ok = len({h.locus for h in run}) >= len(self.rule.terms)
         if ok:

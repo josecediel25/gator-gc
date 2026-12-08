@@ -9,7 +9,7 @@ import sys
 from typing import Dict, List, Optional, Set
 
 from .checkpoint import output_fingerprint, SEARCH, WINDOWS, FULL, Checkpoints, run_fingerprint, search_fingerprint, windows_fingerprint
-from ..core.config import KB, WINDOW_EXT, GatorConfig, strip_ext
+from ..core.config import KB, NEIGHBORHOOD_MAX, WINDOW_EXT, GatorConfig, strip_ext
 from .dedup import DedupResult, Deduplicator
 from ..core.exceptions import GatorError
 from ..data.fileio import FastaDB, FastaDBWriter, create_directory, find_databases, remove_files
@@ -22,6 +22,7 @@ from ..output.report import safe_write, gator_parameters_text, gator_results_tex
 from ..core.models import Hit, WindowSet
 from ..search.overlaps import Overlap, QueryOverlapChecker
 from ..search.queries import QuerySet
+from ..search.antismash import AntismashRules, rule_refs
 from ..search.rules import Rule, rule_names
 from ..output.tables import TableWriter
 from ..search.tools import Diamond, check_binaries
@@ -433,7 +434,17 @@ class GatorPipeline:
             return
         self.load_hmms()
         lib, role = self.library, self.hmm_roles
-        hits = CustomHmmSearch(cfg).run(lib, cfg.required_hmms + cfg.optional_hmms, self.dmnd_db, db=self.db)
+        extra = {}
+        asm = self.antismash
+        if asm is not None:                          # antiSMASH's bit-score cutoffs and equivalence groups
+            mine = {n for n, src in lib.source.items() if src == asm.hmm_file}
+            helpers = HmmLibrary()
+            related = asm.related(mine)
+            if related:
+                helpers.add_file(asm.hmm_file, with_aliases=False, wanted=related)
+            extra = {"trusted_files": {asm.hmm_file}, "equivalence": asm.equivalence_groups,
+                     "helpers": list(helpers.hmms.values())}
+        hits = CustomHmmSearch(cfg).run(lib, cfg.required_hmms + cfg.optional_hmms, self.dmnd_db, db=self.db, **extra)
         shown = 20                                   # a big library (e.g. all of Pfam) would log one line per profile
         for i, name in enumerate(lib.hmms):
             self.queries.set_hmm_hits(name, hits.get(name, {}))
@@ -449,15 +460,27 @@ class GatorPipeline:
         q, cfg = self.queries, self.cfg
         if not cfg.rule:
             return Rule.all_of(p.header for p in q.of_type("req"))
-        rule = Rule.parse(cfg.rule, self._known_names())
+        rule = Rule.parse(cfg.rule, self._known_names(), rules=self.antismash)
         both = rule.terms & self._optional_names()
         if both:
             raise GatorError(f"{', '.join(sorted(both))} named in both -rule and -ro: a query is either part of the rule or optional")
         return rule
 
     def _wanted_names(self) -> Set[str]:
-        """Names (as written) of everything rule mode searches: the rule's names plus the -ro ones."""
-        return rule_names(self.cfg.rule) | set(self.cfg.rule_optional)
+        """Names (as written) of everything rule mode searches: the rule's names (an @rule: its profiles) plus the -ro ones."""
+        names = {n for n in rule_names(self.cfg.rule) if not n.startswith("@")}
+        if self.antismash is not None:
+            names |= self.antismash.profiles(rule_refs(self.cfg.rule))
+        return names | set(self.cfg.rule_optional)
+
+    @property
+    def antismash(self):
+        """The antiSMASH rules (search/antismash.py) when -rule names @rules, else None."""
+        if not getattr(self.cfg, "antismash_rules", ""):
+            return None
+        if getattr(self, "_antismash", None) is None:
+            self._antismash = AntismashRules(self.cfg.antismash_rules)
+        return self._antismash
 
     def _optional_names(self) -> Set[str]:
         """Canonical names of the -ro queries (error for unknown names or names already in the rule)."""
@@ -487,6 +510,9 @@ class GatorPipeline:
             return
         self.rule = self.resolve_rule()
         log.info("Window rule: %s", self.rule.pretty(width=100, indent="    "))
+        for name, sub in self.rule.subrules.items():
+            log.info("  @%s (antiSMASH %s, %s): within %g kb: %s", name, self.antismash.version,
+                     self.antismash.get(name).strictness, sub[2] / KB, Rule(sub[3]).pretty(width=100, indent="      "))
         self.queries.apply_rule(set(self.rule.terms))
         rule_mode = bool(self.cfg.rule)
         log.info("Query features and roles:\n%s", "\n".join(self.queries.roles_lines(rule_mode)))
@@ -622,8 +648,14 @@ class GatorPipeline:
         from ..output.plotting import FigureMaker    # imported lazily: heavy plotting stack
 
         several = len(self.final_windows) != 1 and len(d.unique_windows) != 1
+        neighborhoods = several and not cfg.no_neighborhood_figs
+        if neighborhoods and len(d.unique_windows) > NEIGHBORHOOD_MAX:
+            neighborhoods = False
+            log.info("Neighborhood figures: skipped, %d unique windows (more than %d). Make them for the windows you want "
+                     "with gator-gc-neighborhoods %s --focal -w window_12 F1 ... (or -w all)", len(d.unique_windows),
+                     NEIGHBORHOOD_MAX, cfg.output_dir)
         ranked = scores = None
-        if several and not cfg.no_neighborhood_figs:
+        if neighborhoods:
             ranked, scores = self.tables.read_concatenated()
             everyone = sorted(w for w in d.unique_windows if w in self.windows.info)
             for focal in everyone:           # every figure shows ALL unique windows; those sharing nothing with the focal go last
@@ -633,7 +665,7 @@ class GatorPipeline:
                 scores.setdefault(focal, {}).update({w: 0.0 for w in everyone if w not in seen})
         fm = FigureMaker(cfg, self.windows, d.conservation, d.links, d.hits, ranked, scores, db_path=self.db.path)
         fm.render_all(d.unique_windows, heatmap=several, conservation=not cfg.no_conservation_figs,
-                      neighborhoods=several and not cfg.no_neighborhood_figs)
+                      neighborhoods=neighborhoods)
 
 
     def make_network(self) -> None:

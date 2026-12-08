@@ -83,16 +83,16 @@ def run_network(results_dir: str, cutoffs: Sequence[float] = DEFAULT_CUTOFFS, si
                       os.path.join(out_dir, f"network_{c:g}.graphml"))
         write_cyjs(d_net, c, d_labels[c], d_fams[c], colors[c], d_pos, meta_cols, os.path.join(out_dir, f"network_{c:g}.cyjs"))
     write_cytoscape_style(os.path.join(out_dir, "gator_gc_style.xml"))
+    # every window links to where its neighborhood figure is (or will be: -nn, or more than 1,000 unique windows, and
+    # gator-gc-neighborhoods --focal later), so figures made after the run open without rebuilding the page
     figures = os.path.join(results_dir, "gator_neighborhoods_plots")
-    links = {}
-    if os.path.isdir(figures):
-        have = set(os.listdir(figures))
-        for w in d_net.windows:
-            if f"{w}_neighborhoods.html" in have:
-                links[w] = os.path.relpath(os.path.join(figures, f"{w}_neighborhoods.html"), out_dir)
+    have = set(os.listdir(figures)) if os.path.isdir(figures) else set()
+    links = {} if view_note else {
+        w: (os.path.relpath(os.path.join(figures, f"{w}_neighborhoods.html"), out_dir), f"{w}_neighborhoods.html" in have)
+        for w in d_net.windows}
     title = f"GATOR-GC network: {os.path.basename(os.path.abspath(results_dir))}"
     write_html(d_net, cutoffs, d_labels, d_fams, colors, d_pos, meta_cols, os.path.join(out_dir, "network.html"), title,
-               links, bench_rows, best, d_packed, view_note)
+               links, bench_rows, best, d_packed, view_note, results_dir=results_dir)
     summary = {"windows": net.n, "out_dir": out_dir, "best": best, "pairs": len(net.sim), "exact_from": net.exact_from,
                "approx_windows": net.approx_windows, "view": view_note,
                "families": {c: sum(1 for f in fams[c] if len(f.members) > 1) for c in cutoffs},

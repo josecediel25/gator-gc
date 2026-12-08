@@ -24,7 +24,7 @@ from typing import Dict, List, Optional, Set
 import numpy as np
 from scipy import sparse
 
-from ..core.config import GENOME_SEP, GatorConfig, strip_ext
+from ..core.config import GENOME_SEP, NEIGHBORHOOD_MAX, GatorConfig, strip_ext
 from ..core.log import Progress
 from ..core.models import WindowSet
 from ..data.fileio import FastaDB, remove_files
@@ -261,7 +261,7 @@ class FamilyScoring:
             res.conservation_unique[stems[p]], res.conservation_weighted[stems[p]] = uniq, wtd
             res.conservation_n[stems[p]] = (n_u, n_all)
         res.conservation = res.conservation_unique if cfg.conservation_plot == "unique" else res.conservation_weighted
-        if cfg.no_neighborhood_figs or len(reps) < 2:
+        if cfg.no_neighborhood_figs or len(reps) < 2 or len(reps) > NEIGHBORHOOD_MAX:
             return
         from ..search.homology import AllVsAllParser
         from .estimate import _dbsize

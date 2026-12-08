@@ -12,18 +12,19 @@ from typing import Dict, List, Set
 
 import numpy as np
 
-from ..core.config import WINDOW_EXT, GatorConfig, strip_ext
+from ..core.config import NEIGHBORHOOD_MAX, WINDOW_EXT, GatorConfig, strip_ext
 from ..data.fileio import FastaDB, remove_files
 from ..search.window_proteins import WindowProteins
 from ..search.homology import AllVsAllParser, HomologyResult
 from ..core.log import Progress
-from ..core.models import Homology, PresenceAbsence, WindowSet
+from ..core.models import PresenceAbsence, WindowSet
 from ..analysis.scoring import FocalScorer, above_baseline, conservation_measures, shared_query_baseline
 from ..output.tables import TableWriter
 from ..search.tools import Diamond
 
 log = logging.getLogger(__name__)
 
+LINK_CHUNK = 200                 # unique windows per DIAMOND call of the figure-link search (bounds its memory)
 REBUILD_FRACTION = 0.25          # rebuild the DIAMOND database once this share of its windows has been removed
 
 
@@ -35,8 +36,8 @@ class DedupResult:
     conservation_weighted: Dict[str, Dict[str, float]] = field(default_factory=dict)  # focal -> locus -> share of all windows
     conservation_n: Dict[str, tuple] = field(default_factory=dict)                 # focal -> (unique windows, all windows) compared
     query_loci: Set[str] = field(default_factory=set)                              # loci whose conservation counts query/HMM hits
-    links: Dict[str, Dict[str, List[Homology]]] = field(default_factory=dict)
-    hits: Dict[str, Set[str]] = field(default_factory=dict)
+    links: object = None                       # figure links: a LinkStore on disk (or dicts, from family scoring)
+    hits: Dict[str, Set[str]] = field(default_factory=dict)      # with dict links only (the LinkStore holds its hits)
     scoring: str = "exact"                                                         # exact (1.x) | families
     full: bool = False                                                             # families: all scores and figures too
 
@@ -56,6 +57,7 @@ class _State:
     finished: bool = False
     bar: object = None                                           # progress bar (windows resolved)
     marks: object = None                                         # all-vs-all presence pairs, reused for conservation
+    dbsize: int = 0                                              # residues of all windows: --dbsize of every search
     result: DedupResult = field(default_factory=DedupResult)
 
 
@@ -182,7 +184,29 @@ class Deduplicator:
                 st.dup_to_focal[dup] = st.dup_to_focal[stand_in]
         st.result.unique_windows = self.tables.write_unique_comp(st.dup_to_focal, st.reassigned)
         self._conservation(st)
+        self._figure_links(st)
         return st.result
+
+    def _figure_links(self, st: _State) -> None:
+        """The alignments the neighborhood figures draw: unique windows against each other only, LINK_CHUNK query windows
+        per DIAMOND call, each chunk written to a LinkStore in tmp/ and dropped, so memory stays that of one chunk."""
+        from ..data.linkstore import LinkWriter
+        unique = sorted({w for m in (st.dup_to_focal, st.reassigned) for w in m.values()})
+        if not self.parser.collect_links or len(unique) < 2 or len(unique) > NEIGHBORHOOD_MAX:
+            return                                   # above NEIGHBORHOOD_MAX no neighborhood figures are drawn
+        path = os.path.join(self.cfg.tmp_dir, "figure_links.sqlite")
+        dmnd, recs, dbsize, faa = self._distinct_db(unique, "unique_windows")
+        writer = LinkWriter(path)
+        with Progress("Figure links", len(unique), "unique windows") as bar:
+            for k in range(0, len(unique), LINK_CHUNK):
+                chunk = unique[k:k + LINK_CHUNK]
+                _, hom = self._distinct_search(chunk, dmnd, recs, st.dbsize or dbsize, f"unique_links_{k // LINK_CHUNK}",
+                                               links=True)
+                writer.add(hom.links, hom.hits)
+                bar.update(len(chunk))
+        st.result.links, st.result.hits = writer.close(), {}
+        remove_files([faa, dmnd])
+        log.info("Figure links of %d unique windows: %.1f MB on disk (%s)", len(unique), os.path.getsize(path) / 1e6, path)
 
     def _conservation(self, st: _State) -> None:
         """Conservation of each unique window's loci among the UNIQUE windows (each counted once) and weighted by the
@@ -320,6 +344,7 @@ class Deduplicator:
         cfg = self.cfg
         current = set(db.index)                     # windows in the current DIAMOND database
         dmnd, subject, dbsize, faa = self._distinct_db(current, "allvall")
+        st.dbsize = st.dbsize or dbsize
         absent: Set[str] = set()                    # removed windows that are physically missing from the current database
         temp: List[str] = [faa, dmnd]
         batch_no, size = 0, max(1, cfg.dedup_batch)
@@ -330,7 +355,8 @@ class Deduplicator:
             present = [w for w in batch if w in db]
             st.no_proteins += len(batch) - len(present)
             if present:
-                marks, hom = self._distinct_search(present, dmnd, subject, dbsize, f"focal_batch_{batch_no}")
+                # presence only: the figures' links are searched once, among the unique windows (_figure_links)
+                marks, hom = self._distinct_search(present, dmnd, subject, dbsize, f"focal_batch_{batch_no}", links=False)
                 for rep in present:
                     if rep in st.removed:           # resolved by an earlier focal of this batch: never a focal itself
                         continue
@@ -341,8 +367,6 @@ class Deduplicator:
                     if pa is not None:
                         self._mask(pa, hom, focal, st)
                         self._record(pa, st)
-                        st.result.links.update({focal: hom.links[focal]} if focal in hom.links else {})
-                        st.result.hits.update({l: hom.hits[l] for l in self.windows.info[focal].loci if l in hom.hits})
                     self._finish_focal(rep, st)
                     if st.finished:
                         break
@@ -363,6 +387,7 @@ class Deduplicator:
     def _all_vs_all(self, st: _State, remaining: List[str], db: FastaDB) -> None:
         log.info("All-vs-all deduplication: one DIAMOND run over %d windows", len(db.index))
         dmnd, recs, dbsize, faa = self._distinct_db(set(db.index), "allvall")
+        st.dbsize = dbsize
         marks = st.marks = self._distinct_search(set(db.index), dmnd, recs, dbsize, "allvall_full", query_faa=faa,
                                                  links=False)[0]
         remove_files([faa, dmnd])
@@ -381,10 +406,3 @@ class Deduplicator:
                 self._record(pa, st)
             self._finish_focal(rep, st)
 
-        unique = {w for m in (st.dup_to_focal, st.reassigned) for w in m.values()}
-        if self.parser.collect_links and len(unique) > 1:        # alignments for the neighborhood figures: unique windows only
-            small_dmnd, recs, dbsize, faa = self._distinct_db(unique, "unique_windows")
-            _, hom = self._distinct_search(unique, small_dmnd, recs, dbsize, "unique_windows_q", query_faa=faa, links=True)
-            st.result.links.update(hom.links)
-            st.result.hits.update(hom.hits)
-            remove_files([faa, small_dmnd])

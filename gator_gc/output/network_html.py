@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import json
-from typing import Dict, List, Optional
+import os
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -31,9 +32,11 @@ def family_colors(fams: List[Family]) -> List[str]:
 
 def write_html(net: Network, cutoffs: List[float], labels: Dict[float, np.ndarray], fams: Dict[float, List[Family]],
                colors: Dict[float, List[str]], pos: np.ndarray, meta_cols: List[str], path: str, title: str,
-               figure_links: Optional[Dict[str, str]] = None, bench: Optional[List[Dict]] = None,
-               best: Optional[float] = None, packed: Optional[np.ndarray] = None, view: Optional[Dict] = None) -> None:
-    """The interactive page. ``view``: set when every node is a family of a big run (see reduced_view)."""
+               figure_links: Optional[Dict[str, Tuple[str, bool]]] = None, bench: Optional[List[Dict]] = None,
+               best: Optional[float] = None, packed: Optional[np.ndarray] = None, view: Optional[Dict] = None,
+               results_dir: Optional[str] = None) -> None:
+    """The interactive page. ``view``: set when every node is a family of a big run (see reduced_view).
+    ``figure_links``: window -> (path of its neighborhood figure, whether it existed when the page was written)."""
     low = min(cutoffs)
     e = _page_edges(net, low)
     if net.alt_sim is not None and len(net.alt_sim) == len(net.sim):    # both scores of every link
@@ -50,7 +53,8 @@ def write_html(net: Network, cutoffs: List[float], labels: Dict[float, np.ndarra
                       "px": round(float((packed if packed is not None else pos)[i, 0]), 4),
                       "py": round(float((packed if packed is not None else pos)[i, 1]), 4),
                       "f": [int(labels[c][i]) for c in cutoffs],
-                      "l": (figure_links or {}).get(w, "")})
+                      "l": (figure_links or {}).get(w, ("", False))[0],
+                      "lm": 1 if (figure_links or {}).get(w, ("", False))[1] else 0})
     data = {
         "title": title, "cutoffs": cutoffs, "start": cutoffs.index(best) if best in cutoffs else len(cutoffs) // 2,
         "nodes": nodes, "edges": edges, "meta": meta_cols,
@@ -59,6 +63,7 @@ def write_html(net: Network, cutoffs: List[float], labels: Dict[float, np.ndarra
         "fams": [[{"label": f.label, "size": f.unique_windows or len(f.members), "all": f.windows_with_copies, "core": f.core,
                    "var": f.variable, "rep": int(f.representative), "mean": f.mean_similarity} for f in fams[c]] for c in cutoffs],
         "colors": [colors[c] for c in cutoffs],
+        "results": os.path.abspath(results_dir or os.path.dirname(os.path.dirname(os.path.abspath(path)))),
         "grouped": net.grouped_cutoff, "scoring": net.scoring, "linkage": net.linkage, "baseline": net.baseline, "alt": net.alt_name, "run": title.split(": ", 1)[-1],
         "bench": bench or [],
     }
@@ -114,7 +119,7 @@ select,input[type=text]{width:100%;padding:4px 6px;border:1px solid #bbb;border-
 #panel{position:absolute;right:12px;top:12px;width:360px;max-height:calc(100% - 24px);overflow:auto;background:#fff;border:1px solid #ccc;border-radius:6px;box-shadow:0 2px 12px #0002;padding:10px 12px;display:none;z-index:4}
 #panel h2{font-size:14px;margin:0 0 6px;word-break:break-all}#panel table{border-collapse:collapse;width:100%}#panel td{padding:2px 4px;vertical-align:top;border-top:1px solid #eee}
 #panel td.k{color:#666;white-space:nowrap}#panel .x{float:right;cursor:pointer;color:#888;font-size:16px;line-height:1}
-#panel a{color:#1a5fb4}
+#panel a{color:#1a5fb4}#panel .hint{color:#666;font-size:11px}#panel .hint code{display:block;margin-top:2px;padding:3px 4px;background:#f4f4f4;border-radius:3px;word-break:break-all;user-select:all}
 #stats{position:absolute;left:12px;bottom:10px;color:#666;font-size:12px;background:#fffc;padding:2px 6px;border-radius:4px}
 #bench{font-size:12px}#bench table{border-collapse:collapse}#bench td,#bench th{padding:1px 6px;text-align:right}#bench tr.best{font-weight:700}
  .sty{display:flex;align-items:center;gap:6px;margin:3px 0} .sty span{width:92px;font-size:12px;color:#444}
@@ -168,9 +173,36 @@ E.forEach(([i, j, w, x]) => { nbr[i].push([j, w, x]); nbr[j].push([i, w, x]); })
 nbr.forEach(l => l.sort((a, b) => b[1] - a[1]));
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const fam = i => N[i].f[cut], famInfo = f => D.fams[cut][f];
-const radius = i => { const k = +document.getElementById("nodeS").value, c = N[i].c;
+const radOf = c => { const k = +document.getElementById("nodeS").value;      // c = windows behind a node
   if (document.getElementById("sizeBy").value === "same") return 6 * k;
   return k * (4 + 2.2 * Math.sqrt(Math.min(c, 100)) + (c > 100 ? 3 * Math.log(c / 100) : 0)); };   // big groups grow slowly
+const radius = i => radOf(N[i].c);
+// node-size legend (top right, also in PNG/SVG): circles for 1, 10, 100, ... windows up to the largest node
+function sizeLegend() {
+  if (document.getElementById("sizeBy").value !== "grouped" || !N.length) return;
+  const max = N.reduce((m, n) => Math.max(m, n.c), 1);
+  const vals = [1, 10, 100, 1000, 10000, 100000].filter(v => v < max * 0.6);
+  if (vals[vals.length - 1] !== max) vals.push(max);
+  ctx.font = "11px sans-serif";
+  const rs = vals.map(radOf), gap = 12, pad = 10;
+  const cols = vals.map((v, j) => Math.max(2 * rs[j], ctx.measureText(v.toLocaleString()).width));
+  const w = Math.max(cols.reduce((a, b) => a + b, 0) + gap * (vals.length - 1), ctx.measureText("windows per node").width) + 2 * pad;
+  const h = 2 * Math.max(...rs) + 44, x0 = W - w - 10, y0 = 10;
+  ctx.globalAlpha = 1; ctx.fillStyle = "#ffffffe8"; ctx.strokeStyle = "#ccc"; ctx.lineWidth = 1;
+  ctx.fillRect(x0, y0, w, h);
+  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x0 + w, y0); ctx.lineTo(x0 + w, y0 + h); ctx.lineTo(x0, y0 + h); ctx.closePath(); ctx.stroke();
+  ctx.fillStyle = "#333"; ctx.fillText("windows per node", x0 + pad, y0 + 15);
+  const base = y0 + 22 + 2 * Math.max(...rs);                 // circles sit on one line
+  let x = x0 + pad;
+  vals.forEach((v, j) => {
+    const cx = x + cols[j] / 2;
+    ctx.beginPath(); ctx.arc(cx, base - rs[j], rs[j], 0, 2 * Math.PI);
+    ctx.fillStyle = "#c4c4c4"; ctx.fill(); ctx.strokeStyle = "#666"; ctx.stroke();
+    const t = v.toLocaleString();                            // centred by width: the SVG export has no textAlign
+    ctx.fillStyle = "#333"; ctx.fillText(t, cx - ctx.measureText(t).width / 2, base + 14);
+    x += cols[j] + gap;
+  });
+}
 const UNIT = D.view ? "windows in this group" : "grouped windows";
 const GROUPED = `Grouped (GFS \u2265 ${(+D.grouped || 1).toFixed(2).replace(/0$/, "")})`;
 const CAT = ["#4e79a7","#f28e2b","#59a14f","#e15759","#76b7b2","#edc948","#b07aa1","#ff9da7","#9c755f","#1f77b4","#2ca02c","#d62728","#9467bd","#8c564b","#e377c2","#17becf","#bcbd22","#aec7e8","#ffbb78","#98df8a"];
@@ -300,6 +332,7 @@ function draw() {
       ctx.fillStyle = D.colors[cut][f] === "#c4c4c4" ? "#555" : D.colors[cut][f]; ctx.fillText(t, x - tw / 2, y - 10);
     }
   }
+  sizeLegend();
   const nf = D.fams[cut].filter(f => f.size > 1).length, ns = D.fams[cut].filter(f => f.size === 1).length;
   const V = D.view, cut_e = (D.edges_shown < D.edges_all ? ` · strongest ${D.edges_shown} of ${D.edges_all} links drawn` : "")
     + (D.scoring === "families" ? " · protein-family scoring: each window's best neighbours only" : "");
@@ -444,7 +477,9 @@ function showTip(i, mx, my) {
 }
 function openPanel(i) {
   selNode = i; selFam = null; const n = N[i];
-  panel.innerHTML = `<span class="x" title="close">×</span><h2>${esc(n.n)}</h2>` + (n.l ? `<p><a href="${esc(n.l)}" target="_blank">Open its neighborhood figure ↗</a></p>` : "") +
+  const fig = !n.l ? "" : `<p><a href="${esc(n.l)}" target="_blank">Open its neighborhood figure ↗</a>` + (n.lm ? "" :
+    `<br><span class="hint">Not made by the run. Make it with:<br><code>gator-gc-neighborhoods ${esc(D.results)} --focal -w ${esc(n.n.split("--")[0])}</code></span>`) + "</p>";
+  panel.innerHTML = `<span class="x" title="close">×</span><h2>${esc(n.n)}</h2>` + fig +
     "<table>" + describe(i, true).map(([k, v]) => `<tr><td class="k">${k}</td><td>${v}</td></tr>`).join("") + "</table>";
   panel.style.display = "block";
   panel.querySelector(".x").onclick = () => { selNode = null; panel.style.display = "none"; draw(); };
