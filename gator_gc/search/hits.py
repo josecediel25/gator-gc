@@ -130,10 +130,10 @@ class WindowFinder:
     def find(self, req_hits_by_contig: Dict[str, List[Hit]]) -> List[List[Hit]]:
         windows: List[List[Hit]] = []
         self._dropped: Counter = Counter()           # feature set -> hit runs dropped by the rule (one summary line)
-        # With @rules, hits of names the rule only wants absent (e.g. Pkinase in cds(LANC_like and not Pkinase)) do not
-        # link hits or stretch a window, as in antiSMASH (they never start or extend a cluster): runs are built from the
-        # other hits, and these are only looked up within -rd of a run to check the rule. Plain rules chain every hit.
-        absent_only = self.rule.terms - self.rule.positive_terms if self.rule.has_sub else frozenset()
+        # Hits of names the rule only wants absent (e.g. Pkinase in cds(LANC_like and not Pkinase)) do not link hits or
+        # stretch a window (as in antiSMASH, they never start or extend a cluster): runs are built from the other hits,
+        # and these are only looked up within -rd of a run to check the rule (so 'not c' still rejects a c within -rd).
+        absent_only = self.rule.terms - self.rule.positive_terms
         for hits in req_hits_by_contig.values():
             hits.sort(key=attrgetter("start_position"))
             others = [h for h in hits if h.query_protein in absent_only]

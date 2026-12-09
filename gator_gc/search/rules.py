@@ -267,6 +267,79 @@ def _positive_terms(n: Node) -> Set[str]:
     return set().union(set(), *(_positive_terms(c) for c in _children(n)))
 
 
+def cds_clauses(rule: "Rule") -> List[str]:
+    """Every cds(...) of the rule (inside @rules too), written out: figures label a gene with the one it satisfies."""
+    out: List[str] = []
+
+    def walk(n: Node) -> None:
+        if n[0] == "CDS":
+            text = _render(n)
+            if text not in out:
+                out.append(text)
+            return
+        for c in _children(n):
+            walk(c)
+    walk(rule.node)
+    return out
+
+
+def restricted_names(rule: "Rule") -> List[str]:
+    """Names whose hit alone does not make a gene part of the cluster: used only inside cds(...) or only under not().
+    A gene counts for them only when it satisfies one of the cds(...) parts (see GeneRoles)."""
+    free: Set[str] = set()
+
+    def walk(n: Node, in_cds: bool, negated: bool) -> None:
+        k = n[0]
+        if k == "T":
+            if not in_cds and not negated:
+                free.add(n[1])
+            return
+        for c in _children(n):
+            walk(c, in_cds or k == "CDS", negated != (k == "NOT"))
+    walk(rule.node, False, False)
+    return sorted(rule.terms - free)
+
+
+class GeneRoles:
+    """Which of a gene's query hits make it part of the cluster (a 'query gene': it centres a focal-score weight and its
+    conservation counts query hits). Names used freely in the rule always count; names used only inside cds(...) count
+    when the gene satisfies that cds(...) part; names only under not() never count. Without rule information (runs from
+    older versions) every hit counts, as before."""
+
+    def __init__(self, restricted=(), clauses=()) -> None:
+        self.restricted = set(restricted)
+        self.clauses = []
+        for text in clauses:
+            try:
+                inner = Rule.parse(text).node[1]
+            except RuleSyntaxError:
+                continue
+            self.clauses.append((text, inner, _positive_terms(inner), _terms(inner)))
+
+    @classmethod
+    def of(cls, cfg) -> "GeneRoles":
+        return cls(getattr(cfg, "restricted_queries", None) or (), getattr(cfg, "cds_clauses", None) or ())
+
+    def satisfied(self, names: Set[str]) -> List[str]:
+        return [text for text, inner, _, _ in self.clauses if _eval(inner, names, [names], [(0, 0)])]
+
+    def failed(self, names: Set[str]) -> List[str]:
+        """cds(...) parts this gene has hits for but does not satisfy."""
+        return [text for text, inner, positive, _ in self.clauses if names & positive and not _eval(inner, names, [names], [(0, 0)])]
+
+    def counts(self, names: Set[str]) -> Set[str]:
+        out = set(names) - self.restricted
+        for text, inner, positive, _ in self.clauses:
+            if names & positive and _eval(inner, names, [names], [(0, 0)]):
+                out |= names & positive
+        return out
+
+
+def absent_names(rule: "Rule") -> List[str]:
+    """Names the rule only wants absent (they appear only under not()): their hits are checked, never needed."""
+    return sorted(rule.terms - _positive_terms(rule.node))
+
+
 def _terms(n: Node) -> Set[str]:
     return {n[1]} if n[0] == "T" else set().union(set(), *(_terms(c) for c in _children(n)))
 
@@ -305,8 +378,8 @@ def _render(n: Node) -> str:
     different operator. The result re-parses to the same rule."""
     if n[0] == "T":
         return _name(n[1])
-    if n[0] == "NOT":
-        return f"not({_render(n[1])})"
+    if n[0] == "NOT":                                  # 'not b' for one name, 'not(b or c)' otherwise
+        return f"not {_render(n[1])}" if n[1][0] in ("T", "SUB") else f"not({_render(n[1])})"
     if n[0] == "CDS":
         return f"cds({_render(n[1])})"
     if n[0] == "MIN":

@@ -63,6 +63,8 @@ class FigureMaker:
                         "tracks; rerun the deduplication to get them", getattr(self.store, "path", "?"))
             self.store = DictLinks()
         self.ranked, self.scores = ranked or {}, scores or {}
+        from ..search.rules import GeneRoles
+        self.roles = GeneRoles.of(cfg)               # which hits make a gene part of the cluster (and its cds() part)
         # locus -> conservation, first window wins (same as the old next(...) scan, but O(1) lookup)
         self.opacity: Dict[str, float] = {}
         for per_locus in conservation.values():
@@ -70,7 +72,7 @@ class FigureMaker:
                 self.opacity.setdefault(locus, v)
         self.hit_stats = self._read_hit_stats(cfg.hits_tsv, {c.locus for i in windows.info.values() for c in i.cds})
 
-    _HIT_COLS = ("query_protein", "identity_pct", "query_cover_pct", "evalue")
+    _HIT_COLS = ("query_protein", "query_type", "identity_pct", "query_cover_pct", "evalue")
 
     @classmethod
     def _read_hit_stats(cls, path: str, loci: Optional[Set[str]] = None) -> Dict[str, List[Dict[str, str]]]:
@@ -262,8 +264,10 @@ class FigureMaker:
     _HYPO = re.compile(r"(hypo)(thetical)", re.IGNORECASE)
 
     @classmethod
-    def _label(cls, c: CDSMeta) -> str:
-        if c.gator_hit:
+    def _label(cls, c: CDSMeta, what: Optional[str] = None) -> str:
+        if what:                                           # e.g. 'a | cds(a xor b)': the hit and the rule part it meets
+            text = f"[{c.gator_query}:{what}] {c.product}"
+        elif c.gator_hit:
             text = f"[{c.gator_query}:{c.gator_hit}] {c.product}"
         else:
             kind = "gator_nrps_pks" if c.gator_nrps and c.gator_pks else "gator_nrps" if c.gator_nrps else "gator_pks"
@@ -273,7 +277,51 @@ class FigureMaker:
         # the same on screen and in the SVG but no longer matches.
         return cls._HYPO.sub("\\1\u200b\\2", text)
 
-    _ROLE = {"req": "required", "opt": "optional"}
+    _ROLE = {"req": "required", "opt": "optional", "not": "neighbor"}
+
+    @staticmethod
+    def _names(c: CDSMeta) -> Set[str]:
+        return {n.strip() for n in str(c.gator_hit).split(",") if n.strip()} if c.gator_hit else set()
+
+    def _clause(self, c: CDSMeta) -> Optional[str]:
+        """The rule's cds(...) parts this gene satisfies on its own (e.g. 'cds(a xor b)'), '; '-joined."""
+        return "; ".join(self.roles.satisfied(self._names(c))) or None
+
+    def _role(self, c: CDSMeta) -> Optional[str]:
+        """'req' when a rule query hit makes the gene part of the cluster; else 'opt' when an optional query (-ro/-op)
+        hits it; else 'not' (shown as a neighbour) when its only hits are rule names that do not count here: not()
+        names (Pkinase in cds(LANC_like and not Pkinase)) or a failed cds(...) part (a and b under cds(a xor b))."""
+        if c.gator_query not in ("req", "opt") or not c.gator_hit:
+            return c.gator_query
+        names = self._names(c)
+        kinds = {r.get("query_protein"): r.get("query_type") for r in self.hit_stats.get(c.locus, ())}
+        if not kinds:                                      # no per-hit roles (older tables): the gene's stored role
+            return c.gator_query if self.roles.counts(names) else "not"
+        req = {n for n in names if kinds.get(n, c.gator_query) == "req"}
+        if self.roles.counts(req):
+            return "req"
+        return "opt" if any(kinds.get(n) == "opt" for n in names) else "not"
+
+    def _why_not(self, c: CDSMeta) -> str:
+        """Why a gene with rule hits is a neighbour: the cds(...) part it fails, or the not() names it has."""
+        failed = self.roles.failed(self._names(c))
+        return ("fails " + "; ".join(failed)) if failed else \
+            "only " + ", ".join(f"not {n}" for n in sorted(self._names(c))) + " (must be absent)"
+
+    def _label_for(self, c: CDSMeta) -> str:
+        """Label of a query gene: its role, the hits that count, then the cds(...) part they meet: '[req:a | cds(a xor b)]';
+        an optional gene: '[opt:x]'."""
+        names = self._names(c)
+        role = self._role(c)
+        if not names:
+            return self._label(c)
+        kinds = {r.get("query_protein"): r.get("query_type") for r in self.hit_stats.get(c.locus, ())}
+        if role == "opt":
+            shown = sorted(n for n in names if kinds.get(n) == "opt") or sorted(names)
+            return self._label(c._replace(gator_query="opt"), ", ".join(shown))
+        counted = sorted(self.roles.counts({n for n in names if kinds.get(n, "req") == "req"})) or sorted(names)
+        clause = self._clause(c)
+        return self._label(c._replace(gator_query="req"), ", ".join(counted) + (f" | {clause}" if clause else ""))
 
     @staticmethod
     def _tag(c: CDSMeta) -> str:
@@ -306,11 +354,17 @@ class FigureMaker:
     def _tooltip(self, c: CDSMeta) -> Dict[str, str]:
         """Extra rows for the hover tip of the interactive HTML. Locus tag, product, position and strand are NOT
         repeated here: the viewer already shows them from the feature's qualifiers (protein_id, product, location)."""
-        tip = {"Role": self._ROLE.get(c.gator_query, "neighbor")}
+        role = self._role(c)
+        tip = {"Role": self._ROLE.get(role, "neighbor")}
         rows = self.hit_stats.get(c.locus, [])
         names = sorted({r["query_protein"] for r in rows if r.get("query_protein")}) or ([str(c.gator_hit)] if c.gator_hit else [])
         if names:
             tip["Query"] = ", ".join(names)
+        clause = self._clause(c)
+        if role == "not":
+            tip["Rule part"] = self._why_not(c)
+        elif clause:
+            tip["Rule part"] = clause
         tip.update(self._per_query_stats(rows, names))
         if c.gator_nrps or c.gator_pks:
             tip["NRPS/PKS"] = "/".join(k for k, f in (("NRPS", c.gator_nrps), ("PKS", c.gator_pks)) if f)
@@ -353,10 +407,11 @@ class FigureMaker:
         fallback, failed, example = 0, 0, ""
         for c in cds:
             opacity = self.opacity.get(c.locus, 0)
-            if c.gator_query == "req":
-                color, label = "#7570B3", (self._label(c) if is_focal else "")
-            elif c.gator_query == "opt":
-                color, label = self._blend("#C87137", opacity), (self._label(c) if is_focal else "")
+            role = self._role(c)
+            if role == "req":
+                color, label = "#7570B3", (self._label_for(c) if is_focal else "")
+            elif role == "opt":
+                color, label = self._blend("#C87137", opacity), (self._label_for(c) if is_focal else "")
             else:
                 color, label = self._blend("#008423", opacity), ""
             edge = "red" if c.contig_edge else "black"
@@ -535,6 +590,7 @@ function setup(t){
 try{
 t.addColumn(col("Query","query",Object.assign({minWidth:110},list())),true,"location");
 t.addColumn(col("Role","role",Object.assign({minWidth:150},list())),true,"location");
+t.addColumn(col("Rule part","rule part",Object.assign({minWidth:150},list())),true,"location");
 [["Contig edge","contig edge",{minWidth:110}],["Conservation",CONS,{}],["NRPS/PKS","NRPS/PKS",list()],
  ["E-value","E-value",{sorter:"number"}],["Query cover (%)","query cover %",{sorter:"number"}],
  ["Identity (%)","identity %",{sorter:"number"}]].forEach(function(c){t.addColumn(col(c[0],c[1],c[2]),false,"product")});

@@ -233,7 +233,31 @@ def test_tooltips_and_features_table_show_query_role_and_hit_statistics():
             ("DUF4135, LANC_like", "-; -", "99.73; 95.1", "1.26e-53; 3.4e-40")
         t3 = fm._tooltip(cds("L3|_|g.gbk", None, None, edge=True))
         assert t3["Role"] == "neighbor" and "Query" not in t3 and t3["Contig edge"].startswith("yes")
-
+        # which hits make a gene part of the cluster (GeneRoles): not() names never, cds() names only in a passing gene
+        from gator_gc.search.rules import GeneRoles
+        fm.roles = GeneRoles(["Pkinase", "YcaO", "a", "b", "LANC_like", "DUF4135"],
+                             ["cds(LANC_like and not Pkinase)", "cds(a xor b)", "cds(DUF4135 or LANC_like)"])
+        lone = fm._tooltip(cds("L3|_|g.gbk", "req", "Pkinase"))
+        assert lone["Role"] == "neighbor" and lone["Rule part"] == "only not Pkinase (must be absent)"
+        assert fm._role(cds("L3|_|g.gbk", "req", "Pkinase, YcaO")) == "not"
+        assert fm._role(cds("L4|_|g.gbk", "req", "DUF4135, LANC_like")) == "req"
+        assert fm._clause(cds("L4|_|g.gbk", "req", "DUF4135, LANC_like")) == \
+            "cds(LANC_like and not Pkinase); cds(DUF4135 or LANC_like)"
+        fused = cds("L4|_|g.gbk", "req", "LANC_like, Pkinase")              # passes only cds(DUF4135 or LANC_like)
+        assert fm._role(fused) == "req" and fm._clause(fused) == "cds(DUF4135 or LANC_like)"
+        assert fm._tooltip(cds("L4|_|g.gbk", "req", "DUF4135"))["Rule part"] == "cds(DUF4135 or LANC_like)"
+        only_a = cds("L1|_|g.gbk", "req", "a")
+        assert fm._label_for(only_a).startswith("[req:a | cds(a xor b)]")    # which hit, and the part it meets
+        both = cds("L1|_|g.gbk", "req", "a, b")                              # fails cds(a xor b): a neighbour
+        tip = fm._tooltip(both)
+        assert fm._role(both) == "not" and tip["Role"] == "neighbor" and tip["Rule part"] == "fails cds(a xor b)"
+        # an optional query (-ro) on a gene: optional, also when its rule hits fail
+        fm.hit_stats["L5|_|g.gbk"] = [{"query_protein": "a", "query_type": "req"}, {"query_protein": "b", "query_type": "req"},
+                                      {"query_protein": "kr", "query_type": "opt"}]
+        opt = cds("L5|_|g.gbk", "req", "a, b, kr")
+        assert fm._role(opt) == "opt" and fm._label_for(opt).startswith("[opt:kr]")
+        fm.hit_stats["L6|_|g.gbk"] = [{"query_protein": "a", "query_type": "req"}, {"query_protein": "kr", "query_type": "opt"}]
+        assert fm._role(cds("L6|_|g.gbk", "opt", "a, kr")) == "req"                  # a passing rule hit wins
         page = os.path.join(d, "f.html")
         open(page, "w").write("<html><head></head><body></body></html>")
         FigureMaker._widen_tooltips(page, None, {"window_1--A": "GFS 0.72"}, "conservation (weighted) %")
@@ -241,7 +265,7 @@ def test_tooltips_and_features_table_show_query_role_and_hit_statistics():
         html = open(page).read()
     assert html.count('id="gator-table"') == 1 and html.count("gator-tooltip-fix") == 1
     assert '"window_1--A": "GFS 0.72"' in html and '"conservation (weighted) %"' in html
-    for field in ('"Query"', '"Role"', '"Identity (%)"', '"E-value"', '"NRPS/PKS"', '"Contig edge"'):
+    for field in ('"Query"', '"Role"', '"Rule part"', '"Identity (%)"', '"E-value"', '"NRPS/PKS"', '"Contig edge"'):
         assert field in html
     assert '["gene","type","pseudo","segment"]' in html                                  # hidden columns
 

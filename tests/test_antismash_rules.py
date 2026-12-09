@@ -134,9 +134,30 @@ def test_genes_the_rule_wants_absent_never_link_or_stretch_a_window(asm_dir):
     assert [h.query_protein for h in w] == ["Lant_dehydr_N", "LANC_like", "PF00589"]
     # a kinase fused to the LanC gene still rejects (looked up although it does not chain)
     assert not _windows(rule, *lan, _hit("Pkinase", "g2", 2000), _hit("PF00589", "g9", 10_000), gap=20_000)
-    # plain rules are unchanged: every hit chains
+    # plain rules: 'not x' still rejects an x within -rd of the hits
     plain = Rule.parse("a and b and not x")
     assert not _windows(plain, _hit("a", "g1", 0), _hit("b", "g2", 10_000), _hit("x", "g3", 28_000), gap=20_000)
+    assert len(_windows(plain, _hit("a", "g1", 0), _hit("b", "g2", 10_000), _hit("x", "g3", 32_000), gap=20_000)) == 1
+    # ... and in cds(LANC_like and not Pkinase) a separate kinase links nothing; a fused one still rejects
+    lanc = Rule.parse("PF00589 and cds(LANC_like and not Pkinase)")
+    assert not _windows(lanc, _hit("PF00589", "g1", 0), _hit("Pkinase", "k1", 19_000), _hit("LANC_like", "g2", 38_000),
+                        gap=20_000)
+    assert len(_windows(lanc, _hit("PF00589", "g1", 0), _hit("Pkinase", "k1", 5_000), _hit("LANC_like", "g2", 15_000),
+                        gap=20_000)) == 1
+    assert not _windows(lanc, _hit("PF00589", "g1", 0), _hit("LANC_like", "g2", 15_000), _hit("Pkinase", "g2", 15_000),
+                        gap=20_000)
+
+
+def test_names_the_rule_only_wants_absent(asm_dir):
+    from gator_gc.search.rules import absent_names
+    asm = AntismashRules(asm_dir)
+    assert absent_names(Rule.parse("(PF04055 or p450) and @lanthipeptide-class-i", rules=asm)) == \
+        ["Pkinase", "TIGR03604", "YcaO"]
+    assert absent_names(Rule.parse("a and not b and (c or not a)")) == ["b"]          # a is also wanted present
+    from gator_gc.search.rules import cds_clauses
+    assert cds_clauses(Rule.parse("x and @lanthipeptide-class-i", rules=asm)) == ["cds(LANC_like and not Pkinase)"]
+    assert cds_clauses(Rule.parse("cds(a and not c) or cds(a or c) or (a and not c)")) == \
+        ["cds(a and not c)", "cds(a or c)"]
 
 
 def test_prefilter_sees_inside_rules(asm_dir):
@@ -173,3 +194,28 @@ def test_cli_plain_rule_keeps_86(tmp_path):
     a = build_parser().parse_args(["-d", str(tmp_path), "-o", str(tmp_path / "o"), "-q", str(tmp_path / "x.faa"),
                                    "-rule", "a and b"])
     assert config_from_args(a).required_distance_kb == 86 and not config_from_args(a).antismash_rules
+
+
+def test_genes_hit_only_by_not_names_do_not_centre_focal_weights_or_count_as_query_genes(asm_dir):
+    import types
+    from gator_gc.workflow.dedup import Deduplicator
+    from gator_gc.workflow.pipeline import GatorPipeline
+    asm = AntismashRules(asm_dir)
+    p = GatorPipeline.__new__(GatorPipeline)
+    p.cfg = types.SimpleNamespace(absent_queries=[], cds_clauses=[], restricted_queries=[])
+    p.rule = Rule.parse("PF00589 and @lanthipeptide-class-i", {"PF00589": "PF00589"}, rules=asm)
+    p.req_hits = {"c": [_hit("PF00589", "g1", 0), _hit("Pkinase", "k1", 5000), _hit("LANC_like", "g2", 9000),
+                        _hit("Pkinase", "g2", 9000)]}
+    p.opt_hits = {}
+    assert p._query_loci() == {"g1|_|g.gbk"}       # the lone kinase k1 and the kinase-fused LanC g2 are neighbours
+    gene = lambda hit: types.SimpleNamespace(gator_query="req", gator_hit=hit, gator_nrps=False, gator_pks=False)
+    from gator_gc.search.rules import GeneRoles
+    roles = GeneRoles.of(p.cfg)
+    assert Deduplicator._gene_features(gene("Pkinase"), roles) == set()
+    assert Deduplicator._gene_features(gene("LANC_like, Pkinase"), roles) == set()     # fused: fails the cds() part
+    assert Deduplicator._gene_features(gene("LANC_like"), roles) == {"LANC_like"}
+    assert Deduplicator._gene_features(gene("PF00589"), roles) == {"PF00589"}
+    xor = GeneRoles(["a", "b"], ["cds(a xor b)"])
+    assert xor.counts({"a"}) == {"a"} and xor.counts({"a", "b"}) == set() and xor.failed({"a", "b"}) == ["cds(a xor b)"]
+    from gator_gc.search.rules import restricted_names
+    assert restricted_names(Rule.parse("x and cds(a xor b) and not c and (a or d)")) == ["b", "c"]   # a is also free

@@ -81,7 +81,7 @@ def test_families_labels_and_representatives_follow_the_cutoff():
     fams = describe(net, at[0.6])
     f = fams[0]
     assert sorted(f.members) == sorted([ia, ib]) and f.core == ["pigC", "pigG"] and f.variable == ["pigE"]
-    assert f.label == "F1: pigC+pigG" and f.windows_with_copies == 4 and np.isclose(f.mean_similarity, 0.85)
+    assert f.label == "F1: pigC + pigG" and f.windows_with_copies == 4 and np.isclose(f.mean_similarity, 0.85)
     assert f.representative in (ia, ib) and f.unique_windows == 2
 
 
@@ -218,7 +218,7 @@ def test_run_network_writes_files_page_and_benchmark():
         bench = open(os.path.join(out, "benchmark.tsv")).read().splitlines()
         assert bench[0].startswith("cutoff\twindows") and bench[1].startswith("0.3\t6\t")      # 6 windows: copies count
         fam6 = open(os.path.join(out, "families_0.6.tsv")).read().splitlines()
-        assert "F1: pigC+pigG [Serratia]" in fam6[1] and "\t2\t4\t" in fam6[1]
+        assert "F1: pigC + pigG [Serratia]" in fam6[1] and "\t2\t4\t" in fam6[1]
         nodes = open(os.path.join(out, "nodes.tsv")).read().splitlines()
         assert nodes[0].split("\t")[:6] == ["window", "genome", "mibig", "grouped", "grouped_windows", "queries"] and "genus" in nodes[0]
         row_a = next(r.split("\t") for r in nodes if r.startswith(A))
@@ -411,3 +411,43 @@ def test_grouped_windows_are_counted_once_like_the_run():
         net = load_results(d)
         assert sorted(map(sorted, net.copies.values())) == [["window_3--C", "window_4--D"], ["window_5--E"]]
         assert net.n + sum(len(c) for c in net.copies.values()) == 5                  # 5 windows in the run, not 7
+
+
+def test_family_labels_name_rules_leave_out_genes_that_do_not_count_and_mark_optional_and_mibig(tmp_path):
+    import json
+    import numpy as np
+    from gator_gc.analysis.network import Network, _window_queries, describe
+    (tmp_path / "gator_gc_settings.json").write_text(json.dumps(
+        {"restricted_queries": ["Pkinase", "LANC_like"], "cds_clauses": ["cds(LANC_like and not Pkinase)"]}))
+    ws = ["window_1--gA", "window_2--BGC0000535"]
+    net = Network(ws, np.array([0], np.int32), np.array([1], np.int32), np.array([0.9], np.float32),
+                  np.array([0.9], np.float32), np.array([0.9], np.float32))
+    row = lambda q, t, locus, s: {"query_protein": q, "query_type": t, "locus": locus, "start_position": s,
+                                  "end_position": s + 900}
+    per = {w: [row("p450", "req", "l1", 0), row("LANC_like", "req", "l2", 2000), row("Pkinase", "req", "l3", 4000),
+               row("LANC_like", "req", "l4", 6000), row("Pkinase", "req", "l4", 6000), row("kr", "opt", "l5", 8000)]
+           for w in ws}
+    _window_queries(net, per, str(tmp_path))
+    assert net.queries[ws[0]] == {"p450": "req", "LANC_like": "req", "kr": "opt"}     # lone/fused kinase do not count
+    net.rules = {w: {"lanthipeptide-class-i"} for w in ws}
+    net.rule_profiles = {"lanthipeptide-class-i": {"LANC_like", "Lant_dehydr_N"}}
+    (f,) = describe(net, np.array([0, 0]))
+    assert f.label == "F1: @lanthipeptide-class-i + p450 (kr) · BGC0000535"
+    assert [k for _, k in f.parts] == ["fam", "req", "opt", "mibig"]
+
+
+def test_plain_rule_family_labels_keep_the_cds_parts(tmp_path):
+    import json
+    import numpy as np
+    from gator_gc.analysis.network import Network, _window_queries, describe
+    (tmp_path / "gator_gc_settings.json").write_text(json.dumps(
+        {"restricted_queries": ["a", "b", "DUF4135", "LANC_like"], "cds_clauses": ["cds(a xor b)", "cds(DUF4135 and LANC_like)"]}))
+    ws = ["window_1--gA", "window_2--gB"]
+    net = Network(ws, np.array([0], np.int32), np.array([1], np.int32), np.array([0.9], np.float32),
+                  np.array([0.9], np.float32), np.array([0.9], np.float32))
+    row = lambda q, locus: {"query_protein": q, "query_type": "req", "locus": locus, "start_position": 0, "end_position": 9}
+    per = {ws[0]: [row("p450", "l1"), row("a", "l2"), row("DUF4135", "l3"), row("LANC_like", "l3")],
+           ws[1]: [row("p450", "l1"), row("b", "l2"), row("DUF4135", "l3"), row("LANC_like", "l3")]}
+    _window_queries(net, per, str(tmp_path))
+    (f,) = describe(net, np.array([0, 0]))
+    assert f.label == "F1: cds(DUF4135 and LANC_like) + cds(a xor b) + p450"    # a in one window, b in the other

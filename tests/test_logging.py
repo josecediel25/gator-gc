@@ -50,7 +50,7 @@ def test_run_parameters_report_contains_rule_queries_hmms_window_settings_and_re
         import re
         text = gator_parameters_text(p)
         squash = lambda t: re.sub(r" +", " ", t)
-        for needle in ("gator-gc -rq q.faa pf.hmm", "PF1 AND NOT kr", "PF1 AND NOT kr", "Rule (normalized) : PF1 and not(kr)", "Window extension (-we) : 12 kb",
+        for needle in ("gator-gc -rq q.faa pf.hmm", "PF1 AND NOT kr", "PF1 AND NOT kr", "Rule (normalized) : PF1 and not kr", "Window extension (-we) : 12 kb",
                        "Max distance (-rd) : 50 kb", "PF1: 2 database proteins", "kr: 3 database proteins",
                        "PF00001.1", "sha256", "Domain E-value (-he) : 1e-05", "Identity (-idt) : 40 %", "Neighborhood figures : off (-nn)",
                        "Max targets (-k) : unlimited"):

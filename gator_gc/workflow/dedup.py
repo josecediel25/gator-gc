@@ -21,6 +21,7 @@ from ..core.models import PresenceAbsence, WindowSet
 from ..analysis.scoring import FocalScorer, above_baseline, conservation_measures, shared_query_baseline
 from ..output.tables import TableWriter
 from ..search.tools import Diamond
+from ..search.rules import GeneRoles
 
 log = logging.getLogger(__name__)
 
@@ -69,16 +70,20 @@ class Deduplicator:
         self.scorer = FocalScorer(req_opt_loci)
         self.diamond = Diamond(cfg.threads, cfg.block_size, cfg.max_targets)
         self.parser = AllVsAllParser(windows, collect_links=not cfg.no_neighborhood_figs)
+        self.roles = GeneRoles.of(cfg)               # which hits make a gene part of the cluster
         self._features = self._feature_index()
 
     # ------------------------------------------------------------------ query genes
     @staticmethod
-    def _gene_features(c) -> Set[str]:
-        """The query features a gene carries: the names of the queries/HMMs that hit it, or its NRPS/PKS class."""
+    def _gene_features(c, roles=None) -> Set[str]:
+        """The query features a gene carries: the names of the queries/HMMs that hit it, or its NRPS/PKS class.
+        ``roles`` (GeneRoles): only the hits that make the gene part of the cluster; none = a plain neighbour (a gene
+        hit only by a not() name, or failing its cds(...) part)."""
         if c.gator_query not in ("req", "opt"):
             return set()
         if c.gator_hit:
-            return {n.strip() for n in str(c.gator_hit).split(",") if n.strip()}
+            names = {n.strip() for n in str(c.gator_hit).split(",") if n.strip()}
+            return roles.counts(names) if roles is not None else names
         return {k for k, on in (("#NRPS", c.gator_nrps), ("#PKS", c.gator_pks)) if on}
 
     def _feature_index(self) -> Dict[str, np.ndarray]:
@@ -88,7 +93,7 @@ class Deduplicator:
             info = self.windows.info.get(name) or self.windows.info.get(strip_ext(name))
             if info is None:
                 continue
-            for f in {f for c in info.cds for f in self._gene_features(c)}:
+            for f in {f for c in info.cds for f in self._gene_features(c, self.roles)}:
                 cols.setdefault(f, []).append(j)
         return {f: np.array(sorted(v), dtype=np.int64) for f, v in cols.items()}
 
@@ -103,7 +108,7 @@ class Deduplicator:
         matrix = pa.matrix.copy()
         for i, locus in enumerate(pa.loci):
             c = info.by_locus.get(locus)
-            for f in (self._gene_features(c) if c is not None else ()):
+            for f in (self._gene_features(c, self.roles) if c is not None else ()):
                 cols = self._features.get(f)
                 if cols is not None:
                     matrix[i, cols] = 1
@@ -228,7 +233,7 @@ class Deduplicator:
             uniq, weighted, n_u, n_all = conservation_measures(self._with_query_genes(pa), cols, weights)
             info = self.windows.info.get(u + WINDOW_EXT) or self.windows.info.get(u)
             if info is not None:
-                res.query_loci.update(c.locus for c in info.cds if self._gene_features(c))
+                res.query_loci.update(c.locus for c in info.cds if self._gene_features(c, self.roles))
             res.conservation_unique[u], res.conservation_weighted[u], res.conservation_n[u] = uniq, weighted, (n_u, n_all)
         res.conservation = res.conservation_unique if cfg.conservation_plot == "unique" else res.conservation_weighted
 

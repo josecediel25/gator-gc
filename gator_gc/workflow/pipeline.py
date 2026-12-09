@@ -6,6 +6,7 @@ import logging
 import os
 import shutil
 import sys
+from collections import defaultdict
 from typing import Dict, List, Optional, Set
 
 from .checkpoint import output_fingerprint, SEARCH, WINDOWS, FULL, Checkpoints, run_fingerprint, search_fingerprint, windows_fingerprint
@@ -23,7 +24,7 @@ from ..core.models import Hit, WindowSet
 from ..search.overlaps import Overlap, QueryOverlapChecker
 from ..search.queries import QuerySet
 from ..search.antismash import AntismashRules, rule_refs
-from ..search.rules import Rule, rule_names
+from ..search.rules import GeneRoles, Rule, absent_names, cds_clauses, restricted_names, rule_names
 from ..output.tables import TableWriter
 from ..search.tools import Diamond, check_binaries
 
@@ -449,7 +450,10 @@ class GatorPipeline:
         for i, name in enumerate(lib.hmms):
             self.queries.set_hmm_hits(name, hits.get(name, {}))
             if i < shown:
-                log.info("HMM %s (%s): %d genome hits", name, role[name], len(hits.get(name, ())))
+                if cfg.rule:                         # rule mode: roles are set by the rule after the search (table below)
+                    log.info("HMM %s: %d genome hits", name, len(hits.get(name, ())))
+                else:
+                    log.info("HMM %s (%s): %d genome hits", name, role[name], len(hits.get(name, ())))
         if len(lib.hmms) > shown:
             rest = list(lib.hmms)[shown:]
             log.info("... and %d more HMM profile(s): %d genome hits in total, %d profile(s) with hits",
@@ -514,8 +518,9 @@ class GatorPipeline:
             log.info("  @%s (antiSMASH %s, %s): within %g kb: %s", name, self.antismash.version,
                      self.antismash.get(name).strictness, sub[2] / KB, Rule(sub[3]).pretty(width=100, indent="      "))
         self.queries.apply_rule(set(self.rule.terms))
+        self._rule_info()
         rule_mode = bool(self.cfg.rule)
-        log.info("Query features and roles:\n%s", "\n".join(self.queries.roles_lines(rule_mode)))
+        log.info("Query features and roles:\n%s", "\n".join(self.queries.roles_lines(rule_mode, set(self.cfg.absent_queries))))
 
     def dry_run_report(self) -> None:
         """-n: everything is resolved and written to the log / run_parameters.txt; the genome search is skipped."""
@@ -597,10 +602,30 @@ class GatorPipeline:
                         "after its first minutes.", n, est.text())
         return mode
 
+    def _rule_info(self) -> None:
+        """Record what the figures and scores need from the rule (a resumed run restores the rule, not these fields)."""
+        if getattr(self, "rule", None) is not None:
+            cfg = self.cfg
+            cfg.absent_queries, cfg.cds_clauses = absent_names(self.rule), cds_clauses(self.rule)
+            cfg.restricted_queries = restricted_names(self.rule)
+
+    def _query_loci(self) -> Set[str]:
+        """Genes that are part of the cluster: each centres a positional weight of the focal score. A gene hit only by
+        names the rule wants absent, or failing the cds(...) part its hits belong to (LANC_like with Pkinase under
+        cds(LANC_like and not Pkinase)), is a plain neighbour (see GeneRoles)."""
+        self._rule_info()
+        roles = GeneRoles.of(self.cfg)
+        names: Dict[str, Set[str]] = defaultdict(set)
+        for d in (self.req_hits, self.opt_hits):
+            for lst in d.values():
+                for h in lst:
+                    names[h.locus].add(getattr(h, "query_protein", None))
+        return {locus for locus, n in names.items() if roles.counts(n)}
+
     def deduplicate(self) -> None:
         mode = self.choose_scoring()
         remove_files([self.cfg.dedup_gfs, self.cfg.neighbor_pairs])   # never start from (or keep) a partial/old score file
-        req_opt = {h.locus for d in (self.req_hits, self.opt_hits) for lst in d.values() for h in lst}
+        req_opt = self._query_loci()
         if mode == "families":
             from .family_scoring import FamilyScoring
             self.dedup = FamilyScoring(self.cfg, self.windows, self.proteome, req_opt, self.tables).run()
@@ -615,7 +640,7 @@ class GatorPipeline:
         """concatenated_scores/query_baseline.tsv: the score each unique window gets from its query genes alone, used by
         the network with --gfs-baseline subtract (and by gator-gc-network -b subtract later)."""
         from ..analysis.scoring import FocalScorer, query_baseline
-        req_opt = {h.locus for d in (self.req_hits, self.opt_hits) for lst in d.values() for h in lst}
+        req_opt = self._query_loci()
         scorer = FocalScorer(req_opt)
         os.makedirs(self.cfg.concatenated_dir, exist_ok=True)
         out = {}
@@ -663,6 +688,7 @@ class GatorPipeline:
                 seen = set(got)
                 ranked[focal] = got + [w for w in everyone if w not in seen]
                 scores.setdefault(focal, {}).update({w: 0.0 for w in everyone if w not in seen})
+        self._rule_info()
         fm = FigureMaker(cfg, self.windows, d.conservation, d.links, d.hits, ranked, scores, db_path=self.db.path)
         fm.render_all(d.unique_windows, heatmap=several, conservation=not cfg.no_conservation_figs,
                       neighborhoods=neighborhoods)

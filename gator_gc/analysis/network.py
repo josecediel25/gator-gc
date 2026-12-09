@@ -44,7 +44,7 @@ class Network:
     gab: np.ndarray                                     # GFS of b with a as focal
     gba: np.ndarray                                     # GFS of a with b as focal
     copies: Dict[str, List[str]] = field(default_factory=dict)       # unique window -> the windows grouped under it
-    queries: Dict[str, Dict[str, str]] = field(default_factory=dict)  # window -> {query: 'req'|'opt'}
+    queries: Dict[str, Dict[str, str]] = field(default_factory=dict)  # window -> {query: 'req'|'opt'} (those that count)
     meta: Dict[str, Dict[str, str]] = field(default_factory=dict)     # unique window -> metadata columns
     meta_all: Dict[str, Dict[str, str]] = field(default_factory=dict)  # every window (grouped ones included) -> metadata columns
     exact_from: float = 0.0             # families are exact at cutoffs >= this (weaker pairs may have been left out)
@@ -56,6 +56,10 @@ class Network:
     baseline: str = "v1"                                 # v1 | subtract: scores above each focal's query-only score
     alt_sim: Optional[np.ndarray] = None                 # each pair's similarity with the other score (shown on the page)
     alt_name: str = ""                                   # "GFS v1" or "GFS subtract"
+    rules: Dict[str, Set[str]] = field(default_factory=dict)          # window -> antiSMASH @rules it satisfies
+    rule_profiles: Dict[str, Set[str]] = field(default_factory=dict)  # @rule -> its profiles (named by the rule instead)
+    clauses: Dict[str, List[str]] = field(default_factory=dict)       # window -> cds(...) parts one of its genes meets
+    clause_names: Dict[str, Set[str]] = field(default_factory=dict)   # cds(...) -> names that count only through it
 
     @property
     def n(self) -> int:
@@ -149,12 +153,60 @@ def load_results(results_dir: str, similarity: str = "mean", min_cutoff: float =
     if os.path.exists(hits):
         by_number = {w.split("--", 1)[0]: w for w in windows}
         by_number.update({c.split("--", 1)[0]: c for cs in net.copies.values() for c in cs})
+        per_window: Dict[str, List[dict]] = {}
         with open(hits, newline="") as fh:
             for row in csv.DictReader(fh, delimiter="\t"):
                 w = by_number.get(f"window_{row.get('window')}")
                 if w and row.get("query_protein"):
-                    net.queries.setdefault(w, {})[row["query_protein"]] = row.get("query_type", "")
+                    per_window.setdefault(w, []).append(row)
+        _window_queries(net, per_window, results_dir)
     return net
+
+
+def _window_queries(net: "Network", per_window: Dict[str, List[dict]], results_dir: str) -> None:
+    """For each window: the queries that make its genes part of the cluster (as in the figures: not() names and failed
+    cds(...) parts do not count; see GeneRoles) and the antiSMASH @rules it satisfies."""
+    from ..search.rules import GeneRoles, Rule, _eval_sub, _positive_terms
+    roles = GeneRoles(_setting(results_dir, "restricted_queries", []) or (), _setting(results_dir, "cds_clauses", []) or ())
+    subs = {}
+    text, asm_dir = _setting(results_dir, "rule", ""), _setting(results_dir, "antismash_rules", "")
+    if text and "@" in text and asm_dir and os.path.isdir(asm_dir):
+        try:
+            from ..search.antismash import AntismashRules
+            subs = Rule.parse(text, rules=AntismashRules(asm_dir)).subrules
+        except Exception as e:  # noqa: BLE001 - labels fall back to profile names
+            log.debug("Network labels: @rules not resolved (%s)", e)
+    net.rule_profiles = {name: _positive_terms(sub[3]) for name, sub in subs.items()}
+    net.clause_names = {text: positive & roles.restricted for text, _, positive, _ in roles.clauses}
+    for w, rows in per_window.items():
+        by_locus: Dict[str, Dict[str, str]] = {}
+        where: Dict[str, Tuple[int, int]] = {}
+        for r in rows:
+            by_locus.setdefault(r.get("locus", ""), {})[r["query_protein"]] = r.get("query_type", "")
+            try:
+                where[r.get("locus", "")] = (int(r["start_position"]), int(r["end_position"]))
+            except (KeyError, TypeError, ValueError):
+                pass
+        q: Dict[str, str] = {}
+        met: List[str] = []
+        for names in by_locus.values():
+            req = {n for n, t in names.items() if t != "opt"}
+            for n in roles.counts(req):
+                q[n] = "req"
+            met += [c for c in roles.satisfied(req) if c not in met]
+            for n, t in names.items():
+                if t == "opt":
+                    q.setdefault(n, "opt")
+        if met:
+            net.clauses[w] = met
+        net.queries[w] = q
+        if subs:
+            loci = [loc for loc in by_locus if loc in where]
+            genes = [{n for n, t in by_locus[loc].items() if t != "opt"} for loc in loci]
+            spans = [where[loc] for loc in loci]
+            hit = {name for name, sub in subs.items() if _eval_sub(sub, genes, spans)}
+            if hit:
+                net.rules[w] = hit
 
 
 def _setting(results_dir: str, key: str, default):
@@ -495,6 +547,27 @@ class Family:
     mean_similarity: float
     windows_with_copies: int
     unique_windows: int = 0             # unique windows (a node of the reduced view stands for several)
+    parts: List[List[str]] = field(default_factory=list)   # the label in pieces: [text, fam|req|opt|mibig|meta]
+
+
+def _label_items(net: Network, w: str) -> Dict[str, str]:
+    """What a window's label names ('req' purple, 'opt' orange): its @rules; the cds(...) parts its genes meet, written
+    out (cds(a xor b)) in place of the names that count only through them; the other queries that count; optional ones."""
+    q = dict(net.queries.get(w, {}))
+    covered: Set[str] = set()
+    for name in net.rules.get(w, ()):
+        covered |= net.rule_profiles.get(name, set())
+        q["@" + name] = "req"
+    for clause in net.clauses.get(w, ()):
+        own = net.clause_names.get(clause, set())
+        if own and own <= covered:                  # a cds(...) of a satisfied @rule: the rule's name says it
+            continue
+        covered |= own
+        q[clause] = "req"
+    for p in covered:
+        if q.get(p) == "req":
+            del q[p]
+    return q
 
 
 def describe(net: Network, labels: np.ndarray, label_by: Optional[str] = None) -> List[Family]:
@@ -516,21 +589,31 @@ def describe(net: Network, labels: np.ndarray, label_by: Optional[str] = None) -
         rep = int(idx[0])
         idx = np.sort(idx)
         names = [net.windows[i] for i in idx]
-        counts = Counter(q for w in names for q in net.queries.get(w, {}))
+        items = {w: _label_items(net, w) for w in names}
+        counts = Counter(q for w in names for q in items[w])
         core = sorted(q for q, c in counts.items() if c == k)
         variable = sorted(q for q, c in counts.items() if c < k)
-        label = f"F{fid + 1}"
-        if core:
-            label += ": " + "+".join(core)
+        req = [q for q in core if items[names[0]].get(q) == "req"]
+        opt = [q for q in core if items[names[0]].get(q) == "opt"]
+        parts: List[List[str]] = [[f"F{fid + 1}", "fam"]]
+        if req:
+            parts.append([" + ".join(sorted(req, key=lambda q: (not q.startswith("@"), q))), "req"])
+        if opt:
+            parts.append([f"({' + '.join(opt)})", "opt"])
+        mibig = sorted({genome_of(w) for w in names if is_mibig(w)} |
+                       {genome_of(c) for w in names for c in net.copies.get(w, []) if is_mibig(c)})
+        if mibig:
+            parts.append(["· " + mibig[0] + (f" +{len(mibig) - 1}" if len(mibig) > 1 else ""), "mibig"])
         if label_by:
             values = Counter(v for v in (net.meta.get(w, {}).get(label_by, "") for w in names) if v)
             if values:
                 top, cnt = values.most_common(1)[0]
                 share = cnt / k
-                label += f" [{top}" + ("" if cnt == k else f" {share:.0%}") + "]"
+                parts.append([f"[{top}" + ("" if cnt == k else f" {share:.0%}") + "]", "meta"])
+        label = parts[0][0] + (": " if len(parts) > 1 else "") + " ".join(p[0] for p in parts[1:])
         n_all = k + sum(len(net.copies.get(w, [])) for w in names)
         mean_sim = float(2 * fam_sum[fid] / (k * (k - 1))) if k > 1 else 1.0
-        out.append(Family(fid, idx, rep, core, variable, label, round(mean_sim, 4), n_all, k))
+        out.append(Family(fid, idx, rep, core, variable, label, round(mean_sim, 4), n_all, k, parts=parts))
     return out
 
 
@@ -560,7 +643,7 @@ def reduced_view(net: Network, cutoffs: Sequence[float], labels: Dict[float, np.
         everyone = [w for i in f.members for w in [net.windows[i]] + net.copies.get(net.windows[i], [])]
         group_of.append(everyone)
         copies[names[g]] = [w for w in everyone if w != names[g]][:200]
-        rep_q = net.queries.get(names[g], {})
+        rep_q = _label_items(net, names[g])                   # @rules already named (the view has no rule data)
         queries[names[g]] = {q: rep_q.get(q, "") for q in f.core}
         cols: Dict[str, Counter] = {}
         for i in f.members:

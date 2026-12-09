@@ -38,6 +38,8 @@ Check a rule in seconds with `-n/--dry-run`: it resolves the queries and roles, 
   ```
 
 - **`minimum(n, [a, b, c])`** is true when at least `n` of the listed names are found.
+- Names the rule only wants absent (Pkinase in `cds(LANC_like and not Pkinase)`) are checked but never link genes or
+  widen a window; such a gene is drawn and scored as a neighbour.
 - Without `-rule`, every `-rq` query must be found on its own gene.
 
 ## antiSMASH rules
@@ -55,8 +57,6 @@ gator-gc -rule "@deazapurine" -d db -o out          # only antiSMASH rules: -q i
 - Each `@rule` holds where antiSMASH's would: its conditions are met by genes within its `CUTOFF` of one gene with its
   own hit for the rule. `-rd` joins the rest of the rule to it; by default it is the largest `CUTOFF` of the `@rules`
   named. Set `-rd` to allow your own genes further away.
-- Genes that a rule only wants absent (Pkinase in `cds(LANC_like and not Pkinase)`) are checked but never link genes
-  or widen a window, as in antiSMASH.
 - 98 of antiSMASH 8's 103 rules can be used. Refused: oligosaccharide and saccharide (`repeatable()`), and
   cyanobactin, darobactin and triceptide (precursor finders that antiSMASH computes in code, not with an HMM).
 - Not used: `NEIGHBOURHOOD` (`-we` sets the context), `EXTENDERS` and `RELATED`. To see RELATED genes, add them with

@@ -105,6 +105,9 @@ class GatorConfig:
     rule: Optional[str] = None                               # boolean window rule; default = AND of all required
     rule_optional: List[str] = field(default_factory=list)   # rule mode (-ro): optional queries, scored but not in the rule
     antismash_rules: str = ""                                # folder of the antiSMASH rules/profiles, set when -rule uses @rules
+    absent_queries: List[str] = field(default_factory=list)  # set from the rule: names it only wants absent (not x), shown as such
+    cds_clauses: List[str] = field(default_factory=list)     # set from the rule: its cds(...) parts, used to label genes
+    restricted_queries: List[str] = field(default_factory=list)   # set from the rule: names that count only in a cds() / never
     hmm_evalue: float = 1e-5
     dry_run: bool = False                                    # resolve queries, rule and roles, then stop before the genome search
     dedup_batch: int = 8                                     # focal windows per DIAMOND call (same results as 1)

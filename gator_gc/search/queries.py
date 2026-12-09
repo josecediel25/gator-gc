@@ -129,12 +129,15 @@ class QuerySet:
         except ValueError as e:
             raise GatorError("HMM hits must be integer database ids from the current pre-gator-gc database.") from e
 
-    def roles_lines(self, rule_mode: bool = False) -> List[str]:
-        """Table of every query feature and the role it ended up with (after -rule / -rq / -op are resolved)."""
+    def roles_lines(self, rule_mode: bool = False, absent: Set[str] = frozenset()) -> List[str]:
+        """Table of every query feature and the role it ended up with (after -rule / -rq / -op are resolved).
+        ``absent``: names the rule only wants absent (not x)."""
         lines = [f"  {'name':<30}{'source':<26}{'kind':<9}role"]
         for name, p in self.proteins.items():
             role = "required" if p.query_type == "req" else "optional"
-            if rule_mode:
+            if name in absent:
+                role = "not (in -rule: must be absent)"
+            elif rule_mode:
                 role += " (in -rule)" if p.query_type == "req" else " (-ro)"
             elif p.given_type != p.query_type:
                 role += " (by -rule)" if p.query_type == "req" else " (not in -rule)"

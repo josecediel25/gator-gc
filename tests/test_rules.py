@@ -14,7 +14,7 @@ def test_cds_scope_requires_one_gene_to_satisfy_the_whole_expression():
     from gator_gc.core.exceptions import NoValidWindowsError
     rule = Rule.parse("(LanB_N or LanB_C) and cds(LANC_like and not Pkinase) and not YcaO")
     assert rule.has_cds and Rule.parse(str(rule)).node == rule.node          # printed form re-parses to the same rule
-    assert str(rule) == "(LanB_N or LanB_C) and cds(LANC_like and not(Pkinase)) and not(YcaO)"
+    assert str(rule) == "(LanB_N or LanB_C) and cds(LANC_like and not Pkinase) and not YcaO"
 
     def hit(name, locus, start):
         return Hit(name, "req", False, False, start, start + 100, f"{locus}|_|g.gbk", "g.gbk|-|c1")
@@ -171,8 +171,8 @@ def test_rule_is_displayed_readably_and_reparses_to_the_same_rule():
         "a OR b OR c": "a or b or c",
         "a AND (b OR c)": "a and (b or c)",                                 # parentheses only where operators are mixed
         "a AND b OR c AND d": "(a and b) or (c and d)",
-        "NOT a": "not(a)", "NOT (a OR b)": "not(a or b)", "a XOR NOT b": "a xor not(b)",
-        "NOT NOT a": "not(not(a))", "not a and b": "not(a) and b",
+        "NOT a": "not a", "NOT (a OR b)": "not(a or b)", "a XOR NOT b": "a xor not b",   # not(...) only around more
+        "NOT NOT a": "not(not a)", "not a and b": "not a and b",
         '"my prot (1)" and x': '"my prot (1)" and x',                       # names that need quotes keep them
     }
     for text, expected in shown.items():
@@ -203,7 +203,7 @@ def test_antismash_style_rule_input_display_and_wrapping():
     assert str(Rule.parse(wrapped)) == one                                    # and the wrapped text parses back
     assert Rule.parse("a or b").pretty(width=3, indent="  ") == "a or\n  b"    # too long -> breaks after the operator
     assert Rule.parse("a or b").pretty(width=6) == "a or b"                   # exactly fits -> stays on one line
-    assert Rule.parse("not(a)").pretty(width=1) == "not(a)"                   # non-chain rules are never split
+    assert Rule.parse("not(a)").pretty(width=1) == "not a"                   # non-chain rules are never split
 
 
 def test_rule_errors_and_aliases():

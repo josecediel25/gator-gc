@@ -60,7 +60,7 @@ def write_html(net: Network, cutoffs: List[float], labels: Dict[float, np.ndarra
         "nodes": nodes, "edges": edges, "meta": meta_cols,
         "queries": sorted({q for v in net.queries.values() for q in v}),
         "view": view, "edges_shown": len(e), "edges_all": int(len(net.strong(low))),
-        "fams": [[{"label": f.label, "size": f.unique_windows or len(f.members), "all": f.windows_with_copies, "core": f.core,
+        "fams": [[{"label": f.label, "parts": f.parts, "size": f.unique_windows or len(f.members), "all": f.windows_with_copies, "core": f.core,
                    "var": f.variable, "rep": int(f.representative), "mean": f.mean_similarity} for f in fams[c]] for c in cutoffs],
         "colors": [colors[c] for c in cutoffs],
         "results": os.path.abspath(results_dir or os.path.dirname(os.path.dirname(os.path.abspath(path)))),
@@ -171,6 +171,7 @@ function setLayout(v) { N.forEach(n => { n.x = v === "rows" ? n.px : n.fx; n.y =
 const nbr = N.map(() => []);
 E.forEach(([i, j, w, x]) => { nbr[i].push([j, w, x]); nbr[j].push([i, w, x]); });   // x: the other score, if known
 nbr.forEach(l => l.sort((a, b) => b[1] - a[1]));
+const PART_COL = {req: "#7570B3", opt: "#C87137", mibig: "#222", meta: "#555"};   // label colours, as in the figures
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const fam = i => N[i].f[cut], famInfo = f => D.fams[cut][f];
 const radOf = c => { const k = +document.getElementById("nodeS").value;      // c = windows behind a node
@@ -324,12 +325,19 @@ function draw() {
       const idx = by[f], info = famInfo(f); if (info.size < 2) continue;
       if (selFam !== null && f !== selFam) continue;
       let y = 1e9, x = 0; idx.forEach(i => { y = Math.min(y, Y(i) - radius(i)); x += X(i); }); x /= idx.length;
-      const t = info.label, tw = ctx.measureText(t).width, r = [x - tw / 2 - 4, y - 22, tw + 8, 16];
+      // the label in colours: family name in its colour, required queries purple, optional orange (as in the figures)
+      const famCol = D.colors[cut][f] === "#c4c4c4" ? "#555" : D.colors[cut][f];
+      const ps = info.parts || [], whole = ps.length > 1 ? ps[0][0] + ": " + ps.slice(1).map(q => q[0]).join(" ") : "";
+      const segs = (ps.length > 1 && info.label === whole)                   // not renamed by the user
+        ? ps.map(([s, k], j) => [j === 0 ? s + ":" : " " + s, k === "fam" ? famCol : (PART_COL[k] || "#555")])
+        : [[info.label, famCol]];
+      const t = segs.map(s => s[0]).join(""), tw = ctx.measureText(t).width, r = [x - tw / 2 - 4, y - 22, tw + 8, 16];
       if (r[0] + r[2] < 0 || r[0] > W || r[1] + r[3] < 0 || r[1] > H) continue;
       if (placed.some(q => r[0] < q[0] + q[2] && q[0] < r[0] + r[2] && r[1] < q[1] + q[3] && q[1] < r[1] + r[3])) continue;
       placed.push(r);
       ctx.fillStyle = "#ffffffe0"; ctx.fillRect(...r);
-      ctx.fillStyle = D.colors[cut][f] === "#c4c4c4" ? "#555" : D.colors[cut][f]; ctx.fillText(t, x - tw / 2, y - 10);
+      let sx = x - tw / 2;
+      for (const [s, col] of segs) { ctx.fillStyle = col; ctx.fillText(s, sx, y - 10); sx += ctx.measureText(s).width; }
     }
   }
   sizeLegend();

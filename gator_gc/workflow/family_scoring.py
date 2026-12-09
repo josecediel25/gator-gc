@@ -45,6 +45,8 @@ class FamilyScoring:
                  tables: TableWriter, diamond: Optional[Diamond] = None) -> None:
         self.cfg, self.windows, self.proteome, self.tables = cfg, windows, proteome, tables
         self.scorer = FocalScorer(req_opt_loci)
+        from ..search.rules import GeneRoles
+        self.roles = GeneRoles.of(cfg)
         self.diamond = diamond or Diamond(cfg.threads, cfg.block_size, cfg.max_targets)
         self.names: List[str] = list(windows.info)                      # with .gbff; column order
         self.floor = cfg.gfs_floor if cfg.gfs_floor >= 0 else min(cfg.network_cutoffs or [0.3])
@@ -242,7 +244,7 @@ class FamilyScoring:
         feats = []                                                               # query features of every unique window
         for j in reps:
             info = self.windows.info[self.names[j]]
-            feats.append(set().union(*[Deduplicator._gene_features(c) for c in info.cds]) if info.cds else set())
+            feats.append(set().union(*[Deduplicator._gene_features(c, self.roles) for c in info.cds]) if info.cds else set())
         everyone = np.arange(len(reps))
         for p, j in enumerate(reps):
             info = self.windows.info[self.names[j]]
@@ -253,7 +255,7 @@ class FamilyScoring:
                     m[r, Bd.indices[Bd.indptr[f]:Bd.indptr[f + 1]]] = 1.0
                 m[r, p] = 1.0
                 c = info.by_locus.get(locus)
-                q = Deduplicator._gene_features(c) if c is not None else set()
+                q = Deduplicator._gene_features(c, self.roles) if c is not None else set()
                 if q:
                     m[r] = np.maximum(m[r], [1.0 if q & fs_ else 0.0 for fs_ in feats])
                     res.query_loci.add(locus)
@@ -380,7 +382,7 @@ class FamilyScoring:
             per_row = {}
             for r, locus in enumerate(info.loci):
                 c = info.by_locus.get(locus)
-                f = Deduplicator._gene_features(c) if c is not None else set()
+                f = Deduplicator._gene_features(c, self.roles) if c is not None else set()
                 if f:
                     per_row[r] = f
                     for x in f:
