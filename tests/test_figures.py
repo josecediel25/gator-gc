@@ -247,7 +247,16 @@ def test_tooltips_and_features_table_show_query_role_and_hit_statistics():
         assert fm._role(fused) == "req" and fm._clause(fused) == "cds(DUF4135 or LANC_like)"
         assert fm._tooltip(cds("L4|_|g.gbk", "req", "DUF4135"))["Rule part"] == "cds(DUF4135 or LANC_like)"
         only_a = cds("L1|_|g.gbk", "req", "a")
-        assert fm._label_for(only_a).startswith("[req:a | cds(a xor b)]")    # which hit, and the part it meets
+        assert fm._label_for(only_a).startswith("[req:cds(a xor b)]")        # the part it meets (hits in the table)
+        assert fm._label_for(cds("L1|_|g.gbk", "req", "x")).startswith("[req:x]")   # no cds() part: its hit
+        # parts of @rules are shown only where that @rule holds in the window; the table lists every part met
+        fm._parts = {"cds(LANC_like and not Pkinase)": {"lanthipeptide-class-i"},
+                     "cds(DUF4135 or LANC_like)": {"lanthipeptide-class-ii"}}
+        fm._subs, fm._holding = {}, {"lanthipeptide-class-ii"}
+        lanm = cds("L4|_|g.gbk", "req", "DUF4135, LANC_like")
+        assert fm._label_for(lanm).startswith("[req:cds(DUF4135 or LANC_like)]")
+        assert fm._tooltip(lanm)["Rule part"] == "cds(LANC_like and not Pkinase); cds(DUF4135 or LANC_like)"
+        fm._parts = {}
         both = cds("L1|_|g.gbk", "req", "a, b")                              # fails cds(a xor b): a neighbour
         tip = fm._tooltip(both)
         assert fm._role(both) == "not" and tip["Role"] == "neighbor" and tip["Rule part"] == "fails cds(a xor b)"

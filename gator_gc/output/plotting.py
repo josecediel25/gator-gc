@@ -65,6 +65,8 @@ class FigureMaker:
         self.ranked, self.scores = ranked or {}, scores or {}
         from ..search.rules import GeneRoles
         self.roles = GeneRoles.of(cfg)               # which hits make a gene part of the cluster (and its cds() part)
+        self._parts = self._subs = None              # the rule's cds(...) parts and @rules (see _rule_parts)
+        self._holding: Set[str] = set()              # @rules that hold in the window being drawn
         # locus -> conservation, first window wins (same as the old next(...) scan, but O(1) lookup)
         self.opacity: Dict[str, float] = {}
         for per_locus in conservation.values():
@@ -319,9 +321,52 @@ class FigureMaker:
         if role == "opt":
             shown = sorted(n for n in names if kinds.get(n) == "opt") or sorted(names)
             return self._label(c._replace(gator_query="opt"), ", ".join(shown))
-        counted = sorted(self.roles.counts({n for n in names if kinds.get(n, "req") == "req"})) or sorted(names)
-        clause = self._clause(c)
-        return self._label(c._replace(gator_query="req"), ", ".join(counted) + (f" | {clause}" if clause else ""))
+        req = {n for n in names if kinds.get(n, "req") == "req"}
+        # the cds(...) parts this gene meets whose rule holds in this window ('[req:cds(LANC_like and DUF4135)]'):
+        # a part of an @rule only when that @rule holds here; the table's "Rule part" lists every part the gene meets
+        met = [m for m in self.roles.satisfied(req) if self._part_holds(m)]
+        if met:
+            return self._label(c._replace(gator_query="req"), "; ".join(met))
+        counted = sorted(self.roles.counts(req)) or sorted(names)
+        return self._label(c._replace(gator_query="req"), ", ".join(counted))
+
+    def _rule_parts(self):
+        """{cds(...) text: @rules it belongs to ('' when it is also a part of the rule outside them)} and {@rule: node},
+        from the run's rule; empty without @rules."""
+        if self._parts is None:
+            self._parts, self._subs = {}, {}
+            text, asm_dir = getattr(self.cfg, "rule", ""), getattr(self.cfg, "antismash_rules", "")
+            if text and "@" in text and asm_dir:
+                try:
+                    from ..search.antismash import AntismashRules
+                    from ..search.rules import Rule, _children, _render
+                    rule = Rule.parse(text, rules=AntismashRules(asm_dir))
+                    self._subs = rule.subrules
+
+                    def walk(n, owner: str) -> None:
+                        if n[0] == "CDS":
+                            self._parts.setdefault(_render(n), set()).add(owner)
+                            return
+                        for ch in _children(n):
+                            walk(ch, n[1] if n[0] == "SUB" else owner)
+                    walk(rule.node, "")
+                except Exception as e:  # noqa: BLE001 - labels fall back to every part met
+                    log.debug("Figure labels: @rules not resolved (%s)", e)
+        return self._parts, self._subs
+
+    def _window_rules(self, cds: List[CDSMeta]) -> Set[str]:
+        """The @rules that hold in a window (checked as in the search, within each rule's CUTOFF)."""
+        parts, subs = self._rule_parts()
+        if not subs:
+            return set()
+        from ..search.rules import _eval_sub
+        genes = [(self._names(c), (c.start, c.end)) for c in cds if c.gator_hit]
+        g, sp = [x[0] for x in genes], [x[1] for x in genes]
+        return {name for name, sub in subs.items() if _eval_sub(sub, g, sp)}
+
+    def _part_holds(self, part: str) -> bool:
+        owners = self._rule_parts()[0].get(part)
+        return not owners or "" in owners or bool(owners & self._holding)
 
     @staticmethod
     def _tag(c: CDSMeta) -> str:
@@ -405,6 +450,7 @@ class FigureMaker:
     def _add_cds(self, track, is_focal: bool, cds: List[CDSMeta]) -> None:
         """Draw a track's genes. Failures are counted and logged once per track, not once per gene."""
         fallback, failed, example = 0, 0, ""
+        self._holding = self._window_rules(cds) if is_focal else set()
         for c in cds:
             opacity = self.opacity.get(c.locus, 0)
             role = self._role(c)
