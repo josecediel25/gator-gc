@@ -69,6 +69,8 @@ class FigureMaker:
         self.roles = GeneRoles.of(cfg)               # which hits make a gene part of the cluster (and its cds() part)
         self._parts = self._subs = None              # the rule's cds(...) parts and @rules (see _rule_parts)
         self._holding: Set[str] = set()              # @rules that hold in the window being drawn
+        self._outside: Set[str] = set()              # its genes hit only by names of @rules that do not hold around them
+        self._sub_only: frozenset = frozenset()      # names used only inside @rules
         # locus -> conservation, first window wins (same as the old next(...) scan, but O(1) lookup)
         self.opacity: Dict[str, float] = {}
         for per_locus in conservation.values():
@@ -301,8 +303,8 @@ class FigureMaker:
         names = self._names(c)
         kinds = {r.get("query_protein"): r.get("query_type") for r in self.hit_stats.get(c.locus, ())}
         if not kinds:                                      # no per-hit roles (older tables): the gene's stored role
-            return c.gator_query if self.roles.counts(names) else "not"
-        req = {n for n in names if kinds.get(n, c.gator_query) == "req"}
+            return c.gator_query if self.roles.counts(self._counting(c, names)) else "not"
+        req = self._counting(c, {n for n in names if kinds.get(n, c.gator_query) == "req"})
         if self.roles.counts(req):
             return "req"
         return "opt" if any(kinds.get(n) == "opt" for n in names) else "not"
@@ -310,8 +312,12 @@ class FigureMaker:
     def _why_not(self, c: CDSMeta) -> str:
         """Why a gene with rule hits is a neighbour: the cds(...) part it fails, or the not() names it has."""
         failed = self.roles.failed(self._names(c))
-        return ("fails " + "; ".join(failed)) if failed else \
-            "only " + ", ".join(f"not {n}" for n in sorted(self._names(c))) + " (must be absent)"
+        if failed:
+            return "fails " + "; ".join(failed)
+        unmet = sorted(self._names(c) & self._sub_only) if c.locus in self._outside else []
+        if unmet:
+            return ", ".join(unmet) + ": no @rule using it holds around this gene"
+        return "only " + ", ".join(f"not {n}" for n in sorted(self._names(c))) + " (must be absent)"
 
     def _label_for(self, c: CDSMeta) -> str:
         """Label of a query gene: its role, the hits that count, then the cds(...) part they meet: '[req:a | cds(a xor b)]';
@@ -324,7 +330,7 @@ class FigureMaker:
         if role == "opt":
             shown = sorted(n for n in names if kinds.get(n) == "opt") or sorted(names)
             return self._label(c._replace(gator_query="opt"), ", ".join(shown))
-        req = {n for n in names if kinds.get(n, "req") == "req"}
+        req = self._counting(c, {n for n in names if kinds.get(n, "req") == "req"})
         # the cds(...) parts this gene meets whose rule holds in this window ('[req:cds(LANC_like and DUF4135)]'):
         # a part of an @rule only when that @rule holds here; the table's "Rule part" lists every part the gene meets
         met = [m for m in self.roles.satisfied(req) if self._part_holds(m)]
@@ -344,7 +350,7 @@ class FigureMaker:
                     from ..search.antismash import AntismashRules
                     from ..search.rules import Rule, _children, _render
                     rule = Rule.parse(text, rules=AntismashRules(asm_dir))
-                    self._subs = rule.subrules
+                    self._subs, self._sub_only = rule.subrules, rule.sub_only
 
                     def walk(n, owner: str) -> None:
                         if n[0] == "CDS":
@@ -366,6 +372,21 @@ class FigureMaker:
         genes = [(self._names(c), (c.start, c.end)) for c in cds if c.gator_hit]
         g, sp = [x[0] for x in genes], [x[1] for x in genes]
         return {name for name, sub in subs.items() if _eval_sub(sub, g, sp)}
+
+    def _outside_subrules(self, cds: List[CDSMeta]) -> Set[str]:
+        """Genes of a window whose hits of names used only inside @rules do not count: no @rule holds around them
+        (APH of class-v beside a class-ii cluster, without HopA1). Same test as the window search (sub_members)."""
+        subs = self._rule_parts()[1]
+        if not subs or not self._sub_only:
+            return set()
+        from ..search.rules import sub_members
+        hit = [c for c in cds if c.gator_hit]
+        members = sub_members(subs, [self._names(c) for c in hit], [(c.start, c.end) for c in hit])
+        return {c.locus for i, c in enumerate(hit) if i not in members and self._names(c) & self._sub_only}
+
+    def _counting(self, c: CDSMeta, names: Set[str]) -> Set[str]:
+        """``names`` without those that do not count on this gene (see _outside_subrules)."""
+        return names - self._sub_only if c.locus in self._outside else names
 
     def _part_holds(self, part: str) -> bool:
         owners = self._rule_parts()[0].get(part)
@@ -454,6 +475,7 @@ class FigureMaker:
         """Draw a track's genes. Failures are counted and logged once per track, not once per gene."""
         fallback, failed, example = 0, 0, ""
         self._holding = self._window_rules(cds) if is_focal else set()
+        self._outside = self._outside_subrules(cds)
         for c in cds:
             opacity = self.opacity.get(c.locus, 0)
             role = self._role(c)

@@ -17,7 +17,7 @@ from ..core.log import Progress
 from ..data.gatordb import GatorDB
 from ..core.models import Hit
 from .queries import HmmStats, QuerySet, hit_ids
-from .rules import Rule
+from .rules import Rule, sub_members
 
 log = logging.getLogger(__name__)
 
@@ -167,6 +167,20 @@ def group_hits_by_contig(queries: QuerySet, query_type: str, db: GatorDB, thread
     return by_contig, proteins
 
 
+def outside_subrules(rule: Rule, hits: List[Hit]) -> List[Hit]:
+    """Hits (one contig) of names used only inside @rules whose gene belongs to no @rule holding around it: they link
+    nothing and make no query gene (see rules.sub_members)."""
+    by_gene: Dict[str, Set[str]] = {}
+    where: Dict[str, Tuple[int, int]] = {}
+    for h in hits:
+        by_gene.setdefault(h.locus, set()).add(h.query_protein)
+        st, en = where.get(h.locus, (h.start_position, h.end_position))
+        where[h.locus] = (min(st, h.start_position), max(en, h.end_position))
+    loci = list(by_gene)
+    inside = {loci[i] for i in sub_members(rule.subrules, [by_gene[k] for k in loci], [where[k] for k in loci])}
+    return [h for h in hits if h.query_protein in rule.sub_only and h.locus not in inside]
+
+
 class WindowFinder:
     """Splits each contig's hits wherever the gap exceeds ``max_gap_bp`` and keeps the runs that
     satisfy the window rule (a boolean expression over query/HMM names; default: all required)."""
@@ -181,13 +195,19 @@ class WindowFinder:
         # Hits of names the rule only wants absent (e.g. Pkinase in cds(LANC_like and not Pkinase)) do not link hits or
         # stretch a window (as in antiSMASH, they never start or extend a cluster): runs are built from the other hits,
         # and these are only looked up within -rd of a run to check the rule (so 'not c' still rejects a c within -rd).
+        # Likewise a hit of a name used only inside @rules (APH of class-v) links nothing unless its gene belongs to an
+        # @rule holding around it (sub_members): next to a class-ii cluster, without HopA1, it is a neighbour.
         absent_only = self.rule.terms - self.rule.positive_terms
+        sub_only = self.rule.sub_only
         for hits in req_hits_by_contig.values():
             hits.sort(key=attrgetter("start_position"))
-            others = [h for h in hits if h.query_protein in absent_only]
+            demoted = ({id(h) for h in outside_subrules(self.rule, hits)}
+                       if sub_only and any(h.query_protein in sub_only for h in hits) else set())
+            others = [h for h in hits if h.query_protein in absent_only or id(h) in demoted]
             starts, reach = None, 0
             if others:
-                hits = [h for h in hits if h.query_protein not in absent_only]
+                kept = {id(h) for h in others}
+                hits = [h for h in hits if id(h) not in kept]
                 starts = [h.start_position for h in others]
                 reach = max(h.end_position - h.start_position for h in others)
             run: List[Hit] = []

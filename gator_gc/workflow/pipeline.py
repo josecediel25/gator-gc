@@ -636,6 +636,12 @@ class GatorPipeline:
             for lst in d.values():
                 for h in lst:
                     names[h.locus].add(getattr(h, "query_protein", None))
+        rule = self.rule
+        if getattr(rule, "sub_only", None):        # names used only inside @rules count only within an @rule that holds
+            from ..search.hits import outside_subrules
+            for lst in self.req_hits.values():
+                for h in outside_subrules(rule, lst):
+                    names[h.locus].discard(h.query_protein)
         loci = {locus for locus, n in names.items() if roles.counts(n)}
         self._query_loci_of = (self.rule, loci)
         return loci

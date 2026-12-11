@@ -207,6 +207,40 @@ def _eval_sub(n: Node, genes: List[Set[str]], spans: List[Tuple[int, int]]) -> b
     return False
 
 
+def sub_members(subs: Dict[str, Node], genes: List[Set[str]], spans: List[Tuple[int, int]]) -> Set[int]:
+    """Genes (indices) that belong to an @rule holding around them: within the rule's CUTOFF of an anchor where it
+    holds (as _eval_sub), with a hit for one of its names. A gene hit only by names used inside @rules counts for the
+    cluster only then: APH (in class-v) next to a class-ii cluster, without HopA1, is a neighbour."""
+    out: Set[int] = set()
+    for _, _, cutoff, inner in subs.values():
+        names, positive = _anchor_names(inner), _positive_terms(inner)
+        for i, g in enumerate(genes):
+            if not g & names:
+                continue
+            near = [j for j in range(len(genes)) if _gap(spans[i], spans[j]) <= cutoff]
+            sub = [genes[j] for j in near]
+            if _eval(inner, set().union(*sub), sub, [spans[j] for j in near]):
+                out.update(j for j in near if genes[j] & positive)
+    return out
+
+
+def _sub_only(n: Node) -> Set[str]:
+    """Names that can count by being present only inside @rules (none of their positive uses is outside one)."""
+    free: Set[str] = set()
+
+    def walk(x: Node, negated: bool) -> None:
+        if x[0] == "SUB":
+            return
+        if x[0] == "T":
+            if not negated:
+                free.add(x[1])
+            return
+        for c in _children(x):
+            walk(c, negated != (x[0] == "NOT"))
+    walk(n, False)
+    return _positive_terms(n) - free
+
+
 @lru_cache(maxsize=None)
 def _anchor_names(inner: Node) -> FrozenSet[str]:
     """``_positive_terms`` of an @rule's conditions, computed once (it was recomputed for every window)."""
@@ -404,6 +438,7 @@ class Rule:
         self.has_sub = _has_sub(node)                 # @rules: needs per-gene hits and positions
         self.positive_terms: FrozenSet[str] = frozenset(_positive_terms(node))   # names that count by being present
         self.subrules: Dict[str, Node] = _subs(node)  # name -> ("SUB", name, cutoff bp, conditions)
+        self.sub_only: FrozenSet[str] = frozenset(_sub_only(node))   # count only inside an @rule that holds (sub_members)
         self.is_conjunction = _is_conjunction(node)   # plain AND of terms (the classic behaviour)
 
     @classmethod

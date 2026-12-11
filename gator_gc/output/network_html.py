@@ -59,6 +59,8 @@ def write_html(net: Network, cutoffs: List[float], labels: Dict[float, np.ndarra
         "title": title, "cutoffs": cutoffs, "start": cutoffs.index(best) if best in cutoffs else len(cutoffs) // 2,
         "nodes": nodes, "edges": edges, "meta": meta_cols,
         "queries": sorted({q for v in net.queries.values() for q in v}),
+        "qreq": sorted({q for v in net.queries.values() for q, t in v.items() if t == "req"}),
+        "qopt": sorted({q for v in net.queries.values() for q, t in v.items() if t == "opt"}),
         "view": view, "edges_shown": len(e), "edges_all": int(len(net.strong(low))),
         "fams": [[{"label": f.label, "parts": f.parts, "size": f.unique_windows or len(f.members), "all": f.windows_with_copies, "core": f.core,
                    "var": f.variable, "rep": int(f.representative), "mean": f.mean_similarity} for f in fams[c]] for c in cutoffs],
@@ -245,10 +247,22 @@ function color(i) {
   if (colorBy === "family") return D.colors[cut][fam(i)];
   if (colorBy.startsWith("q:")) { const t = N[i].q[colorBy.slice(2)]; return t ? (t === "req" ? "#5b4fb0" : "#d9822b") : "#d6d6d6"; }
   if (colorBy === "copies") { const v = Math.min(1, Math.log(N[i].c) / Math.log(Math.max(2, maxCopies))); return `hsl(205,70%,${85 - 50 * v}%)`; }
+  if (colorBy.startsWith("qs:")) { const [role, names] = splitCombo(colorBy);
+    return names.every(q => (N[i].q || {})[q] === role) ? (role === "req" ? "#5b4fb0" : "#d9822b") : "#d6d6d6"; }
   const v = (N[i].m || {})[colorBy.slice(2)] || "";
   return v ? (catMap[v] || "#9a9a9a") : "#e0e0e0";
 }
 const maxCopies = Math.max(...N.map(n => n.c));
+// the queries of one role ('req' or 'opt') a window has, as one name: "Recombinase + rve_3"; "" for none
+function combo(i, role) { return Object.keys(N[i].q || {}).filter(q => N[i].q[q] === role).sort().join(" + "); }
+// "qs:opt:Recombinase + rve_3" -> ["opt", ["Recombinase", "rve_3"]]
+function splitCombo(v) { const r = v.slice(3, 6); return [r, v.slice(7).split(" + ")]; }
+// the combinations (two or more queries of one role) that some window has, commonest first: [[text, windows], ...]
+function combos(role) {
+  const n = {};
+  N.forEach((x, i) => { const k = combo(i, role); if (k.includes(" + ")) n[k] = (n[k] || 0) + x.c; });
+  return Object.entries(n).sort((a, b) => b[1] - a[1]);
+}
 function setColorBy(v) {
   colorBy = v; catMap = {};
   if (v.startsWith("m:")) {
@@ -449,17 +463,24 @@ function editLabel(row, k) {
 }
 function legend() {
   const el = document.getElementById("legend"); let h = "";
+  // the families, always listed (click: highlight one, the others fade; double-click: zoom to it)
+  let famList = "";
+  D.fams[cut].forEach((f, k) => {
+    if (f.size < 2 && !document.getElementById("single").checked) return;
+    famList += `<div class="lg${selFam === k ? " on" : ""}" data-f="${k}" title="${esc(f.label)}\nmean similarity ${f.mean}${f.var.length ? "\nalso in some: " + esc(f.var.join(", ")) : ""}"><input type="color" class="swc" value="${hex6(D.colors[cut][k])}" title="change this family's colour"><span class="tx">${esc(f.label)}</span><button class="ed" title="rename this family">✎</button><span class="nm">${f.size}${f.all > f.size ? " (" + f.all + ")" : ""}</span></div>`;
+  });
   if (colorBy === "family") {
-    D.fams[cut].forEach((f, k) => {
-      if (f.size < 2 && !document.getElementById("single").checked) return;
-      h += `<div class="lg${selFam === k ? " on" : ""}" data-f="${k}" title="${esc(f.label)}\nmean similarity ${f.mean}${f.var.length ? "\nalso in some: " + esc(f.var.join(", ")) : ""}"><input type="color" class="swc" value="${hex6(D.colors[cut][k])}" title="change this family's colour"><span class="tx">${esc(f.label)}</span><button class="ed" title="rename this family">✎</button><span class="nm">${f.size}${f.all > f.size ? " (" + f.all + ")" : ""}</span></div>`;
-    });
   } else if (colorBy.startsWith("m:")) {
     Object.entries(catMap).forEach(([k, c]) => h += `<div class="lg"><span class="sw" style="background:${c}"></span><span class="tx">${esc(k)}</span></div>`);
     h += `<div class="lg"><span class="sw" style="background:#9a9a9a"></span><span class="tx">other</span></div><div class="lg"><span class="sw" style="background:#e0e0e0"></span><span class="tx">no value</span></div>`;
+  } else if (colorBy.startsWith("qs:")) {
+    const [role, names] = splitCombo(colorBy), col = role === "req" ? "#5b4fb0" : "#d9822b";
+    h = `<div class="lg"><span class="sw" style="background:${col}"></span><span class="tx">${esc(names.join(" + "))}</span></div><div class="lg"><span class="sw" style="background:#d6d6d6"></span><span class="tx">not all of them</span></div>`;
   } else if (colorBy.startsWith("q:")) {
     h = `<div class="lg"><span class="sw" style="background:#5b4fb0"></span><span class="tx">${esc(colorBy.slice(2))} as required</span></div><div class="lg"><span class="sw" style="background:#d9822b"></span><span class="tx">${esc(colorBy.slice(2))} as optional</span></div><div class="lg"><span class="sw" style="background:#d6d6d6"></span><span class="tx">absent</span></div>`;
   } else h = `<div class="lg"><span class="tx">light: 1 window · dark: ${maxCopies} grouped windows</span></div>`;
+  if (colorBy !== "family") h += `<div class="lg"><span class="tx" style="font-weight:600;margin-top:6px">Families (click to highlight)</span></div>`;
+  h += famList;
   if (HAS_REF) { const st = style(), sh = st.refShape === "same" ? st.nodeShape : st.refShape;
     h = `<div class="lg"><span class="tx">${GLYPH[sh] || "●"} MIBiG reference clusters (BGC…): ${N.filter(n => n.k).length}</span></div>` + h; }
   el.innerHTML = h;
@@ -528,7 +549,15 @@ function buildControls() {
   const sel = document.getElementById("colorby");
   let o = `<option value="family">family</option><option value="copies">grouped windows</option>`;
   (D.meta || []).forEach(k => o += `<option value="m:${esc(k)}">${esc(k)}</option>`);
-  (D.queries || []).forEach(k => o += `<option value="q:${esc(k)}">query: ${esc(k)}</option>`);
+  const group = (label, role, names) => {
+    if (!names.length) return;
+    o += `<optgroup label="${label}">`;
+    names.forEach(k => o += `<option value="q:${esc(k)}">${role}: ${esc(k)}</option>`);
+    combos(role).forEach(([k, n]) => o += `<option value="qs:${role}:${esc(k)}">${role}: ${esc(k)} (${n})</option>`);
+    o += `</optgroup>`;
+  };
+  group("Required queries", "req", D.qreq || D.queries || []);
+  group("Optional queries", "opt", D.qopt || []);
   sel.innerHTML = o; sel.onchange = () => setColorBy(sel.value);
   document.getElementById("layout").onchange = e => setLayout(e.target.value);
   ["edges", "between", "labels", "names"].forEach(id => document.getElementById(id).onchange = draw);
