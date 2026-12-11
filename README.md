@@ -22,9 +22,9 @@ Paper: [Targeted genome mining with GATOR-GC maps the evolutionary landscape of 
 ## What's new in 2.0
 
 - **Gene cluster networks and families** with an interactive page and Cytoscape/Gephi files ([network](docs/network.md)).
-- **Identical proteins searched once:** 96.7% of the 7.6 billion proteins of AllTheBacteria are copies ([database](docs/database.md)).
+- **Identical proteins stored and searched once** ([database](docs/database.md)).
 - **Rules** mixing proteins, HMM profiles and antiSMASH 8 rules: `PF00589 and @lanthipeptide-class-ii` ([queries](docs/usage.md)).
-- **Very large searches:** an integrase in 621,207 of 1.9 million genomes ([scaling](docs/scaling.md)).
+- **Searches across millions of genomes** with protein-family scoring ([scaling](docs/scaling.md)).
 - **Resumable runs**, and new rules on a saved search without searching again ([resume](docs/resume.md)).
 - **Interactive figures and heatmap**, and commands to make outputs after a run ([after a run](docs/follow-up.md)).
 
@@ -73,7 +73,7 @@ gator-gc -q queries.faa Pfam-A.hmm -rule "PF00668 and (pigC or pigG) and not PF0
 | DIAMOND | `-t`, `-qc`, `-idt`, `-us`, `-bs`, `-k` |
 | HMM | `-e`, `-he` |
 | Windows | `-rd`, `-we`, `-qo`, `--antismash-rules` |
-| Deduplication | `--dedup-cutoff`, `--gfs-baseline`, `--dedup-exact`, `--dedup-batch`, `--dedup-method`, `--scoring`, `--diamond-cluster-above` |
+| Deduplication | `--dedup-cutoff`, `--gfs-baseline`, `--dedup-batch`, `--dedup-method`, `--scoring`, `--diamond-cluster-above` |
 | Output | `-o`, `-cp`, `-nc`, `-nn`, `--max-neighbors`, `--max-heatmap`, `--score-tables`, `-wgbff`, `--keep-tmp` |
 | Network | `--no-network`, `--network-cutoffs`, `--network-metadata`, `--network-linkage`, `--network-max-pairs`, `--network-neighbors`, `--gfs-floor` |
 | Run control | `-n`, `--stop-after windows`, `--resume`, `--force`, `-v` |

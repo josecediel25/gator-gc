@@ -22,8 +22,10 @@ gator-gc-network results -m meta.tsv --truth curated_family
 | `complete` | every pair of members is ≥ *c* | tight; more singletons |
 | `single` | members are joined by a chain of pairs ≥ *c* | chains can join unrelated windows |
 
-- Families are numbered by size (F1 is the largest) and labelled by the queries in all their windows and the most
-  common `--label-by` value: `F1: pigC+pigG [Serratia 93%]`.
+- Families are numbered by size in unique windows (F1 is the largest). The label lists the required queries in every
+  window, @rules met by only some windows with their share (up to 3), optional queries in every window in
+  parentheses, MIBiG clusters (`· BGC…`) and the most common `--label-by` value with its share:
+  `F1: pigC + pigG (pigH) [Serratia 93%]`, `F4: @lanthipeptide-class-i 61% / @lanthipeptide-class-ii 39% + Phage_integrase`.
 - The **representative** is the window most similar to the rest of its family (thick ring).
 - A node is one unique window; its size is the number of windows grouped under it by the [deduplication](deduplication.md).
 - The clustering is exact and sparse: it never builds an n × n matrix.
@@ -80,9 +82,10 @@ v1 scores, small windows look alike just for sharing the query.
 - Network cutoffs mean something else: 0.3 is 30% of the way from sharing only the query to sharing everything.
 - Try it on a finished run without redoing it: `gator-gc-network results -b subtract -o results/gator_network_subtract`.
 
-## Metadata and curated labels (`-m`, `--truth`)
+## Metadata and curated labels (`--network-metadata`, `--truth`)
 
-A TSV or CSV with a header; the first column is a genome file name (extension optional) or a window name.
+`gator-gc --network-metadata` or `gator-gc-network -m`: a TSV or CSV with a header; the first column is a genome file
+name (extension optional) or a window name.
 
 ```
 genome	genus	curated_family
@@ -90,7 +93,7 @@ GCF_000001.gbff	Serratia	prodigiosin
 GCF_000009.gbff	Streptomyces	undecylprodigiosin
 ```
 
-`--truth <column>` compares the families at every cutoff with that column and writes `benchmark.tsv`: `ARI`,
+`gator-gc-network --truth <column>` compares the families at every cutoff with that column and writes `benchmark.tsv`: `ARI`,
 `homogeneity`, `completeness`, `V_measure` (scikit-learn's definitions) and `purity`. Windows without a label are left
 out. Compare settings by running `gator-gc-network` with each and comparing their `benchmark.tsv`.
 

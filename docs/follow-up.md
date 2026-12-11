@@ -7,7 +7,7 @@ GenBank files, the genome files).
 |---|---|
 | `gator-gc-network <results>` | the network and families, e.g. with other cutoffs or metadata ([network](network.md)) |
 | `gator-gc-genbanks <results> unique\|all` | window GenBank files |
-| `gator-gc-neighborhoods <results> -w ...` | a neighborhood figure of the windows you choose, in your order |
+| `gator-gc-neighborhoods <results> -w ...` | a neighborhood figure of the windows you choose, in your order; with `--focal`, the run's own figures |
 
 ## Window GenBank files
 
@@ -34,21 +34,23 @@ gator-gc-neighborhoods results -w F1 -c 0.5 --with-grouped    # with the windows
 - A family (`F1` at cutoff `-c`) gives its representative, then its members by focal score; `--network DIR` reads
   another network folder.
 - Links come from one small DIAMOND run at the run's settings, so DIAMOND must be installed.
-- Output: `results/gator_neighborhoods_custom/<name>.html`.
+- Output: `results/gator_neighborhoods_custom/<name>.html` (`-n`; default: the family or the first window; `-o` for another folder).
 
 ## The run's neighborhood figures (`--focal`)
 
-Runs with more than 1,000 unique windows skip these figures. `--focal` draws them for the windows you choose, as the
-run would: each window with its best-scoring unique windows (`--max-neighbors`), in `gator_neighborhoods_plots/`.
+`--focal` draws the run's neighborhood figures ([skipped above 1,000 unique windows](outputs.md#neighborhood-and-conservation-figures))
+for the windows you choose, as the run would: each window with its best-scoring unique windows (`--max-neighbors N`,
+default the run's), in `gator_neighborhoods_plots/`. It needs `concatenated_gfs.csv`, so it does not work on protein-family runs above
+`--max-heatmap` unique windows ([scaling](scaling.md)) or with `--stop-after windows`.
 
 ```bash
 gator-gc-neighborhoods results --focal -w window_12 window_40     # these windows
 gator-gc-neighborhoods results --focal -w F1 F2 -c 0.5            # every member of these families
-gator-gc-neighborhoods results --focal -w all                     # every unique window
+gator-gc-neighborhoods results --focal -w all --max-neighbors 10  # every unique window, 10 neighbours each
 ```
 
-Each figure needs its own small DIAMOND run, and the figures are made one after another.
+All windows shown are aligned in one DIAMOND run, then the figures are drawn in parallel (`-t`).
 Clicking a node in `network.html` opens its figure once it exists; for a figure not made yet, the panel shows the
 command.
 
-A run with `--stop-after windows` works with `gator-gc-genbanks all` and `gator-gc-neighborhoods` (without scores).
+A run with `--stop-after windows` works with `gator-gc-genbanks all` and `gator-gc-neighborhoods -w` (without scores).

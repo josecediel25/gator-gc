@@ -21,13 +21,15 @@ All give the same unique windows.
 | Option | What it does |
 |---|---|
 | `--dedup-batch N` (default 8) | N focal windows per DIAMOND call; raise it (64, 256) on big runs |
-| `--dedup-exact` | groups windows with identical proteins before any alignment; the score tables then leave those windows out |
-| `--dedup-method all-vs-all` | one DIAMOND run over all windows, then the rounds in memory; needs memory for every aligned pair, so combine with `--dedup-exact` when many windows are alike |
+| `--dedup-method all-vs-all` | one DIAMOND run over all windows, then the rounds in memory; needs memory for every aligned pair |
 
-Identical proteins are always searched once, as in the [database](database.md#identical-proteins-are-searched-once).
+Windows with identical proteins are grouped before any alignment: same results, much faster when many windows are
+alike. Their rows in the score tables are those of the window they are grouped with. The DIAMOND searches run on
+distinct protein sequences only, with `--dbsize` of all window proteins, so the results are those of searching every
+copy.
 
 ## Very large runs
 
 The work grows with the square of the number of windows of distinct protein content. Before deduplicating, the log
-reports that number, and from 20,000 it estimates the size of the score table. Above `--diamond-cluster-above`
-(100,000) the run switches to protein-family scoring: [scaling](scaling.md).
+reports that number, and from 20,000 (exact scoring) it estimates the size of the score table. Above
+`--diamond-cluster-above` (100,000) the run switches to protein-family scoring: [scaling](scaling.md).

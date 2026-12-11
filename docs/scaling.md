@@ -38,12 +38,13 @@ One required protein (`int|WP_011999282.1`), `--scoring families`, on the AllThe
 4. **Network neighbours:** each unique window keeps its best `--network-neighbors` above `--gfs-floor`
    (`concatenated_scores/neighbor_pairs.npz`), read by the network like `concatenated_gfs.csv`.
 
-## What differs from 1.x
+## What differs from exact scoring
 
 - **Presence by family, not by a direct hit.** Family members resemble their representative, not necessarily each
-  other, so a score can be higher or lower than in 1.x.
+  other, so a score can be higher or lower than with exact scoring.
 - **Only each window's best neighbours are kept**, and families come from those pairs.
-- **Grouping needs both directions**, also at `--dedup-cutoff 1.0` (1.x checks the focal direction only).
+- **Grouping needs both directions**, also at `--dedup-cutoff 1.0` (exact scoring checks the focal direction only).
 - **Figures:** up to `--max-heatmap` unique windows (4,000), the run writes everything exact scoring does (all scores,
   heatmap, figures). Above it, it writes `neighbor_pairs.npz` and one conservation table
-  (`conservation_all_unique_windows.csv`); draw windows with `gator-gc-neighborhoods`.
+  (`conservation_all_unique_windows.csv`), and no figures: draw chosen windows with `gator-gc-neighborhoods -w`
+  ([after a run](follow-up.md)).

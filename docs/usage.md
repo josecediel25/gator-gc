@@ -12,7 +12,8 @@ gator-gc -rq pigC.faa pigG.faa pf_pigs.hmm -op extras.faa -d DB -o out
 ```
 
 **Rule:** all files under `-q`, the logic in `-rule`. Only the queries the rule names are used, so a `-q` file can be
-a whole library (e.g. Pfam). `-ro` names queries that are searched and scored but never define a window.
+a whole library (e.g. Pfam). `-ro` names (space or comma separated) queries that are searched and scored but never
+define a window.
 
 ```bash
 gator-gc -q queries.faa Pfam-A.hmm -rule "PF00668 and (pigC or pigG) and not PF00109" -ro pigH -d DB -o out
@@ -77,6 +78,7 @@ runs read it.
 
 ## HMM searches
 
-Custom profiles are searched with pyhmmer on all threads, straight from the database; hits are cached per HMM file,
-E-value and database. `-he` (gator-gc) and `-e` (NRPS/PKS, pre-gator-gc) filter on the domain E-value of the whole
-search, so the hits are the same for any thread count.
+Custom profiles are searched with pyhmmer on all threads, straight from the database. Hits are cached per profile,
+E-value and database in `<database>/hmm_cache` (`<output>/hmm_cache` if the database folder is read-only): a later run
+searches only profiles it has not searched before. `-he` (custom HMMs) and `-e` (NRPS/PKS) filter on the domain
+E-value of the whole search, so the hits are the same for any thread count.

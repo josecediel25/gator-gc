@@ -6,13 +6,15 @@
 |---|---|
 | `windows_genbanks/` | `windows.tsv` (each window's genome, contig, coordinates), `gator_hits.tsv` (every hit) and, with `-wgbff unique\|all` or `gator-gc-genbanks`, one GenBank file per window |
 | `concatenated_scores/` | `concatenated_gfs.csv` (focal scores between unique windows), `clustermap_gfs.html` (heatmap), `query_baseline.tsv`; `neighbor_pairs.npz` instead of the CSV in [protein-family runs](scaling.md) |
-| `deduplication_data/unq_comp.tsv` | the unique window each window is grouped under |
+| `deduplication_data/` | `unq_comp.tsv` (the unique window each window is grouped under); with `--score-tables`, `deduplication_gfs.csv` (every focal score) |
 | `gator_conservation_plots/`, `gator_conservation_tables/` | per unique window: gene conservation, as a figure and as numbers |
 | `gator_neighborhoods_plots/` | per unique window: its best-scoring windows, flipped to its orientation, with homology links |
 | `gator_network/` | network and families ([network](network.md)) |
 | `gator_neighborhoods_custom/` | figures made with `gator-gc-neighborhoods` ([after a run](follow-up.md)) |
 | `presence_absence/`, `gator_scores/` | per-focal tables, only with `--score-tables` |
-| `gator_gc.log`, `run_parameters.txt`, `gator_gc_settings.json` | the log, the record of the run, its options for the follow-up commands |
+| `gator_gc.log`, `run_parameters.txt`, `gator_gc_settings.json` | the log, the record of the run ([run reports](#run-reports)), its options for the follow-up commands |
+| `query_overlaps.tsv` | queries likely to hit the same genes ([query overlap](query-overlap.md)) |
+| `checkpoint/`, `tmp/` | with `--resume`, the saved state and the window proteins for re-runs ([resuming](resume.md)); otherwise `tmp/` is removed unless `--keep-tmp` |
 
 Genes are coloured by role: required (purple), optional (orange), other (green); red outlines mark contig edges.
 
@@ -67,6 +69,6 @@ Written up to `--max-heatmap` unique windows (default 4,000); above that, use th
 
 ## Run reports
 
-- `gator_gc.log` is always at DEBUG level and ends with why the run ended (`pre-gator-gc`: `pre_gator_gc.log`).
+- `gator_gc.log` is always at DEBUG level and ends with why the run ended ([following a run](resume.md#following-a-run)).
 - `run_parameters.txt`: the command, versions, the rule as evaluated, every query with its role and database hits,
-  input file checksums, settings, and the results with a timing table (`pre-gator-gc`: `pre_gator_gc_parameters.txt`).
+  input file checksums, settings, and the results with a timing table.

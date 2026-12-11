@@ -23,12 +23,13 @@ together; the CLIs parse arguments and call a pipeline.
 
 ```bash
 pip install -e ".[dev]"
-pytest
-ruff check gator_gc tests tools
+pytest                    # needs neither DIAMOND nor genomes
+ruff check gator_gc
+gator-gc --doctor         # what the real pipeline still needs
 ```
 
-The suite needs neither DIAMOND nor genomes. `bash example/run_example.sh` runs the whole pipeline on real data.
-GitHub Actions: `tests.yml` on every push, `macos.yml` weekly and by hand.
+`bash example/run_example.sh` runs the whole pipeline on real data.
+GitHub Actions: `tests.yml` (Linux) on every push and pull request; `macos.yml` weekly, on `v*` tags and by hand.
 
 ## Running the pipeline step by step
 
