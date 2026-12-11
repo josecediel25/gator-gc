@@ -387,6 +387,31 @@ def test_ro_names_are_kept_as_optional_and_validated():
         for bad, msg in ((["zzz"], "Unknown name"), (["a"], "both -rule and -ro")):
             try: make(bad).resolve_roles(); assert False
             except GatorError as e: assert msg in str(e), str(e)
+        # -ro FILE: every query in that file is optional; those the rule names stay required (no 'both' error)
+        g = os.path.join(d, "opt.faa")
+        open(g, "w").write(">a\nMKKLLPTAAAG\n>e\nMWWWWWW\n>f\nMQQQQQQ\n")
+        cfg = GatorConfig(db_dir=d, output_dir=os.path.join(d, "of"), optional_faa=[f, g], rule="a and b",
+                          rule_optional_files=[g], threads=1)
+        os.makedirs(cfg.tmp_dir, exist_ok=True)
+        p = pl.GatorPipeline(cfg)
+        saved = pl.modular_domain_hits; pl.modular_domain_hits = lambda *a, **k: {}
+        try: p.classify_queries()
+        finally: pl.modular_domain_hits = saved
+        p.resolve_roles()
+        roles = {n: q.query_type for n, q in p.queries.proteins.items()}
+        assert roles["e"] == roles["f"] == "opt" and roles["b"] == "req" and "c" not in roles and "d" not in roles
+
+
+def test_ro_takes_a_query_file_from_the_command_line():
+    from gator_gc.cli import build_parser, config_from_args
+    with tempfile.TemporaryDirectory() as d:
+        q, extra = os.path.join(d, "q.faa"), os.path.join(d, "extra.faa")
+        for path in (q, extra):
+            open(path, "w").write(">x\nMKKLLPTAAAG\n")
+        a = build_parser().parse_args(["-q", q, "-rule", "x", "-ro", extra, "y", "-d", d, "-o", os.path.join(d, "o")])
+        cfg = config_from_args(a)
+        assert cfg.rule_optional == ["y"] and cfg.rule_optional_files == [os.path.abspath(extra)]
+        assert os.path.abspath(extra) in map(os.path.abspath, cfg.optional_faa)              # loaded without -q too
 
 
 def test_dropped_hit_runs_are_summarised_in_one_line(caplog):

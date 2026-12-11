@@ -100,6 +100,7 @@ class GatorConfig:
     optional_hmms: List[str] = field(default_factory=list)
     rule: Optional[str] = None                               # boolean window rule; default = AND of all required
     rule_optional: List[str] = field(default_factory=list)   # rule mode (-ro): optional queries, scored but not in the rule
+    rule_optional_files: List[str] = field(default_factory=list)   # -ro FILE: every query in it is optional (unless in -rule)
     antismash_rules: str = ""                                # folder of the antiSMASH rules/profiles, set when -rule uses @rules
     absent_queries: List[str] = field(default_factory=list)  # set from the rule: names it only wants absent (not x), shown as such
     cds_clauses: List[str] = field(default_factory=list)     # set from the rule: its cds(...) parts, used to label genes

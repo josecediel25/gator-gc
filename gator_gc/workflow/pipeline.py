@@ -94,6 +94,7 @@ class GatorPipeline:
         self.db: Optional[GatorDB] = None
         self.library: Optional[HmmLibrary] = None
         self.hmm_roles: Dict[str, str] = {}
+        self._ro_file_names: Set[str] = set()       # queries loaded from -ro FILE (all of them optional)
         self.overlaps: List[Overlap] = []
         self.rule: Optional[Rule] = None
         self.req_hits: Dict[str, List[Hit]] = {}
@@ -344,8 +345,12 @@ class GatorPipeline:
         cfg, q = self.cfg, self.queries
         for path in cfg.required_faa:
             q.add_fasta(path, "req")
+        ro_files = {os.path.realpath(f) for f in cfg.rule_optional_files}
         for path in cfg.optional_faa:
+            before = set(q.proteins)
             q.add_fasta(path, "opt")
+            if os.path.realpath(path) in ro_files:            # -ro FILE: all its proteins are wanted
+                self._ro_file_names |= set(q.proteins) - before
         if cfg.rule:                                 # -q is lazy by design: the rule says which queries matter
             loaded = len(q.proteins)
             dropped = q.keep_only(self._wanted_names())
@@ -416,11 +421,16 @@ class GatorPipeline:
             return
         lib = HmmLibrary()
         wanted = self._wanted_names() if cfg.rule else None        # rule mode: load only the profiles the rule (or -ro) names
+        ro_files = {os.path.realpath(f) for f in cfg.rule_optional_files}
         for files, role in ((cfg.required_hmms, "req"), (cfg.optional_hmms, "opt")):
             for f in files:
                 before = set(lib.hmms)
-                lib.add_file(f, wanted=wanted)
-                self.hmm_roles.update({n: role for n in set(lib.hmms) - before})
+                whole = os.path.realpath(f) in ro_files            # -ro FILE: every profile in it
+                lib.add_file(f, wanted=None if whole else wanted)
+                added = set(lib.hmms) - before
+                if whole:
+                    self._ro_file_names |= added
+                self.hmm_roles.update({n: role for n in added})
         self.library = lib
         for name in lib.hmms:
             self.queries.add_hmm(name, self.hmm_roles[name], source=os.path.basename(lib.source[name]))
@@ -488,7 +498,7 @@ class GatorPipeline:
         names = {n for n in rule_names(self.cfg.rule) if not n.startswith("@")}
         if self.antismash is not None:
             names |= self.antismash.profiles(rule_refs(self.cfg.rule))
-        return names | set(self.cfg.rule_optional)
+        return names | set(self.cfg.rule_optional) | self._ro_file_names
 
     @property
     def antismash(self):

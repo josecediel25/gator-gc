@@ -97,6 +97,8 @@ def gator_parameters_text(p, partial: bool = False) -> str:
     _kv(lines, "Rule as given", cfg.rule or "(none: every required protein/HMM, AND)")
     if cfg.rule_optional:
         _kv(lines, "Optional queries (-ro)", ", ".join(cfg.rule_optional))
+    if getattr(cfg, "rule_optional_files", None):
+        _kv(lines, "Optional query files (-ro, every query)", ", ".join(cfg.rule_optional_files))
     _kv(lines, "Rule (normalized)", p.rule.pretty(width=88, indent=" " * (_W + 6)))
     _kv(lines, "Rule precedence", "not > and > xor > or")
     subs = p.rule.subrules if p.rule is not None else {}

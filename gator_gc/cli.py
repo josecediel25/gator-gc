@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import logging
 import multiprocessing
+import os
 import shlex
 import sys
 from typing import List, Optional
@@ -20,8 +21,12 @@ from .search.antismash import rule_refs
 def config_from_args(a) -> GatorConfig:
     """Build from the ``argparse.Namespace`` produced by :mod:`gator_gc.cli`.
     -rq / -op / -q accept protein FASTA and HMM files mixed; each file is classified by its content."""
+    ro = list(getattr(a, "ro", None) or [])
+    ro_files = [os.path.abspath(w) for w in ro if os.path.isfile(w)]  # -ro FILE: every query in that file
+    given = {os.path.realpath(p) for p in (a.op or []) + (a.q or [])}
     rq_faa, rq_hmm = split_query_files(a.rq or [])
-    op_faa, op_hmm = split_query_files((a.op or []) + (a.q or []))   # -q (rule mode): all start optional, the rule promotes
+    op_faa, op_hmm = split_query_files((a.op or []) + (a.q or []) +
+                                       [f for f in ro_files if os.path.realpath(f) not in given])   # (also when not in -q)
     asm = getattr(a, "asm", None)                                     # AntismashRules when -rule names @rules
     if asm is not None:
         op_hmm.append(asm.hmm_file)                                   # their profiles, searched with antiSMASH's cutoffs
@@ -34,7 +39,7 @@ def config_from_args(a) -> GatorConfig:
         no_conservation_figs=a.nc, no_neighborhood_figs=a.nn,
         verbose=a.v, keep_tmp=a.keep_tmp, resume=a.resume, force=a.force,
         required_hmms=rq_hmm, optional_hmms=op_hmm, rule=a.rule, antismash_rules=asm.dir if asm is not None else "",
-        rule_optional=list(getattr(a, "ro", None) or []),
+        rule_optional=[w for w in ro if not os.path.isfile(w)], rule_optional_files=ro_files,
         hmm_evalue=a.he, query_overlap=a.qo,
         dedup_batch=a.dedup_batch,
         dedup_exact=True,               # identical windows are grouped before aligning (same results)
@@ -100,7 +105,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Folder with other antiSMASH rules and profiles for @rules (default: the bundled antiSMASH 8;\n"
                         "make one with tools/build_antismash_data.py).")
     w.add_argument("-ro", type=str, nargs="+", metavar="", required=False, dest="ro",
-                   help="Rule mode: optional queries (names, space or comma separated). Scored and drawn, never define windows.")
+                   help="Rule mode: optional queries (names, space or comma separated, or a query file: all its queries). Scored and\n"
+                        "drawn, never define windows.")
     w.add_argument("-rd", type=float, default=None, metavar="",
                    help="Maximum distance (kb) between required genes (default: 86; with @rules the largest CUTOFF of\n"
                         "the @rules named).")

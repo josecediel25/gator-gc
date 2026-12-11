@@ -13,10 +13,11 @@ gator-gc -rq pigC.faa pigG.faa pf_pigs.hmm -op extras.faa -d DB -o out
 
 **Rule:** all files under `-q`, the logic in `-rule`. Only the queries the rule names are used, so a `-q` file can be
 a whole library (e.g. Pfam). `-ro` names (space or comma separated) queries that are searched and scored but never
-define a window.
+define a window; a query file given to `-ro` makes every query in it optional (those the rule names stay required).
 
 ```bash
 gator-gc -q queries.faa Pfam-A.hmm -rule "PF00668 and (pigC or pigG) and not PF00109" -ro pigH -d DB -o out
+gator-gc -q PF00589.hmm -rule "PF00589 and @lanthipeptide-class-ii" -ro phages_opt.hmm -d DB -o out   # all of a file
 ```
 
 Check a rule in seconds with `-n/--dry-run`: it resolves the queries and roles, runs the
