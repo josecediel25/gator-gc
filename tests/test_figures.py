@@ -256,6 +256,24 @@ def test_tooltips_and_features_table_show_query_role_and_hit_statistics():
         lanm = cds("L4|_|g.gbk", "req", "DUF4135, LANC_like")
         assert fm._label_for(lanm).startswith("[req:cds(DUF4135 or LANC_like)]")
         assert fm._tooltip(lanm)["Rule part"] == "cds(LANC_like and not Pkinase); cds(DUF4135 or LANC_like)"
+        # a gene hit only by a name of an @rule that does not hold around it (APH of class-v beside class-ii): neighbour
+        from gator_gc.search.rules import Rule as _R
+        fm._subs = {"lanthipeptide-class-ii": ("SUB", "lanthipeptide-class-ii", 20_000,
+                                               _R.parse("cds(LANC_like and DUF4135)").node),
+                    "lanthipeptide-class-v": ("SUB", "lanthipeptide-class-v", 20_000, _R.parse("APH and HopA1").node)}
+        fm._sub_only = frozenset({"LANC_like", "DUF4135", "APH", "HopA1"})
+        fm.roles = GeneRoles([], [])
+        aph = CDSMeta(10_000, 11_000, 1, "L7|_|g.gbk", "p", "req", False, False, "APH", False)
+        lan = CDSMeta(30_000, 31_000, 1, "L8|_|g.gbk", "p", "req", False, False, "DUF4135, LANC_like", False)
+        fm._outside = fm._outside_subrules([aph, lan])
+        assert fm._outside == {"L7|_|g.gbk"} and fm._role(aph) == "not" and fm._role(lan) == "req"
+        assert fm._why_not(aph) == "APH: no @rule using it holds around this gene"
+        hop = CDSMeta(12_000, 13_000, 1, "L9|_|g.gbk", "p", "req", False, False, "HopA1", False)
+        fm._outside = fm._outside_subrules([aph, hop, lan])                 # with HopA1 nearby class-v holds: APH counts
+        assert fm._outside == set() and fm._role(aph) == "req"
+        fm._outside, fm._sub_only = set(), frozenset()
+        fm.roles = GeneRoles(["Pkinase", "YcaO", "a", "b", "LANC_like", "DUF4135"],
+                             ["cds(LANC_like and not Pkinase)", "cds(a xor b)", "cds(DUF4135 or LANC_like)"])
         fm._parts = {}
         both = cds("L1|_|g.gbk", "req", "a, b")                              # fails cds(a xor b): a neighbour
         tip = fm._tooltip(both)

@@ -244,6 +244,10 @@ def test_run_network_writes_files_page_and_benchmark():
         assert data["nodes"][2]["l"] == "../gator_neighborhoods_plots/window_3--gC_neighborhoods.html"
         assert data["nodes"][2]["lm"] == 0 and "--focal -w" in html and data["results"]
         assert data["meta"] == ["genus", "family"] and data["bench"][0]["best"] is True
+        # colour by query: grouped by role, plus each role's combinations (only those present)
+        roles = {t for n in data["nodes"] for t in n["q"].values()}
+        assert set(data["qreq"]) | set(data["qopt"]) == set(data["queries"]) and ("req" not in roles or data["qreq"])
+        assert 'value="qs:${role}:' in html and "function combos(" in html and "Families (click to highlight)" in html
         assert 'id="svg"' in html and "function exportSVG" in html                 # SVG export button
         assert all(f'id="{k}"' in html for k in ("nodeW", "nodeC", "repW", "repC", "edgeW", "edgeA", "edgeMode", "edgeC"))
         assert all(f'id="{k}"' in html for k in ("famExport", "famImport", "famReset")) and "function applyEdits" in html

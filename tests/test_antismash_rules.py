@@ -227,3 +227,26 @@ def test_genes_hit_only_by_not_names_do_not_centre_focal_weights_or_count_as_que
     assert xor.counts({"a"}) == {"a"} and xor.counts({"a", "b"}) == set() and xor.failed({"a", "b"}) == ["cds(a xor b)"]
     from gator_gc.search.rules import restricted_names
     assert restricted_names(Rule.parse("x and cds(a xor b) and not c and (a or d)")) == ["b", "c"]   # a is also free
+
+
+def test_a_hit_of_an_unmet_rule_neither_links_hits_nor_counts_as_a_query_gene(asm_dir):
+    """QueC is used only by @deazapurine. Next to a class-ii cluster, without GTP_cyclohydroI and PTPS, it is a neighbour:
+    it must not bridge an integrase 29 kb away (-rd 20 kb) to the cluster, as APH (class-v) did beside class-ii."""
+    from gator_gc.search.hits import outside_subrules
+    from gator_gc.search.rules import sub_members
+    asm = AntismashRules(asm_dir)
+    rule = Rule.parse("PF00589 and (@deazapurine or @lanthipeptide-class-ii)", {"PF00589": "PF00589"}, rules=asm)
+    assert rule.sub_only == {"GTP_cyclohydroI", "PTPS", "QueE", "QueC", "LANC_like", "DUF4135"}
+    lan = [_hit("LANC_like", "g5", 30_000), _hit("DUF4135", "g5", 30_000)]
+    integrase, quec = _hit("PF00589", "g9", 0), _hit("QueC", "g3", 15_000)
+    assert not _windows(rule, integrase, quec, *lan, gap=20_000)                    # QueC links nothing: no window
+    assert outside_subrules(rule, [integrase, quec, *lan]) == [quec]
+    near = _hit("PF00589", "g9", 15_000)                                             # integrase itself within 20 kb
+    (w,) = _windows(rule, near, *lan, gap=20_000)
+    assert {h.locus.split("|")[0] for h in w} == {"g9", "g5"}
+    # once @deazapurine holds around it, QueC counts and links again
+    deaza = [_hit("GTP_cyclohydroI", "g1", 11_000), _hit("PTPS", "g2", 13_000), quec]
+    assert outside_subrules(rule, [integrase, *deaza, *lan]) == []
+    assert len(_windows(rule, integrase, *deaza, *lan, gap=20_000)) == 1
+    genes = [{"PF00589"}, {"QueC"}, {"LANC_like", "DUF4135"}]
+    assert sub_members(rule.subrules, genes, [(0, 1000), (15_000, 16_000), (30_000, 31_000)]) == {2}
