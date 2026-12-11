@@ -194,6 +194,14 @@ def test_cli_plain_rule_keeps_86(tmp_path):
     a = build_parser().parse_args(["-d", str(tmp_path), "-o", str(tmp_path / "o"), "-q", str(tmp_path / "x.faa"),
                                    "-rule", "a and b"])
     assert config_from_args(a).required_distance_kb == 86 and not config_from_args(a).antismash_rules
+    assert config_from_args(a).dedup_exact                       # identical windows grouped before aligning, always
+    b = build_parser().parse_args(["-d", str(tmp_path), "-o", str(tmp_path / "o"), "-q", str(tmp_path / "x.faa"),
+                                   "-rule", "a and b", "--score-tables", "--dedup-exact"])
+    assert config_from_args(b).dedup_exact                       # the old flag is still accepted
+    assert config_from_args(b).score_tables and not config_from_args(a).score_tables
+    c = build_parser().parse_args(["-d", str(tmp_path), "-o", str(tmp_path / "o"), "-q", str(tmp_path / "x.faa"),
+                                   "-rule", "a and b", "--dedup-method", "all-vs-all", "-cp", "unique"])
+    assert (config_from_args(c).dedup_method, config_from_args(c).conservation_plot) == ("all-vs-all", "unique")
 
 
 def test_genes_hit_only_by_not_names_do_not_centre_focal_weights_or_count_as_query_genes(asm_dir):

@@ -1,17 +1,11 @@
-"""Identical proteins of the windows, collapsed for the deduplication's DIAMOND searches.
-
-Window proteins repeat a lot (a run over 1.9 million genomes had 20 million window proteins but only 467,488 distinct
-sequences). DIAMOND gives identical sequences identical alignments, so every search here runs on DISTINCT sequences only,
-with ``--dbsize`` set to the residues of the full (redundant) database so E-values are those of the full search. Each hit
-between two distinct sequences then stands for every pair of copies, and is expanded to windows in numpy, never written
-out row by row: the presence marks are exactly those of searching every copy.
-"""
+"""Identical proteins of the windows, collapsed so the deduplication's DIAMOND searches run on distinct sequences only."""
 from __future__ import annotations
 
 import hashlib
 import logging
+import os
 from array import array
-from typing import Dict, Iterator, List, Optional, Set, Tuple
+from typing import Dict, Iterator, List, Set, Tuple
 
 import numpy as np
 
@@ -39,7 +33,13 @@ def _ranges(starts: np.ndarray, counts: np.ndarray) -> np.ndarray:
 
 
 class WindowProteins:
-    """Every protein record of the windows' FASTA (``>number|cds\\nSEQ\\n``) with the id of its distinct sequence."""
+    """Every protein record of the windows' FASTA (``>number|cds\\nSEQ\\n``) with the id of its distinct sequence.
+
+    Window proteins repeat a lot (a run over 1.9 million genomes had 20 million window proteins but only 467,488 distinct
+    sequences). DIAMOND gives identical sequences identical alignments, so searches run on distinct sequences, with
+    ``--dbsize`` set to the residues of the full (redundant) database so E-values are those of the full search; each hit
+    stands for every pair of copies and is expanded to windows in numpy: the presence marks are exactly those of searching
+    every copy."""
 
     def __init__(self, fasta: str, distinct_path: str) -> None:
         keys, lens, digests = array("q"), array("i"), bytearray()
@@ -114,8 +114,6 @@ class WindowProteins:
     # ------------------------------------------------------------------ hits -> windows
     @staticmethod
     def _read_pairs(table: str, chunk: int = 5_000_000) -> Iterator[Tuple[np.ndarray, np.ndarray]]:
-        import os
-
         import pandas as pd
         if not os.path.exists(table) or os.path.getsize(table) == 0:
             return
@@ -199,10 +197,3 @@ class WindowProteins:
                     qn = name(r)
                     for sn in subjects:
                         yield [qn, sn] + c[2:]
-
-    @staticmethod
-    def remove(paths: List[Optional[str]]) -> None:
-        import os
-        for p in paths:
-            if p and os.path.exists(p):
-                os.remove(p)

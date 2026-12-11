@@ -1,10 +1,5 @@
-"""2D layout of the network, sparse and bounded so it stays fast at any size.
-
-Every family (at the lowest cutoff) is laid out on its own: force-directed when it has up to ``FR_MAX`` members, else a
-sunflower spiral with the most central windows in the middle. Then the families are arranged either force-directed (the
-``CORE_FAMILIES`` largest attract each other by their mean similarity; the rest go on rings around them) or in rows,
-largest first. No two families overlap in either arrangement.
-"""
+"""2D layout of the network: each family laid out on its own (force-directed, or a spiral when big), then the
+families arranged by similarity or in rows, never overlapping."""
 from __future__ import annotations
 
 from typing import Tuple
@@ -115,7 +110,7 @@ def arrange_force(net, labels: np.ndarray, local: np.ndarray, radius: np.ndarray
                   iterations: int = 300) -> np.ndarray:
     """Families placed by a force-directed layout of the family graph (weight = mean similarity of the pairs >= cutoff
     between two families): related families end up side by side. Only the ``CORE_FAMILIES`` largest linked families
-    take part; the others are packed on rings around them, largest first."""
+    take part; the others are packed in rows in a block beside them, largest first."""
     G = len(radius)
     sizes = np.bincount(labels, minlength=G).astype(np.float64)
     e = net.strong(cutoff)
@@ -154,23 +149,6 @@ def arrange_force(net, labels: np.ndarray, local: np.ndarray, radius: np.ndarray
     return local + centre[labels]
 
 
-def _rings(radius: np.ndarray, start: float, gap: float = 1.0) -> np.ndarray:
-    """Discs (sorted largest first) packed on concentric rings from ``start`` outwards, never overlapping."""
-    out = np.zeros((len(radius), 2))
-    R = start + radius[0]
-    ring_r = radius[0]
-    angle = 0.0
-    for i, r in enumerate(radius):
-        step = 2 * np.arcsin(min(1.0, (2 * ring_r + gap) / (2 * R))) * 1.02
-        if angle + step > 2 * np.pi - 1e-9 and angle > 0:
-            R += ring_r + r + gap
-            ring_r, angle = r, 0.0
-            step = 2 * np.arcsin(min(1.0, (2 * ring_r + gap) / (2 * R))) * 1.02
-        out[i] = (R * np.cos(angle), R * np.sin(angle))
-        angle += step
-    return out
-
-
 def _force_sized(w: np.ndarray, radius: np.ndarray, rng, iterations: int) -> np.ndarray:
     """Fruchterman-Reingold for discs of the given radii: linked discs attract (by weight), all repel, then overlaps are
     removed. Unlinked discs (singletons, unrelated families) are kept on the outside by a weak pull to the centre."""
@@ -195,10 +173,9 @@ def _force_sized(w: np.ndarray, radius: np.ndarray, rng, iterations: int) -> np.
 
 
 def _no_overlap(p: np.ndarray, radius: np.ndarray, gap: float) -> np.ndarray:
-    """Place the discs largest first, each at its force-directed position or, if that overlaps a placed disc, at the
-    nearest free spot around it: rings of 64 spots, 30% further each ring until one is free, then finer rings in
-    between, so even when every disc starts on the same spot it takes a few dozen rings, not thousands of steps. No two discs overlap afterwards,
-    and bigger discs keep more space between them (whitespace of about a third of their radii)."""
+    """Place the discs largest first, each at its position or, if that overlaps a placed disc, at the nearest free spot
+    around it (rings of 64 spots, 30% further each ring, then finer rings in between). Bigger discs keep more space
+    between them (about a third of their radii)."""
     order = np.argsort(-radius, kind="stable")
     out = p.copy()
     placed_c = np.zeros((len(p), 2))

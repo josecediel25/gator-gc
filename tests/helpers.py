@@ -140,7 +140,7 @@ def _fake_modular_search(hs):
     hs._block_size = lambda residues, cpus: 50                                   # 5 proteins of 10 residues per block
     ctl = {"blocks": [], "die_after": None, "die_mid_block": None}
 
-    def fake(groups, blocks, total, cpus, markers=False):
+    def fake(groups, blocks, total, cpus, markers=False, **progress):
         n = 0
         for b in blocks:
             ids = list(range(b.lo, b.hi))

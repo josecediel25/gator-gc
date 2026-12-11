@@ -360,8 +360,6 @@ def test_big_hmm_file_with_a_rule_loads_and_searches_only_the_named_profiles():
             lib2 = hm.HmmLibrary(); lib2.add_file(f, wanted={"nothing_here"})                 # no profile of this file is used: fine
             assert not lib2.hmms
             full = hm.HmmLibrary(); full.add_file(f); assert len(full.hmms) == 25000          # without a rule everything loads
-            c = hm.HmmHitCache(d)                                                             # a different subset never reuses a cache file
-            assert c.key(f, "evalue", 1e-5, "s", ["fam3"]) != c.key(f, "evalue", 1e-5, "s", ["fam3", "fam10"])
     finally:
         if saved is None: sys.modules.pop("pyhmmer", None)
         else: sys.modules["pyhmmer"] = saved
@@ -430,3 +428,17 @@ def test_an_unknown_rule_name_stops_the_run_before_the_search():
     p.library, p.rule = None, None
     with pytest.raises(GatorError, match="Unknown name 'pigZ'.*nothing was searched"):
         p._early_parameters()
+
+
+def test_a_long_absent_only_gene_starting_before_another_still_rejects_the_window():
+    """'not X': X hits are looked up within -rd of a run. A long X gene that starts before a short one must not be
+    skipped (the lookup used to step back only one gene)."""
+    from gator_gc.core.exceptions import NoValidWindowsError
+    h = lambda q, s, e, tag: Hit(q, "req", False, False, s, e, f"{tag}|_|g.gbk", "g.gbk|-|c1")
+    hits = [h("X", 0, 5000, "x_long"), h("X", 100, 200, "x_short"), h("A", 5500, 6000, "a1")]
+    try:
+        WindowFinder(1000, Rule.parse("A and not X")).find({"g.gbk|-|c1": hits})
+    except NoValidWindowsError:
+        pass
+    else:
+        raise AssertionError("X ends 500 bp before A (-rd 1000): the window must be rejected")

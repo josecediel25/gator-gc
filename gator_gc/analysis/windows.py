@@ -1,9 +1,5 @@
-"""Build gator windows from the SQLite index (no GenBank parsing), optionally writing window .gbff files.
-
-Per window: one range query gives the CDS (coordinates, product, translation); proteins stream into the
-all-vs-all database; ``CDSMeta`` records feed deduplication and figures. Window .gbff output (the only
-step that still needs the original files) parses just the one contig record, located by its byte offset.
-"""
+"""Build gator windows from the SQLite index (one range query per window), and write window .gbff files by parsing only
+the contig records that carry a window."""
 from __future__ import annotations
 
 import io
@@ -57,11 +53,13 @@ class WindowBuilder:
             out[contig_id] = per_locus
         return out
 
-    def _annotate(self, contig_id: str, locus: str) -> Annotation:
+    @staticmethod
+    def _annotate(per_locus: List[Dict[str, List[Hit]]], locus: str) -> Annotation:
+        """gator_* values of one CDS from its contig's hits (req, then opt)."""
         query, nrps, pks = None, False, False
         names: List[str] = []                       # a protein hit by several queries/HMMs lists all of them
-        for index in self._hit_index:
-            for h in index.get(contig_id, {}).get(locus, ()):
+        for index in per_locus:
+            for h in index.get(locus, ()):
                 query = h.query_type
                 nrps, pks = nrps or h.is_nrps, pks or h.is_pks
                 if not h.is_nrps and not h.is_pks and h.query_protein not in names:
@@ -134,24 +132,18 @@ class WindowBuilder:
             for db in readers:
                 db.con.close()
 
-    @staticmethod
-    def _finished(pending: deque) -> int:
-        future, n = pending.popleft()
-        future.result()                              # re-raises a worker's error (e.g. a changed genome file)
-        return n
-
     # ------------------------------------------------------------------ internals
     def _build_one(self, number: int, genome_id: str, ctg: ContigRow, hits: List[Hit], result: WindowSet,
-                   min_start: int, max_end: int, rows) -> WindowSpec:
+                   min_start: int, max_end: int, rows) -> None:
         name = f"window_{number}--{os.path.splitext(genome_id)[0]}{WINDOW_EXT}"
         contig_id = hits[0].genome_contig_id
         suffix = f"{GENOME_SEP}{genome_id}"
+        per_locus = [index.get(contig_id, {}) for index in self._hit_index]
 
         cds_list: List[CDSMeta] = []
-        annotations: Dict[str, Annotation] = {}
         for row in rows:
             locus = row.locus_tag + suffix
-            ann = annotations[locus] = self._annotate(contig_id, locus)
+            ann = self._annotate(per_locus, locus)
             cds_list.append(CDSMeta(
                 row.start - min_start, row.end - min_start, row.strand, locus, row.product or "no_annotation",
                 ann[0], ann[1], ann[2], ann[3],
@@ -163,7 +155,6 @@ class WindowBuilder:
         result.info[name] = WindowInfo(name, max_end - min_start, cds_list)
         if number % 100 == 0:                       # one line per 100 windows (a big run has hundreds of thousands)
             log.debug("Built %d windows (latest: %s, %d CDS)", number, name, len(cds_list))
-        return WindowSpec(number, min_start, max_end, annotations)
 
 
 def write_genbanks(cfg: GatorConfig, db: GatorDB, windows: WindowSet, names) -> int:
@@ -183,37 +174,43 @@ def write_genbanks(cfg: GatorConfig, db: GatorDB, windows: WindowSet, names) -> 
     writer = GenbankWindowWriter(cfg, db)
     workers = cfg.threads if cfg.threads > 1 else 0
     ctx = multiprocessing.get_context("fork") if sys.platform == "linux" else None
+    tasks = []                                       # (genome, its contigs, windows, bytes of GenBank text to parse)
+    for genome_id in sorted(by_genome):
+        items = []
+        for contig in sorted(by_genome[genome_id]):
+            ctg = db.contig(genome_id, contig)
+            if ctg is None:
+                raise GenomeProcessingError(f"Contig '{contig}' of genome '{genome_id}' is not in the database index")
+            items.append((contig, ctg, sorted(by_genome[genome_id][contig], key=lambda s: s.number)))
+        tasks.append((genome_id, items, sum(len(s) for _, _, s in items), sum(c.nbytes for _, c, _ in items)))
+    total = sum(t[2] for t in tasks)
     pool = make_pool(workers, ctx) if workers else None
     pending: deque = deque()
-    total = sum(len(s) for c in by_genome.values() for s in c.values())
-    bar = Progress("Writing GenBank files", total, "windows")
-    done = 0
+    # the time goes into parsing contig records: the ETA follows their bytes, not the number of windows
+    bar = Progress("Writing GenBank files", total, "windows", work=sum(t[3] for t in tasks))
     try:
-        for genome_id in sorted(by_genome):
-            items = []
-            for contig in sorted(by_genome[genome_id]):
-                ctg = db.contig(genome_id, contig)
-                if ctg is None:
-                    raise GenomeProcessingError(f"Contig '{contig}' of genome '{genome_id}' is not in the database index")
-                items.append((contig, ctg, sorted(by_genome[genome_id][contig], key=lambda s: s.number)))
-            n = sum(len(s) for _, _, s in items)
+        for genome_id, items, n, nbytes in tasks:
             if pool is not None:
-                pending.append((pool.submit(writer.write_genome, genome_id, items, writer._path(genome_id)), n))
+                pending.append((pool.submit(writer.write_genome, genome_id, items, writer._path(genome_id)), n, nbytes))
                 while len(pending) > 2 * workers:                       # bounded queue: memory stays small
-                    done += WindowBuilder._finished(pending)
-                    bar.set(done)
+                    _finished(pending, bar)
             else:
                 writer.write_genome(genome_id, items)
-                done += n
-                bar.set(done)
+                bar.update(n, work=nbytes)
         while pending:
-            done += WindowBuilder._finished(pending)
-            bar.set(done)
+            _finished(pending, bar)
     finally:
         if pool is not None:
             close_pool(pool, failed=sys.exc_info()[0] is not None)
         bar.close(summary=sys.exc_info()[0] is None)
     return total
+
+
+def _finished(pending: deque, bar: Progress) -> None:
+    """Wait for the oldest GenBank task; re-raises a worker's error (e.g. a changed genome file)."""
+    future, n, nbytes = pending.popleft()
+    future.result()
+    bar.update(n, work=nbytes)
 
 
 class GenbankWindowWriter:

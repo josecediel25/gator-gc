@@ -1,12 +1,13 @@
-"""Interactive clustered heatmap of the Gator focal scores (``clustermap_gfs.html``): one self-contained page with
-hover values, zoom, search, and PNG/SVG export."""
+"""Interactive clustered heatmap of the Gator focal scores (clustermap_gfs.html), one self-contained page."""
 from __future__ import annotations
 
 import base64
-import json
 from typing import Dict, List, Optional
 
 import numpy as np
+
+from .network_html import write_page
+
 
 def _viridis() -> List[str]:
     from matplotlib import cm
@@ -43,9 +44,7 @@ def write_heatmap_html(names: List[str], matrix: np.ndarray, trees: Dict[str, tu
                        "names": families["names"], "colors": families["colors"],
                        "key": f"gator-gc-families:{families.get('run', '')}:{families.get('linkage', 'average')}:"
                               f"{families.get('baseline', 'v1')}"}
-    payload = json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(TEMPLATE.replace("__TITLE__", title.replace("<", "&lt;")).replace("__DATA__", payload))
+    write_page(path, TEMPLATE, title, data)
 
 
 TEMPLATE = r"""<!DOCTYPE html>
@@ -79,6 +78,7 @@ TEMPLATE = r"""<!DOCTYPE html>
 <div id="foot"></div>
 <script>
 const D = __DATA__;
+__SHARED_JS__
 const n = D.n, NAMES = D.names;
 const dec = b => new Uint16Array(Uint8Array.from(atob(b), c => c.charCodeAt(0)).buffer);
 const V = dec(D.v), S = D.s ? dec(D.s) : null;               // [a*n+b]: window a, focal b (stored order); x10000
@@ -213,7 +213,6 @@ cv.addEventListener("mousedown", () => { drag = true; tip.style.display = "none"
 window.addEventListener("mouseup", () => { drag = false; });
 cv.addEventListener("wheel", ev => { ev.preventDefault(); const r = cv.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
   const f = Math.exp(-ev.deltaY * 0.0015), s2 = Math.min(Math.max(sc * f, 0.02), 80); ox = x - (x - ox) * s2 / sc; oy = y - (y - oy) * s2 / sc; sc = s2; draw(); }, {passive: false});
-const esc = s => String(s).replace(/[&<>]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"}[c]));
 document.getElementById("find").addEventListener("keydown", ev => {
   if (ev.key !== "Enter") return; const t = ev.target.value.trim().toLowerCase(); found = P.findIndex(a => NAMES[a].toLowerCase().includes(t));
   if (found >= 0) { sc = Math.max(sc, 14); oy = H / 2 - (found + 0.5) * sc; ox = DEND + 20; } draw(); });
@@ -227,23 +226,10 @@ famSel.onchange = () => { if (byFamily()) arrange(); foot(); famPanel(false); dr
 // pages follow each other's edits, also live when both are open), and exported/imported as the network page's file
 if (!F) document.getElementById("famBtn").style.display = "none";
 const ORIG = F ? {colors: F.colors.map(c => c.slice()), names: F.names.map(c => c.slice())} : null;
-function famEdits() {
-  const out = {};
-  F.cutoffs.forEach((c, ci) => F.names[ci].forEach((nm, k) => { const e = {};
-    if (F.colors[ci][k] !== ORIG.colors[ci][k]) e.color = F.colors[ci][k];
-    if (nm !== ORIG.names[ci][k]) e.label = nm;
-    if (Object.keys(e).length) (out[c] = out[c] || {})["F" + (k + 1)] = e; }));
-  return out;
-}
+function famEdits() { return famDiff(F.cutoffs, F.colors, ORIG.colors, (ci, k) => F.names[ci][k], ORIG.names); }
 function applyEdits(edits, reset) {
-  let n = 0;
   if (reset) F.cutoffs.forEach((c, ci) => { F.colors[ci] = ORIG.colors[ci].slice(); F.names[ci] = ORIG.names[ci].slice(); });
-  F.cutoffs.forEach((c, ci) => Object.entries((edits || {})[c] || {}).forEach(([fid, e]) => {
-    const k = parseInt(String(fid).replace(/^F/, ""), 10) - 1;
-    if (!(k >= 0 && k < F.names[ci].length)) return;
-    if (e.color && /^#[0-9a-f]{6}$/i.test(e.color)) { F.colors[ci][k] = e.color; n++; }
-    if (typeof e.label === "string" && e.label.trim()) { F.names[ci][k] = e.label.trim(); n++; } }));
-  return n;
+  return famApply(F.cutoffs, F.colors, (ci, k, v) => { F.names[ci][k] = v; }, edits);
 }
 function famSave() { try { localStorage.setItem(F.key, JSON.stringify(famEdits())); } catch (e) { /* storage unavailable */ } }
 if (F) {
@@ -252,7 +238,6 @@ if (F) {
     try { applyEdits(JSON.parse(ev.newValue || "{}"), true); } catch (e) { /* ignore */ } famPanel(false); draw(); });
 }
 const fpanel = document.getElementById("fpanel");
-const hex6 = c => /^#[0-9a-f]{6}$/i.test(c) ? c : /^#[0-9a-f]{3}$/i.test(c) ? "#" + [...c.slice(1)].map(x => x + x).join("") : "#888888";
 function famPanel(toggle) {
   if (!F) return;
   if (toggle) fpanel.style.display = fpanel.style.display === "block" ? "none" : "block";

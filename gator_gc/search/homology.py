@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Dict, List, Set, Tuple
@@ -40,7 +41,7 @@ class AllVsAllParser:
             return ("qseqid", "sseqid", "qstart", "qend", "sstart", "send", "bitscore", "pident")
         return ("qseqid", "sseqid")
 
-    # ---- compact presence marks for the all-vs-all deduplication (no per-line Python, no links) ----
+    # ---- compact presence marks of a full (redundant) table: the reference that WindowProteins.marks reproduces ----
     def _key_index(self):
         """Sorted array of (window number << 40 | cds id) with the matching window column and locus row."""
         if getattr(self, "_keys", None) is None:
@@ -61,8 +62,6 @@ class AllVsAllParser:
         """Read a 2-column (qseqid, sseqid) table of ANY size and keep only the distinct (focal locus row, hit window)
         pairs per focal window: {focal window column: (rows, hit window columns)}. Memory is proportional to the number
         of distinct pairs, not to the number of alignments."""
-        import os
-
         keys, widx, rowi = self._key_index()
         n_win = len(self.win_names)
         n_row = max((len(i.loci) for i in self.windows.info.values()), default=0) + 1
@@ -111,16 +110,6 @@ class AllVsAllParser:
         for rows_, wins_, f in zip(np.split(row, bounds), np.split(hit_win, bounds), focal[np.r_[0, bounds]]):
             out[int(f)] = (rows_, wins_)
         return out
-
-    def presence_from_marks(self, focal: str, marks: Dict[int, Tuple[np.ndarray, np.ndarray]]):
-        """Dense PresenceAbsence of one focal window built from :meth:`parse_marks` output (None if it has no hits)."""
-        entry = marks.get(self.win_index[focal])
-        if entry is None:
-            return None
-        loci = self.windows.info[focal].loci
-        matrix = np.zeros((len(loci), len(self.win_names)))
-        matrix[entry[0], entry[1]] = 1
-        return PresenceAbsence(focal, loci, matrix)
 
     def parse(self, dmnd_out: str) -> HomologyResult:
         with open(dmnd_out) as fh:

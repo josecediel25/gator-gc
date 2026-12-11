@@ -1,14 +1,11 @@
 """Window deduplication: greedy rounds, biggest window first, scored with the Gator Focal Score (GFS).
-
-A round takes the largest remaining window as the focal one, scores every window against it and drops those with GFS 1.0.
-The speed-ups (batches, lazy database rebuild, --dedup-exact, --dedup-method all-vs-all) never change which windows are
-kept in the default mode: it equals one focal window at a time against an always-shrinking database (docs/deduplication.md)."""
+Batches, lazy database rebuilds and --dedup-method never change which windows are kept (docs/deduplication.md)."""
 from __future__ import annotations
 
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Dict, List, Set
+from typing import Dict, List, Optional, Set
 
 import numpy as np
 
@@ -53,13 +50,47 @@ class _State:
     reassigned: Dict[str, str] = field(default_factory=dict)     # window already assigned that a later focal also matched
     reps: Set[str] = field(default_factory=set)
     removed: Set[str] = field(default_factory=set)               # duplicates that left the database (never a rep)
-    removed_idx: List[int] = field(default_factory=list)         # their columns in the presence matrices
+    removed_cols: Optional[np.ndarray] = None                    # bool per window column: in ``removed``
+    resolved: int = 0                                            # windows of ``pending`` assigned so far
     rounds: int = 0
     finished: bool = False
     bar: object = None                                           # progress bar (windows resolved)
-    marks: object = None                                         # all-vs-all presence pairs, reused for conservation
+    left: object = None                                          # _Forecast: focal windows to come (the bar's ETA)
+    marks: object = None                                        # all-vs-all presence pairs, reused for conservation
     dbsize: int = 0                                              # residues of all windows: --dbsize of every search
     result: DedupResult = field(default_factory=DedupResult)
+
+
+class _Forecast:
+    """Focal windows still to come, the work unit of the Deduplication bar's ETA (each focal is one share of DIAMOND and
+    scoring; windows resolved run far ahead of it, as early focals absorb the big groups). s = how far ahead in the
+    order absorbed windows lay (0: right after their focal, 1: spread at random over the windows left); h = focals per
+    window resolved in the recent rounds (the last 20% when s = 1, all when s = 0). Left = alive windows x h^(1 - s/2):
+    h when groups lie together in the order; sqrt(h) when spread, as the groups left are then smaller than the recent
+    ones (fit on simulated runs)."""
+    RECENT = 40                                                  # rounds in the recent stretch, at least
+
+    def __init__(self, order: List[str], alive: int) -> None:
+        self.pos = {w: i for i, w in enumerate(order)}
+        self.alive = alive                                       # windows with proteins (focal or absorbed, in the end)
+        self.spread, self.absorbed = 0.0, 0
+        self.hist = [(0, 0)]                                     # (focals, resolved) after each round
+
+    def absorb(self, focal: str, window: str) -> None:
+        if window != focal:
+            p = self.pos[focal]
+            self.spread += min(max(self.pos[window] - p, 0) / max(len(self.pos) - p - 1, 1), 1.0)
+            self.absorbed += 1
+
+    def total(self, focals: int, resolved: int) -> float:
+        """Focal windows in all, forecast after ``focals`` rounds resolved ``resolved`` windows."""
+        self.hist.append((focals, resolved))
+        s = min(2 * self.spread / self.absorbed, 1.0) if self.absorbed else 1.0
+        n = len(self.hist)
+        k = max(0, n - 1 - max(self.RECENT, int(n * (1 - 0.8 * s))))
+        f, r = focals - self.hist[k][0], resolved - self.hist[k][1]
+        h = min(f / r, 1.0) if r else 1.0
+        return focals + max(self.alive - resolved, 0) * h ** (1 - s / 2)
 
 
 class Deduplicator:
@@ -97,26 +128,8 @@ class Deduplicator:
                 cols.setdefault(f, []).append(j)
         return {f: np.array(sorted(v), dtype=np.int64) for f, v in cols.items()}
 
-    def _with_query_genes(self, pa: PresenceAbsence) -> PresenceAbsence:
-        """The presence table for CONSERVATION only: a required/optional gene of the focal also counts as present in
-        every window holding a gene hit by the same query/HMM (or of the same NRPS/PKS class), on top of DIAMOND - the
-        definition that found the windows (HMM hits can be too divergent for DIAMOND at -idt/-qc). Focal scores,
-        deduplication and the network keep the DIAMOND-only table, as in GATOR-GC 1.x."""
-        info = self.windows.info.get(pa.focal) or self.windows.info.get(strip_ext(pa.focal))
-        if info is None:
-            return pa
-        matrix = pa.matrix.copy()
-        for i, locus in enumerate(pa.loci):
-            c = info.by_locus.get(locus)
-            for f in (self._gene_features(c, self.roles) if c is not None else ()):
-                cols = self._features.get(f)
-                if cols is not None:
-                    matrix[i, cols] = 1
-        return PresenceAbsence(pa.focal, pa.loci, matrix)
-
     def _sort_key(self, window: str):
-        size = self.windows.info[window].record_length
-        return size, window.split("--", 1)[1] if "--" in window else window
+        return window_sort_key(self.windows, window)
 
     # ------------------------------------------------------------------ distinct-protein searches
     def _proteins(self) -> WindowProteins:
@@ -165,7 +178,8 @@ class Deduplicator:
         cfg = self.cfg
         win_names = self.parser.win_names
         order = [strip_ext(w) for w in sorted(win_names, key=self._sort_key, reverse=True)]
-        st = _State(pending={strip_ext(w) for w in win_names}, n_targets=len(win_names))
+        st = _State(pending={strip_ext(w) for w in win_names}, n_targets=len(win_names),
+                    removed_cols=np.zeros(len(win_names), dtype=bool))
 
         db = self.proteome
         exact: Dict[str, str] = {}
@@ -173,11 +187,18 @@ class Deduplicator:
             exact, db = self._collapse_exact(order, db)
             st.pending -= set(exact)
             st.n_exact = len(exact)
+            copies: Dict[str, List[str]] = {}
+            for dup, stand_in in exact.items():                # their score-table rows are the stand-in's (same proteins)
+                copies.setdefault(stand_in, []).append(dup)
+            self.tables.copies = copies
+            self.tables.copies_done = lambda stand_in: stand_in in st.dup_to_focal
         remaining = [w for w in order if w not in exact]
 
-        # exact duplicates are resolved instantly: start the bar there so the ETA uses the alignment speed only
-        with Progress("Deduplication", st.n_targets, "windows resolved", initial=st.n_exact,
-                      initial_note="grouped first: same proteins as a larger window") as bar:
+        # the bar counts only the windows that go through DIAMOND (identical ones were grouped above and logged there);
+        # its ETA follows the focal windows (the work), forecast as the rounds go
+        alive = sum(w in db for w in remaining)
+        st.left = _Forecast(remaining, alive)
+        with Progress("Deduplication", st.n_targets - st.n_exact, "windows resolved", work=alive) as bar:
             st.bar = bar
             if cfg.dedup_method == "all-vs-all":
                 self._all_vs_all(st, remaining, db)
@@ -188,59 +209,76 @@ class Deduplicator:
             if stand_in in st.dup_to_focal:
                 st.dup_to_focal[dup] = st.dup_to_focal[stand_in]
         st.result.unique_windows = self.tables.write_unique_comp(st.dup_to_focal, st.reassigned)
-        self._conservation(st)
-        self._figure_links(st)
+        unique = sorted({w for m in (st.dup_to_focal, st.reassigned) for w in m.values()})
+        link_marks = self._figure_links(st, unique)
+        self._conservation(st, unique, st.marks if st.marks is not None else link_marks)
         return st.result
 
-    def _figure_links(self, st: _State) -> None:
-        """The alignments the neighborhood figures draw: unique windows against each other only, LINK_CHUNK query windows
-        per DIAMOND call, each chunk written to a LinkStore in tmp/ and dropped, so memory stays that of one chunk."""
+    def _figure_links(self, st: _State, unique: List[str]) -> Optional[dict]:
+        """The alignments the neighborhood figures draw: unique windows against each other, LINK_CHUNK query windows per
+        DIAMOND call, each chunk written to a LinkStore in tmp/. Returns the presence marks of the same searches (for the
+        conservation), or None when no figures are drawn."""
         from ..data.linkstore import LinkWriter
-        unique = sorted({w for m in (st.dup_to_focal, st.reassigned) for w in m.values()})
         if not self.parser.collect_links or len(unique) < 2 or len(unique) > NEIGHBORHOOD_MAX:
-            return                                   # above NEIGHBORHOOD_MAX no neighborhood figures are drawn
+            return None                              # above NEIGHBORHOOD_MAX no neighborhood figures are drawn
         path = os.path.join(self.cfg.tmp_dir, "figure_links.sqlite")
         dmnd, recs, dbsize, faa = self._distinct_db(unique, "unique_windows")
-        writer = LinkWriter(path)
+        writer, marks = LinkWriter(path), {}
         with Progress("Figure links", len(unique), "unique windows") as bar:
             for k in range(0, len(unique), LINK_CHUNK):
                 chunk = unique[k:k + LINK_CHUNK]
-                _, hom = self._distinct_search(chunk, dmnd, recs, st.dbsize or dbsize, f"unique_links_{k // LINK_CHUNK}",
-                                               links=True)
+                got, hom = self._distinct_search(chunk, dmnd, recs, st.dbsize or dbsize, f"unique_links_{k // LINK_CHUNK}",
+                                                 links=True)
+                marks.update(got)                    # chunks hold different query windows
                 writer.add(hom.links, hom.hits)
                 bar.update(len(chunk))
         st.result.links, st.result.hits = writer.close(), {}
         remove_files([faa, dmnd])
         log.info("Figure links of %d unique windows: %.1f MB on disk (%s)", len(unique), os.path.getsize(path) / 1e6, path)
+        return marks
 
-    def _conservation(self, st: _State) -> None:
+    def _conservation(self, st: _State, unique: List[str], marks: Optional[dict]) -> None:
         """Conservation of each unique window's loci among the UNIQUE windows (each counted once) and weighted by the
-        number of windows each unique window represents (= all windows). Independent of the order of the rounds."""
+        number of windows each unique window represents (= all windows). A query gene of the focal also counts as present
+        in every window holding a gene hit by the same query/HMM (or of the same NRPS/PKS class), on top of DIAMOND."""
         from collections import Counter
 
         cfg, res = self.cfg, st.result
-        sizes = Counter(st.dup_to_focal.values())
-        unique = sorted({w for m in (st.dup_to_focal, st.reassigned) for w in m.values()})
         if not unique:
             return
-        cols = np.array([self.parser.win_index[u + WINDOW_EXT] for u in unique])
+        sizes = Counter(st.dup_to_focal.values())
+        win_index = self.parser.win_index
+        cols = np.array([win_index[u + WINDOW_EXT] for u in unique])
+        pos = np.full(len(self.parser.win_names), -1, dtype=np.int64)      # window column -> unique window position
+        pos[cols] = np.arange(len(unique))
+        everyone = np.arange(len(unique))
         weights = np.array([max(1, sizes.get(u, 0)) for u in unique], dtype=float)
-        marks = st.marks if st.marks is not None else self._unique_marks(unique)
+        with_feature = {f: p[p >= 0] for f, c in self._features.items() for p in (pos[c],)}
+        if marks is None:
+            marks = self._unique_marks(unique, st.dbsize)
         for u in unique:
-            pa = self.parser.presence_from_marks(u + WINDOW_EXT, marks)
-            if pa is None:
+            entry = marks.get(win_index[u + WINDOW_EXT])
+            if entry is None:
                 continue
-            uniq, weighted, n_u, n_all = conservation_measures(self._with_query_genes(pa), cols, weights)
-            info = self.windows.info.get(u + WINDOW_EXT) or self.windows.info.get(u)
-            if info is not None:
-                res.query_loci.update(c.locus for c in info.cds if self._gene_features(c, self.roles))
+            info = self.windows.info[u + WINDOW_EXT]
+            p = pos[entry[1]]
+            ok = p >= 0
+            matrix = np.zeros((len(info.loci), len(unique)))          # only the unique windows' columns
+            matrix[entry[0][ok], p[ok]] = 1
+            for i, locus in enumerate(info.loci):
+                for f in self._gene_features(info.by_locus[locus], self.roles):
+                    if f in with_feature:
+                        matrix[i, with_feature[f]] = 1
+            uniq, weighted, n_u, n_all = conservation_measures(PresenceAbsence(info.name, info.loci, matrix), everyone,
+                                                               weights)
+            res.query_loci.update(c.locus for c in info.cds if self._gene_features(c, self.roles))
             res.conservation_unique[u], res.conservation_weighted[u], res.conservation_n[u] = uniq, weighted, (n_u, n_all)
         res.conservation = res.conservation_unique if cfg.conservation_plot == "unique" else res.conservation_weighted
 
-    def _unique_marks(self, unique: List[str]):
-        """One small DIAMOND run of the unique windows against each other (all of them were in every round's database)."""
-        dmnd, recs, dbsize, faa = self._distinct_db(unique, "final_unique")
-        marks, _ = self._distinct_search(unique, dmnd, recs, dbsize, "final_unique_q", query_faa=faa, links=False)
+    def _unique_marks(self, unique: List[str], dbsize: int = 0):
+        """One DIAMOND run of the unique windows against each other, with the rounds' --dbsize."""
+        dmnd, recs, own, faa = self._distinct_db(unique, "final_unique")
+        marks, _ = self._distinct_search(unique, dmnd, recs, dbsize or own, "final_unique_q", query_faa=faa, links=False)
         remove_files([faa, dmnd])
         return marks
 
@@ -264,49 +302,48 @@ class Deduplicator:
             db = db.subset(set(exact), os.path.join(self.cfg.tmp_dir, "exact_unique.faa"))
         return exact, db
 
-    def _mask(self, pa, hom: HomologyResult, focal: str, st: _State) -> None:
-        """Make a focal's results look as if the already-removed windows were not in the database."""
-        if not st.removed_idx:
-            return
-        pa.matrix[:, st.removed_idx] = 0
-        removed_full = {w + WINDOW_EXT for w in st.removed}
-        if focal in hom.links:
-            hom.links[focal] = {hw: items for hw, items in hom.links[focal].items() if hw not in removed_full}
-        numbers = {self.windows.info[w].number for w in removed_full if w in self.windows.info}
-        l2w = self.windows.locus_to_window
-        for locus in self.windows.info[focal].loci:
-            hs = hom.hits.get(locus)
-            if hs:
-                hom.hits[locus] = {h for h in hs if l2w.get(h) not in numbers}
-
-    def _record(self, pa, st: _State) -> None:
-        """Conservation, score tables and duplicate assignment of one focal window."""
+    def _record(self, focal: str, entry, st: _State) -> None:
+        """Score one focal window from its presence marks ``entry`` (locus rows, window columns), write its score rows
+        and assign the windows it duplicates. Windows already removed count as absent from the database."""
         cfg, win_names = self.cfg, self.parser.win_names
-        score = self.scorer.score(pa)                             # DIAMOND for every gene (scores, duplicates)
+        rows, cols = entry
+        if st.removed:
+            keep = ~st.removed_cols[cols]
+            rows, cols = rows[keep], cols[keep]
+        loci = self.windows.info[focal].loci
+        score = self.scorer.score_marks(loci, rows, cols, len(win_names))     # DIAMOND for every gene
         if score is None:
-            log.warning("Focal %s has no required/optional loci to score", pa.focal)
+            log.warning("Focal %s has no required/optional loci to score", focal)
             return
         if cfg.gfs_baseline == "subtract":                        # everything below uses the rescaled score
-            b = shared_query_baseline(self.scorer, pa, score)      # the focal's query genes each window also has
-            score.v1, score.gfs = score.gfs, above_baseline(score.gfs, b)
+            score.v1, score.gfs = score.gfs, above_baseline(score.gfs, shared_query_baseline(score))
+        matrix = None
         if cfg.score_tables:                                      # per-focal tables only on request (--score-tables)
+            matrix = np.zeros((len(loci), len(win_names)))
+            matrix[rows, cols] = 1
+            score.weighted = matrix * self.scorer.weights(loci)[:, None]
+        pa = PresenceAbsence(focal, loci, matrix)
+        if cfg.score_tables:
             self.tables.write_presence_absence(pa, win_names)
             self.tables.write_gfs(pa, score, win_names)
         self.tables.append_dedup_gfs(pa, score, win_names)
-        focal = strip_ext(pa.focal)
+        stem = strip_ext(focal)
         cut = cfg.dedup_cutoff
         hits = np.flatnonzero(score.gfs == 1.0) if cut >= 1 else np.flatnonzero(score.gfs >= cut - 1e-9)
         if cut < 1:                                               # below 1.0 the window must also explain the focal
-            hits = self._reverse_ok(pa.focal, [int(j) for j in hits], cut, st)
+            hits = self._reverse_ok(focal, [int(j) for j in hits], cut, st)
         for j in hits:
             window = strip_ext(win_names[j])
             if window not in st.dup_to_focal:
-                st.dup_to_focal[window] = focal
+                st.dup_to_focal[window] = stem
+                if window in st.pending:
+                    st.resolved += 1
+                    st.left.absorb(stem, window)
                 if window not in st.reps:
                     st.removed.add(window)
-                    st.removed_idx.append(int(j))
+                    st.removed_cols[j] = True
             else:
-                st.reassigned[window] = focal
+                st.reassigned[window] = stem
 
     def _reverse_ok(self, focal: str, cols: List[int], cut: float, st: _State) -> List[int]:
         """The columns whose window scores >= ``cut`` with the FOCAL as the other window (the reverse direction): one small
@@ -314,7 +351,8 @@ class Deduplicator:
         assignment and need no check."""
         names = self.parser.win_names
         todo = [j for j in cols if strip_ext(names[j]) != strip_ext(focal) and strip_ext(names[j]) not in st.dup_to_focal]
-        keep = [j for j in cols if j not in set(todo)]
+        checked = set(todo)
+        keep = [j for j in cols if j not in checked]
         if not todo:
             return keep
         tag = f"reverse_{st.rounds}"
@@ -338,11 +376,20 @@ class Deduplicator:
                 keep.append(j)
         return sorted(keep)
 
-    def _finish_focal(self, rep: str, st: _State) -> None:
-        resolved = st.n_exact + len(st.pending & st.dup_to_focal.keys())
-        st.bar.set(resolved)
-        if st.pending.issubset(st.dup_to_focal):
-            st.finished = True
+    @staticmethod
+    def _finish_focal(st: _State) -> None:
+        st.bar.set(st.resolved, work=st.rounds, work_total=st.left.total(st.rounds, st.resolved))
+        st.finished = st.resolved >= len(st.pending)
+
+    def _round(self, rep: str, marks: dict, st: _State) -> None:
+        """One focal window: score it (if DIAMOND found anything) and update the bar."""
+        st.reps.add(rep)
+        st.rounds += 1
+        focal = rep + WINDOW_EXT
+        entry = marks.get(self.parser.win_index[focal])
+        if entry is not None:
+            self._record(focal, entry, st)
+        self._finish_focal(st)
 
     # ------------------------------------------------------------------ method 1: iterative (default)
     def _iterative(self, st: _State, remaining: List[str], db: FastaDB) -> None:
@@ -361,18 +408,11 @@ class Deduplicator:
             st.no_proteins += len(batch) - len(present)
             if present:
                 # presence only: the figures' links are searched once, among the unique windows (_figure_links)
-                marks, hom = self._distinct_search(present, dmnd, subject, dbsize, f"focal_batch_{batch_no}", links=False)
+                marks, _ = self._distinct_search(present, dmnd, subject, dbsize, f"focal_batch_{batch_no}", links=False)
                 for rep in present:
                     if rep in st.removed:           # resolved by an earlier focal of this batch: never a focal itself
                         continue
-                    st.reps.add(rep)
-                    st.rounds += 1
-                    focal = rep + WINDOW_EXT
-                    pa = self.parser.presence_from_marks(focal, marks)
-                    if pa is not None:
-                        self._mask(pa, hom, focal, st)
-                        self._record(pa, st)
-                    self._finish_focal(rep, st)
+                    self._round(rep, marks, st)
                     if st.finished:
                         break
             if st.finished:
@@ -402,12 +442,10 @@ class Deduplicator:
                 break
             if rep in st.removed or rep not in db:
                 continue
-            st.reps.add(rep)
-            st.rounds += 1
-            pa = self.parser.presence_from_marks(rep + WINDOW_EXT, marks)
-            if pa is not None:
-                if st.removed_idx:
-                    pa.matrix[:, st.removed_idx] = 0
-                self._record(pa, st)
-            self._finish_focal(rep, st)
+            self._round(rep, marks, st)
 
+
+
+def window_sort_key(windows: WindowSet, window: str):
+    """Deduplication order (reversed): window length, then the genome part of the name."""
+    return windows.info[window].record_length, window.split("--", 1)[1] if "--" in window else window

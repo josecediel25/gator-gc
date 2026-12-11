@@ -1,4 +1,4 @@
-"""Logging setup and a tiny stopwatch."""
+"""Logging setup, the progress bar, stage timers and the run's closing message."""
 from __future__ import annotations
 
 import logging
@@ -68,14 +68,17 @@ class Progress:
     _lock = threading.Lock()
 
     def __init__(self, label: str, total: int, unit: str = "", stream=None, initial: int = 0,
-                 initial_note: str = "done before this session") -> None:
+                 initial_note: str = "done before this session", work: float = 0.0) -> None:
         """``initial``: items already finished before the work counted by the bar (by an earlier session with --resume,
         or by a quick step such as grouping identical windows); the bar starts there and the ETA is based only on the
-        speed of the rest. ``initial_note`` says which, in the log."""
+        speed of the rest. ``initial_note`` says which, in the log. ``work``: total work when items differ in size
+        (bytes, proteins): pass each item's share to ``update``/``set`` and the ETA follows the work, not the count."""
         self.initial_note = initial_note
         self.label, self.total, self.unit = label, int(total), unit
         self.initial = min(max(int(initial), 0), self.total)
         self.done, self.t0, self._last = self.initial, time.time(), 0.0
+        self.work_total, self.work_done = float(work), 0.0
+        self._first = None                          # (time, work or items) of the first progress this session
         self._next_pct = 10 * (100 * self.done // self.total // 10 + 1) if self.total and self.done else 10
         self.stream = stream if stream is not None else sys.stderr
         self.tty = self.total > 0 and bool(getattr(self.stream, "isatty", lambda: False)())
@@ -101,13 +104,20 @@ class Progress:
     def __exit__(self, exc_type, exc, tb) -> None:
         self.close(summary=exc_type is None)
 
-    def update(self, n: int = 1) -> None:
-        self.set(self.done + n)
+    def update(self, n: int = 1, work: float = 0.0) -> None:
+        self.set(self.done + n, self.work_done + work)
 
-    def set(self, done: int) -> None:
+    def set(self, done: int, work: "float | None" = None, work_total: "float | None" = None) -> None:
+        """``work_total``: a new estimate of the total work, when it is only known as the loop runs."""
         self.done = min(max(done, self.done), self.total) if self.total else done
+        if work_total is not None:
+            self.work_total = float(work_total)
+        if work is not None:
+            self.work_done = max(work, self.work_done)
         if self.total <= 0:
             return
+        if self._first is None and self._progress() > 0:
+            self._first = (time.time(), self._progress())
         if self.tty:
             self.draw()
         self._log_progress()
@@ -127,12 +137,27 @@ class Progress:
             self._say("%s: %d/%d %s (%.1f%%), %s elapsed%s", self.label, self.done, self.total, self.unit,
                       100.0 * self.done / self.total, format_seconds(now - self.t0), self._eta())
 
+    def _progress(self) -> float:
+        """Work done this session: the work given to ``update``/``set``, else the items."""
+        return self.work_done if self.work_total > 0 else float(self.done - self.initial)
+
+    def eta_seconds(self) -> "float | None":
+        """Seconds left, or None until 1% of the session's work is done and progress was seen twice. The speed is
+        measured from the first progress on: the wait for the first item (worker processes starting, a search's first
+        block) is left out."""
+        fresh = self._progress()
+        todo = self.work_total if self.work_total > 0 else float(self.total - self.initial)
+        if self.done >= self.total or self._first is None or fresh < todo / 100:
+            return None
+        t_first, p_first = self._first
+        spent = time.time() - t_first
+        if fresh <= p_first or spent < 1.0:
+            return None
+        return max(todo - fresh, 0.0) * spent / (fresh - p_first)
+
     def _eta(self, sep: str = ", ") -> str:
-        """``<sep>ETA 5.4 h`` from this session's speed, or an empty string when it cannot be estimated yet."""
-        elapsed, fresh = time.time() - self.t0, self.done - self.initial
-        if fresh > 0 and elapsed >= 2.0 and self.done < self.total:
-            return f"{sep}ETA {format_seconds(elapsed * (self.total - self.done) / fresh)}"
-        return ""
+        left = self.eta_seconds()
+        return "" if left is None else f"{sep}ETA {format_seconds(left)}"
 
     def _line(self) -> str:
         elapsed = time.time() - self.t0

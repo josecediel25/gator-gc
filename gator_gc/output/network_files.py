@@ -1,5 +1,4 @@
-"""Network files: node and edge tables, families per cutoff, GraphML (Gephi, Cytoscape), Cytoscape .cyjs plus style,
-benchmark."""
+"""Network files: node/edge/family tables, GraphML, Cytoscape .cyjs and style, benchmark."""
 from __future__ import annotations
 
 import csv
@@ -87,28 +86,33 @@ def write_graphml(net: Network, cutoff: float, labels: np.ndarray, fams: List[Fa
     typ = lambda v: "boolean" if isinstance(v, bool) else "int" if isinstance(v, int) else "double" if isinstance(v, float) else "string"  # noqa: E731
     keys = [(k, typ(v)) for k, v in attrs[0].items()] + [("x", "double"), ("y", "double")] if attrs else []
     val = lambda v: ("true" if v else "false") if isinstance(v, bool) else str(v)                                    # noqa: E731
-    out = ['<?xml version="1.0" encoding="UTF-8"?>',
-           '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">']
-    for k, t in keys:
-        out.append(f'  <key id="{escape(k)}" for="node" attr.name="{escape(k)}" attr.type="{t}"/>')
-    ekeys = (("similarity", "double"), ("gfs_a_focal", "double"), ("gfs_b_focal", "double"), ("within_family", "boolean"),
-             ("width", "double"), ("color", "string"))
-    for k, t in ekeys:
-        out.append(f'  <key id="e_{k}" for="edge" attr.name="{k}" attr.type="{t}"/>')
-    out.append(f'  <graph id="gator_gc_network_{_cut(cutoff)}" edgedefault="undirected">')
-    for i, a in enumerate(attrs):
-        a = {**a, "x": f"{pos[i, 0] * SCALE:.2f}", "y": f"{pos[i, 1] * SCALE:.2f}"}
-        out.append(f'    <node id="{escape(a["name"])}">' + "".join(f'<data key="{escape(k)}">{escape(val(v))}</data>'
-                                                              for k, v in a.items()) + "</node>")
-    for i, j, d in _edges(net, cutoff, labels, colors):
-        out.append(f'    <edge source="{escape(net.windows[i])}" target="{escape(net.windows[j])}">'
-                   + "".join(f'<data key="e_{k}">{escape(val(v))}</data>' for k, v in d.items()) + "</edge>")
-    out += ["  </graph>", "</graphml>"]
-    with open(path, "w", encoding="utf-8") as fh:
+    with open(path, "w", encoding="utf-8") as fh:              # streamed: millions of edges would not fit as one string
+        out = ['<?xml version="1.0" encoding="UTF-8"?>',
+               '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">']
+        for k, t in keys:
+            out.append(f'  <key id="{escape(k)}" for="node" attr.name="{escape(k)}" attr.type="{t}"/>')
+        ekeys = (("similarity", "double"), ("gfs_a_focal", "double"), ("gfs_b_focal", "double"),
+                 ("within_family", "boolean"), ("width", "double"), ("color", "string"))
+        for k, t in ekeys:
+            out.append(f'  <key id="e_{k}" for="edge" attr.name="{k}" attr.type="{t}"/>')
+        out.append(f'  <graph id="gator_gc_network_{_cut(cutoff)}" edgedefault="undirected">')
+        for i, a in enumerate(attrs):
+            a = {**a, "x": f"{pos[i, 0] * SCALE:.2f}", "y": f"{pos[i, 1] * SCALE:.2f}"}
+            out.append(f'    <node id="{escape(a["name"])}">' + "".join(f'<data key="{escape(k)}">{escape(val(v))}</data>'
+                                                                  for k, v in a.items()) + "</node>")
         fh.write("\n".join(out) + "\n")
+        out = []
+        for i, j, d in _edges(net, cutoff, labels, colors):
+            out.append(f'    <edge source="{escape(net.windows[i])}" target="{escape(net.windows[j])}">'
+                       + "".join(f'<data key="e_{k}">{escape(val(v))}</data>' for k, v in d.items()) + "</edge>\n")
+            if len(out) >= BLOCK:
+                fh.write("".join(out))
+                out = []
+        fh.write("".join(out) + "  </graph>\n</graphml>\n")
 
 
 SCALE = 60.0          # layout units -> Cytoscape / Gephi pixels
+BLOCK = 100_000       # edges written to the GraphML and .cyjs files at a time
 
 
 def _node_size(windows: int) -> float:
@@ -150,16 +154,27 @@ def write_cyjs(net: Network, cutoff: float, labels: np.ndarray, fams: List[Famil
                meta_cols: List[str], path: str) -> None:
     """Cytoscape JSON (File > Import > Network from File): opens with the GATOR-GC layout and every annotation; load
     gator_gc_style.xml (File > Import > Styles from File) to apply the colours, sizes and family labels."""
-    nodes = [{"data": {"id": a["name"], **a}, "position": {"x": round(float(pos[i, 0]) * SCALE, 2),
-                                                          "y": round(float(pos[i, 1]) * SCALE, 2)}}
-             for i, a in enumerate(_node_attrs(net, labels, fams, colors, meta_cols))]
-    edges = [{"data": {"id": f"e{k}", "source": net.windows[i], "target": net.windows[j], "interaction": "gfs", **d}}
-             for k, (i, j, d) in enumerate(_edges(net, cutoff, labels, colors))]
-    doc = {"format_version": "1.0", "generated_by": "GATOR-GC", "target_cytoscapejs_version": "~2.1",
-           "data": {"name": f"GATOR-GC network (cutoff {_cut(cutoff)})", "cutoff": cutoff},
-           "elements": {"nodes": nodes, "edges": edges}}
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(doc, separators=(",", ":")))                 # dumps uses the C encoder; dump does not
+    dumps = lambda x: json.dumps(x, separators=(",", ":"))                # noqa: E731 - the C encoder (dump is not)
+    doc = dumps({"format_version": "1.0", "generated_by": "GATOR-GC", "target_cytoscapejs_version": "~2.1",
+                 "data": {"name": f"GATOR-GC network (cutoff {_cut(cutoff)})", "cutoff": cutoff},
+                 "elements": {"nodes": [], "edges": []}})
+    head, tail = doc.rsplit('[],"edges":[]', 1)
+    with open(path, "w", encoding="utf-8") as fh:            # streamed in blocks: the same text as one dumps of it all
+        fh.write(head + "[")
+        fh.write(",".join(dumps({"data": {"id": a["name"], **a}, "position": {"x": round(float(pos[i, 0]) * SCALE, 2),
+                                                                           "y": round(float(pos[i, 1]) * SCALE, 2)}})
+                          for i, a in enumerate(_node_attrs(net, labels, fams, colors, meta_cols))))
+        fh.write('],"edges":[')
+        block: List[str] = []
+        for k, (i, j, d) in enumerate(_edges(net, cutoff, labels, colors)):
+            block.append(dumps({"data": {"id": f"e{k}", "source": net.windows[i], "target": net.windows[j],
+                                         "interaction": "gfs", **d}}))
+            if len(block) >= BLOCK:
+                fh.write(("," if k >= len(block) else "") + ",".join(block))
+                block = []
+        if block:
+            fh.write(("," if k >= len(block) else "") + ",".join(block))
+        fh.write("]" + tail)
 
 
 STYLE = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>

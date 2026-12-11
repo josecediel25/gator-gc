@@ -1,4 +1,4 @@
-"""gator-gc command line"""
+"""gator-gc command line."""
 from __future__ import annotations
 
 import argparse
@@ -36,7 +36,9 @@ def config_from_args(a) -> GatorConfig:
         required_hmms=rq_hmm, optional_hmms=op_hmm, rule=a.rule, antismash_rules=asm.dir if asm is not None else "",
         rule_optional=list(getattr(a, "ro", None) or []),
         hmm_evalue=a.he, query_overlap=a.qo,
-        dedup_batch=a.dedup_batch, dedup_exact=a.dedup_exact, score_tables=a.score_tables, dedup_method=a.dedup_method, conservation_plot=a.conservation_plot,
+        dedup_batch=a.dedup_batch,
+        dedup_exact=True,               # identical windows are grouped before aligning (same results)
+        score_tables=a.score_tables, dedup_method=a.dedup_method, conservation_plot=a.conservation_plot,
         max_neighbors=a.max_neighbors, max_heatmap=a.max_heatmap, diamond_cluster_above=a.diamond_cluster_above, dedup_cutoff=a.dedup_cutoff, scoring=a.scoring,
         network_neighbors=a.network_neighbors, network_linkage=a.network_linkage, gfs_baseline=a.gfs_baseline, gfs_floor=a.gfs_floor, stop_after=a.stop_after or "",
         no_network=a.no_network, network_cutoffs=tuple(a.network_cutoffs), network_metadata=a.network_metadata,
@@ -111,7 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
     dd.add_argument("--dedup-batch", type=int, default=8, metavar="", dest="dedup_batch",
                     help="Focal windows per DIAMOND call (default: 8).")
     dd.add_argument("--dedup-exact", action="store_true", dest="dedup_exact",
-                    help="Collapse windows with identical proteins before aligning.")
+                    help=argparse.SUPPRESS)       # always on now; accepted for older commands
     dd.add_argument("--dedup-method", choices=["iterative", "all-vs-all"], default="iterative", metavar="", dest="dedup_method",
                     help="iterative (default) or all-vs-all (one DIAMOND run; more memory).")
     dd.add_argument("--dedup-cutoff", type=float, default=1.0, metavar="", dest="dedup_cutoff",

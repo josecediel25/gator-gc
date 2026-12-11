@@ -1,9 +1,4 @@
-"""gator-gc-genbanks: window GenBank files from a FINISHED gator-gc run, without running it again.
-
-    gator-gc-genbanks results unique            # one file per unique window (after deduplication)
-    gator-gc-genbanks results all               # every window
-    gator-gc-genbanks results -w window_3 window_7    # just these (or -w my_windows.txt)
-"""
+"""gator-gc-genbanks: window GenBank files from a finished gator-gc run, without running it again."""
 from __future__ import annotations
 
 import argparse

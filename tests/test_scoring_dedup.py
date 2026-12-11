@@ -31,6 +31,20 @@ def test_scoring_matches_scipy_formula():
     assert np.isclose(new.gfs.max(), 1.0)
 
 
+def test_scores_from_presence_marks_equal_the_dense_scores_bit_for_bit():
+    from gator_gc.analysis.scoring import shared_query_baseline
+    rng = np.random.default_rng(3)
+    loci = [f"l{i}" for i in range(23)]
+    scorer = FocalScorer({"l4", "l15"})
+    matrix = (rng.random((23, 500)) > 0.6).astype(float)
+    matrix[:, 7] = 1                                                         # a full match: exactly 1.0 both ways
+    rows, cols = np.nonzero(matrix)                                          # sorted by row, as the marks are
+    dense, sparse = scorer.score(PresenceAbsence("w.gbff", loci, matrix)), scorer.score_marks(loci, rows, cols, 500)
+    assert np.array_equal(dense.sums, sparse.sums) and np.array_equal(dense.gfs, sparse.gfs) and sparse.gfs[7] == 1.0
+    assert np.array_equal(shared_query_baseline(dense), shared_query_baseline(sparse))
+    assert scorer.score_marks(["x"], np.zeros(0, int), np.zeros(0, int), 5) is None
+
+
 def test_dedup_loop_with_fake_diamond():
     import gator_gc.workflow.dedup as dedup_mod
 
@@ -149,10 +163,12 @@ def test_dedup_modes_give_the_same_unique_windows_and_tables():
         res, comp, rows, _ = run(dedup_exact=True)                          # B and F have the same proteins as A
         assert res.unique_windows == base.unique_windows and comp == comp0
         collapsed = {"window_2--B.gbff", "window_6--F.gbff"}
-        assert not collapsed & {r[1] for r in rows} and not collapsed & {r[0] for r in rows}
-        assert [r for r in rows0 if r[1] not in collapsed] == rows
+        assert not collapsed & {r[0] for r in rows}                         # never focal windows
+        assert sorted(rows) == sorted(rows0)                                # their rows copied: same score table
         res, comp, rows, _ = run(dedup_exact=True, dedup_method="all-vs-all")
-        assert res.unique_windows == base.unique_windows and comp == comp0
+        assert res.unique_windows == base.unique_windows and comp == comp0 and sorted(rows) == sorted(rows0)
+        res, comp, rows, _ = run(dedup_exact=True, dedup_batch=1)
+        assert sorted(rows) == sorted(rows0)
 
         # conservation: independent calculation, identical in every mode (also with --dedup-exact)
         letters = {f"window_{n}--{k}": k for n, k in enumerate(fam, 1)}
@@ -412,3 +428,52 @@ def test_subtract_uses_the_query_genes_both_windows_share_so_a_missing_optional_
     assert np.isclose(v1, (w[0] + w[2] + w[3]) / w.sum())
     assert np.isclose(got, (v1 - shared) / (1 - shared), atol=1e-6) and got > 0
     assert v1 < full                                           # the per-window baseline would have clipped it to 0
+
+
+def test_dedup_bar_eta_follows_focal_windows():
+    """The bar counts windows resolved; its ETA follows the focal windows (the work), forecast by _Forecast."""
+    import random
+    from gator_gc.core import log as lg
+    from gator_gc.workflow.dedup import _Forecast
+    # heavy-tailed groups spread at random over the order; a focal absorbs its whole group
+    rng = random.Random(0)
+    order = [f"w{i}" for i in range(4000)]
+    group, i = {}, 0
+    while i < len(order):
+        k = min(int(rng.random() ** -0.9), len(order) - i)
+        for w in order[i:i + k]:
+            group[w] = i
+        i += k
+    rng.shuffle(order)
+    members = {}
+    for w in order:
+        members.setdefault(group[w], []).append(w)
+    left, done, trace = _Forecast(order, len(order)), set(), []
+    for w in order:
+        if w in done:
+            continue
+        for m in members[group[w]]:
+            done.add(m)
+            left.absorb(w, m)
+        trace.append((len(done), left.total(len(trace) + 1, len(done))))
+    focals = len(trace)
+    resolved, guess = trace[focals // 4 - 1]
+    assert resolved / len(order) > 0.5                     # a quarter of the work resolved over half the windows
+    assert abs(guess / focals - 1) < 0.25, (guess, focals)  # the forecast is close to the focal windows in all
+    assert trace[-1][1] == focals
+
+    seen = []                                              # in a run: work = focal rounds, ending at the forecast total
+    saved = lg.Progress.set
+    def record(self, done, work=None, work_total=None):
+        saved(self, done, work, work_total)
+        if self.label == "Deduplication":
+            seen.append((done, work, work_total))
+    lg.Progress.set = record
+    try:
+        fam = {"A": ["g1", "g2"], "B": ["g1", "g2"], "C": ["g1", "g2"], "D": ["g3"], "E": ["g4", "g5"]}
+        groups, _ = _dedup_run(fam, {"A": 9000, "B": 8000, "C": 7000, "D": 6000, "E": 5000})
+    finally:
+        lg.Progress.set = saved
+    focals = len(set(groups.values()))
+    assert [s[1] for s in seen] == list(range(1, focals + 1)) and seen[-1][0] == len(fam)
+    assert seen[-1][2] == focals

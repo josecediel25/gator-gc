@@ -97,7 +97,7 @@ def test_figures_at_scale_neighbor_cap_and_heatmap_limit():
         with tempfile.TemporaryDirectory() as d:
             cfg = GatorConfig(db_dir="x", output_dir=d, threads=1, max_neighbors=1, max_heatmap=2)
             fm = plotting.FigureMaker(cfg, ws, {}, ranked={wins[0].name: [w.name for w in wins]})
-            fm.neighborhood_plots({wins[0].name})
+            fm.render_all({wins[0].name}, heatmap=False, conservation=False, neighborhoods=True)
             tracks = {c[1] for c in calls if c[0] == "feature"}
             assert tracks == {wins[0].track_name, wins[1].track_name}, tracks     # focal + 1 neighbor, not the third
             csv = os.path.join(d, "c.csv")
@@ -327,3 +327,28 @@ def test_neighborhood_figures_get_the_windows_shown_menu_and_custom_figures_open
         js = re.search(r'<script id="gator-tracks">(.*?)</script>', html, re.S).group(1)
         (tmp_path / "t.js").write_text(js)
         assert subprocess.run(["node", "--check", str(tmp_path / "t.js")], capture_output=True).returncode == 0
+
+
+def test_figure_progress_counts_tracks_biggest_first(monkeypatch):
+    """Figures are drawn biggest first; the progress bar counts tracks, so the big figures at the start do not make
+    the ETA too long."""
+    import importlib
+    import types
+    monkeypatch.setitem(sys.modules, "pygenomeviz", _strict_pygenomeviz_stub()[0])
+    monkeypatch.delitem(sys.modules, "gator_gc.output.plotting", raising=False)
+    plotting = importlib.import_module("gator_gc.output.plotting")
+    done, bars = [], []
+
+    class Bar:
+        def __init__(self, label, total, unit): bars.append([total, unit, 0])
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def update(self, n=1): bars[-1][2] += n
+    monkeypatch.setattr(plotting, "Progress", Bar)
+    monkeypatch.setattr(plotting, "_render_worker", done.append)
+    fm = plotting.FigureMaker.__new__(plotting.FigureMaker)
+    fm.cfg = types.SimpleNamespace(threads=1, max_neighbors=3)
+    fm.ranked = {"a": ["a", "b"], "b": ["b", "a", "c", "d", "e"]}
+    fm._run_tasks([("cons", "a"), ("neigh", "a"), ("neigh", "b"), ("heat", "")])
+    assert done == [("heat", ""), ("neigh", "b"), ("neigh", "a"), ("cons", "a")]
+    assert bars == [[1 + 4 + 2 + 1, "tracks", 8]]                     # heatmap 1, focal + 3 neighbours, 2, 1

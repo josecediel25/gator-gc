@@ -1,7 +1,5 @@
-"""``gator-gc --resume``: stage checkpoints in ``<output>/checkpoint/`` so an interrupted run continues.
-
-A checkpoint is used only when a fingerprint of everything that influences the results matches, so stale work is never
-reused. SEARCH, WINDOWS and FULL checkpoints survive different option changes (docs/resume.md)."""
+"""``gator-gc --resume``: stage checkpoints in ``<output>/checkpoint/``, used only when the fingerprint of what shaped
+them matches (SEARCH, WINDOWS and FULL ones survive different option changes; docs/resume.md)."""
 from __future__ import annotations
 
 import dataclasses

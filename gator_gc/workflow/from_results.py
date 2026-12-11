@@ -1,7 +1,5 @@
-"""Rebuild windows of a FINISHED gator-gc run from its results folder, for the follow-up commands
-(gator-gc-genbanks, gator-gc-neighborhoods). Needs no checkpoint: the run's settings (gator_gc_settings.json), where
-each window is (windows_genbanks/windows.tsv), the hits (windows_genbanks/gator_hits.tsv) and the database are enough,
-so it works for any finished run and after upgrading gator-gc."""
+"""Rebuild windows of a finished gator-gc run for the follow-up commands, from its settings, windows.tsv, gator_hits.tsv
+and the database (no checkpoint needed)."""
 from __future__ import annotations
 
 import csv
@@ -159,7 +157,8 @@ class FinishedRun:
         f = focal + WINDOW_EXT
         if os.path.exists(self.cfg.concatenated_gfs):
             with open(self.cfg.concatenated_gfs, newline="") as fh:
-                for r in csv.reader(fh):
+                # only rows that can be the focal's are parsed (a quoted name starts with '"')
+                for r in csv.reader(line for line in fh if line.startswith((f, '"'))):
                     if r and r[0] == f and r[1][:-len(WINDOW_EXT)] in names:
                         out[r[1]] = float(r[2])
         return out

@@ -1,8 +1,5 @@
-"""Before a big deduplication: how large will the score table be? Measured on a random sample of distinct windows.
-
-Every window carries the query genes, so almost any two windows get a focal score above 0 and a row in the score table;
-how many do is a property of the data (how similar the windows are), not of the window count. A few hundred sampled
-windows aligned against each other (seconds) give that share, and with it the table size."""
+"""Before a big deduplication: the score-table size, from the share of window pairs that share a protein in a random
+sample of distinct windows aligned against each other."""
 from __future__ import annotations
 
 import json

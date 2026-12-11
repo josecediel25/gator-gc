@@ -1,10 +1,5 @@
-"""Similarity network of the unique windows from their Gator focal scores: gene cluster families at several cutoffs
-(average linkage), their labels, a reduced view for very big runs, and agreement with curated labels.
-
-Everything is sparse: only pairs that score above 0 are read, memory grows with the pairs kept (``max_pairs``), and
-the families are exact average linkage at every cutoff >= the lowest one (see :func:`average_linkage`). Details and
-file formats: docs/network.md.
-"""
+"""Similarity network of the unique windows: sparse pairs, gene cluster families at several cutoffs, their
+labels, a reduced view for very big runs and agreement with curated labels (docs/network.md)."""
 from __future__ import annotations
 
 import csv
@@ -153,14 +148,32 @@ def load_results(results_dir: str, similarity: str = "mean", min_cutoff: float =
     if os.path.exists(hits):
         by_number = {w.split("--", 1)[0]: w for w in windows}
         by_number.update({c.split("--", 1)[0]: c for cs in net.copies.values() for c in cs})
-        per_window: Dict[str, List[dict]] = {}
-        with open(hits, newline="") as fh:
-            for row in csv.DictReader(fh, delimiter="\t"):
-                w = by_number.get(f"window_{row.get('window')}")
-                if w and row.get("query_protein"):
-                    per_window.setdefault(w, []).append(row)
-        _window_queries(net, per_window, results_dir)
+        _window_queries(net, _hits_by_window(hits, by_number), results_dir)
     return net
+
+
+_HIT_COLS = ("locus", "query_protein", "query_type", "start_position", "end_position")
+
+
+def _hits_by_window(path: str, by_number: Dict[str, str]) -> Dict[str, List[Dict[str, str]]]:
+    """window -> its rows of gator_hits.tsv, only the columns the labels use (the file can hold tens of millions of
+    hits, most outside the network's windows)."""
+    out: Dict[str, List[Dict[str, str]]] = {}
+    with open(path, newline="") as fh:
+        rd = csv.reader(fh, delimiter="\t")
+        head = next(rd, [])
+        if "window" not in head or "query_protein" not in head:
+            return out
+        wi = head.index("window")
+        cols = [(k, head.index(k)) for k in _HIT_COLS if k in head]
+        qi = head.index("query_protein")
+        for row in rd:
+            if len(row) <= max(wi, qi) or not row[qi]:
+                continue
+            w = by_number.get("window_" + row[wi])
+            if w:
+                out.setdefault(w, []).append({k: row[i] for k, i in cols if i < len(row)})
+    return out
 
 
 def _window_queries(net: "Network", per_window: Dict[str, List[dict]], results_dir: str) -> None:
@@ -596,6 +609,9 @@ def describe(net: Network, labels: np.ndarray, label_by: Optional[str] = None) -
         req = [q for q in core if items[names[0]].get(q) == "req"]
         opt = [q for q in core if items[names[0]].get(q) == "opt"]
         parts: List[List[str]] = [[f"F{fid + 1}", "fam"]]
+        mixed = sorted((q for q in variable if q.startswith("@")), key=lambda q: (-counts[q], q))[:3]
+        if mixed:                                     # @rules met by only some windows (e.g. class I and class II)
+            req.append(" / ".join(f"{q} {counts[q] / k:.0%}" for q in mixed))
         if req:
             parts.append([" + ".join(sorted(req, key=lambda q: (not q.startswith("@"), q))), "req"])
         if opt:
@@ -615,6 +631,36 @@ def describe(net: Network, labels: np.ndarray, label_by: Optional[str] = None) -
         mean_sim = float(2 * fam_sum[fid] / (k * (k - 1))) if k > 1 else 1.0
         out.append(Family(fid, idx, rep, core, variable, label, round(mean_sim, 4), n_all, k, parts=parts))
     return out
+
+
+@dataclass
+class Built:
+    """A network clustered once: shared by the heatmap's family strip and gator_network/ in a run."""
+    net: Network
+    cutoffs: List[float]
+    labels: Dict[float, np.ndarray]             # cutoff -> family of every window
+    fams: Dict[float, List[Family]]             # cutoff -> families, labelled without metadata
+
+
+def check_cutoffs(cutoffs: Sequence[float]) -> List[float]:
+    cutoffs = sorted({round(float(c), 4) for c in cutoffs})
+    if not cutoffs or any(not 0 < c <= 1 for c in cutoffs):
+        raise ValueError("network cutoffs must be between 0 (excluded) and 1")
+    return cutoffs
+
+
+def build(results_dir: str, cutoffs: Sequence[float] = (0.3, 0.5, 0.7), similarity: str = "mean",
+          max_pairs: int = MAX_PAIRS, linkage: str = "average", baseline: Optional[str] = None,
+          tmp_dir: Optional[str] = None) -> Built:
+    """Load the network of a results folder and its families at every cutoff (none with fewer than two windows)."""
+    cutoffs = check_cutoffs(cutoffs)
+    net = load_results(results_dir, similarity, cutoffs[0], max_pairs, tmp_dir=tmp_dir, baseline=baseline)
+    net.linkage = linkage
+    if net.n < 2:
+        return Built(net, cutoffs, {}, {})
+    merges = cluster(net, cutoffs[0], method=linkage)
+    labels = {c: families_at(merges, net.n, c) for c in cutoffs}
+    return Built(net, cutoffs, labels, {c: describe(net, labels[c]) for c in cutoffs})
 
 
 # ------------------------------------------------------------------------------------------------ reduced view

@@ -1,19 +1,5 @@
-"""Protein-family scoring for very large runs (--scoring families, or auto above --diamond-cluster-above distinct windows).
-
-The 1.x deduplication aligns every focal window against every window, so its time and its score table grow with the
-square of the number of windows. Here:
-
-1. The distinct window proteins are grouped once into families with ``diamond cluster`` (``-idt`` as approximate identity,
-   ``-qc`` as member cover). A window becomes the list of its genes' families.
-2. A gene of window A is present in window B when B has a gene of the same family. The Gator focal score keeps its 1.x
-   formula (positional weights around the query genes), with this presence.
-3. Deduplication (largest window first, as in 1.x): windows scoring >= --dedup-cutoff in BOTH directions are grouped
-   under the focal window. Candidates come from an index family -> windows with a prefix filter (rarest families first),
-   which never misses a window that can reach the cutoff.
-4. Network pairs: each unique window keeps its best --network-neighbors windows above --gfs-floor, found among at most
-   CANDIDATES windows that share its rarest families. Output: concatenated_scores/neighbor_pairs.npz (16 bytes a pair).
-
-Memory and output grow with the number of windows and proteins, not with their square (docs/scaling.md)."""
+"""Protein-family scoring for very large runs (--scoring families, or auto above --diamond-cluster-above): windows become
+lists of protein families (diamond cluster), so time and output grow with the windows, not their square (docs/scaling.md)."""
 from __future__ import annotations
 
 import csv
@@ -107,24 +93,30 @@ class FamilyScoring:
         q = flat_q[starts[col] + row]                                            # the query genes' part of V
         self.Vq = sparse.csr_matrix((val[q], (col[q], fam[q])), shape=(n_win, n_fam))
         self.Vq.sum_duplicates()
-        self._row_family = (col, row, fam)
+        self._row_family = (col, row, fam)                                       # sorted by window, then locus
         del wp
         return V, W
+
+    def _families_of(self, j: int, n_loci: int) -> np.ndarray:
+        """Family of each locus of window j (-1: no protein)."""
+        col, row, fam = self._row_family
+        lo, hi = np.searchsorted(col, j), np.searchsorted(col, j, side="right")
+        out = np.full(n_loci, -1, dtype=np.int64)
+        out[row[lo:hi]] = fam[lo:hi]
+        return out
 
     # ------------------------------------------------------------------ scores
     @staticmethod
     def _scores(V, B, W, i: int, cands: np.ndarray, Vq=None):
         """GFS with window i as focal against ``cands`` (fwd) and with each candidate as focal against i (rev). With
         ``Vq`` (the query genes' weights), both are rescaled above the query genes the two windows share (the pairwise
-        baseline of --gfs-baseline subtract)."""
+        baseline of --gfs-baseline subtract), and the v1 scores follow: (fwd, rev, fwd v1, rev v1)."""
         vi, bi = V[i], B[i]
         Bc = B[cands]
-        if Vq is None:
-            fwd = np.asarray((Bc @ vi.T).todense()).ravel() / max(W[i], EPS)
-            rev = np.asarray((V[cands] @ bi.T).todense()).ravel() / np.maximum(W[cands], EPS)
-            return fwd, rev
         fwd = np.asarray((Bc @ vi.T).todense()).ravel() / max(W[i], EPS)
         rev = np.asarray((V[cands] @ bi.T).todense()).ravel() / np.maximum(W[cands], EPS)
+        if Vq is None:
+            return fwd, rev
         bf = np.asarray((Bc @ Vq[i].T).todense()).ravel() / max(W[i], EPS)
         br = np.asarray((Vq[cands] @ bi.T).todense()).ravel() / np.maximum(W[cands], EPS)
         return above_baseline(fwd, bf), above_baseline(rev, br), fwd, rev
@@ -138,7 +130,8 @@ class FamilyScoring:
         B = V.copy()
         B.data[:] = 1.0
         missing = W - np.asarray(V.sum(axis=1)).ravel()                          # weight of genes without a family match
-        order = sorted(range(len(self.names)), key=lambda j: self._sort_key(self.names[j]), reverse=True)
+        from .dedup import window_sort_key
+        order = sorted(range(len(self.names)), key=lambda j: window_sort_key(self.windows, self.names[j]), reverse=True)
         dup_to_focal: Dict[str, str] = {}
 
         # identical weighted family profiles (same families at the same weights, no gene without a protein): they score
@@ -167,8 +160,8 @@ class FamilyScoring:
         df = np.asarray(B[alive].sum(axis=0)).ravel()
         Bc = B.tocsc()
         reps: List[int] = []
-        with Progress("Deduplication (families)", len(self.names), "windows resolved", initial=len(dup_to_focal),
-                      initial_note="grouped first: same weighted gene families as a larger window") as bar:
+        first = len(dup_to_focal)                    # identical windows, grouped above (logged there): not in the bar
+        with Progress("Deduplication (families)", len(self.names) - first, "windows resolved") as bar:
             for j in order:
                 if not alive[j]:
                     continue
@@ -183,7 +176,7 @@ class FamilyScoring:
                     alive[dups] = False
                     for d in dups:
                         dup_to_focal[strip_ext(self.names[d])] = name
-                bar.set(len(dup_to_focal))
+                bar.set(len(dup_to_focal) - first)
         for w, rep in list(dup_to_focal.items()):                               # identical-family windows: follow their stand-in
             dup_to_focal[w] = dup_to_focal.get(rep, rep)
         unique = self.tables.write_unique_comp(dup_to_focal, {})
@@ -239,8 +232,6 @@ class FamilyScoring:
         stems = [strip_ext(self.names[j]) for j in reps]
         weights = np.array([max(1, sizes.get(s, 0)) for s in stems], dtype=float)
         Bd = B[reps].tocsc()
-        col, row, fam = self._row_family
-        fam_at = {(int(c), int(r)): int(f) for c, r, f in zip(col, row, fam)}
         feats = []                                                               # query features of every unique window
         for j in reps:
             info = self.windows.info[self.names[j]]
@@ -249,9 +240,10 @@ class FamilyScoring:
         for p, j in enumerate(reps):
             info = self.windows.info[self.names[j]]
             m = np.zeros((len(info.loci), len(reps)))
+            fam_of = self._families_of(int(j), len(info.loci))
             for r, locus in enumerate(info.loci):
-                f = fam_at.get((int(j), r))
-                if f is not None:
+                f = fam_of[r]
+                if f >= 0:
                     m[r, Bd.indices[Bd.indptr[f]:Bd.indptr[f + 1]]] = 1.0
                 m[r, p] = 1.0
                 c = info.by_locus.get(locus)
@@ -278,10 +270,6 @@ class FamilyScoring:
         hom = parser.parse(table)
         res.links, res.hits = hom.links, hom.hits
         remove_files([faa, dmnd, table])
-
-    def _sort_key(self, window: str):
-        size = self.windows.info[window].record_length
-        return size, window.split("--", 1)[1] if "--" in window else window
 
     @staticmethod
     def _dedup_candidates(V, Bc, df, missing, W, j, cut, alive) -> np.ndarray:
@@ -390,8 +378,6 @@ class FamilyScoring:
             rep_feats.append(per_row)
         feat_u = {x: len(set(v)) for x, v in feats.items()}
         feat_w = {x: float(size[np.unique(v)].sum()) for x, v in feats.items()}
-        col, row, fam = self._row_family
-        fam_at = {(int(c), int(r)): int(f) for c, r, f in zip(col, row, fam)}
         os.makedirs(cfg.conservation_tables_dir, exist_ok=True)
         path = os.path.join(cfg.conservation_tables_dir, "conservation_all_unique_windows.csv")
         with open(path, "w", newline="") as fh:
@@ -400,10 +386,11 @@ class FamilyScoring:
                         "Unique windows compared", "Windows represented", "Matched by"])
             for p, j in enumerate(reps):
                 info = self.windows.info[self.names[j]]
+                fam_of = self._families_of(int(j), len(info.loci))
                 for r, locus in enumerate(info.loci):
-                    f = fam_at.get((int(j), r))
-                    u = per_fam_u[f] if f is not None else 1.0
-                    a = per_fam_w[f] if f is not None else size[p]
+                    f = fam_of[r]
+                    u = per_fam_u[f] if f >= 0 else 1.0
+                    a = per_fam_w[f] if f >= 0 else size[p]
                     by = "protein family"
                     if r in rep_feats[p]:                                         # query genes: same query counts too
                         u = max([u] + [feat_u[x] for x in rep_feats[p][r]])

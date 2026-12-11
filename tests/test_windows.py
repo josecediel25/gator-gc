@@ -387,10 +387,9 @@ def test_protein_hit_by_two_queries_keeps_both_names():
     from types import SimpleNamespace as NS
     from gator_gc.analysis.windows import WindowBuilder
     hit = lambda q: NS(query_type="req", is_nrps=False, is_pks=False, query_protein=q)
-    wb = WindowBuilder.__new__(WindowBuilder)
-    wb._hit_index = [{"c": {"L1": [hit("AMP-binding"), hit("PP-binding")], "L2": [hit("PKS_KS")]}}, {}]
-    assert wb._annotate("c", "L1") == ("req", False, False, "AMP-binding, PP-binding")
-    assert wb._annotate("c", "L2")[3] == "PKS_KS" and wb._annotate("c", "L3") == (None, False, False, None)
+    per_locus = [{"L1": [hit("AMP-binding"), hit("PP-binding")], "L2": [hit("PKS_KS")]}, {}]       # the contig's req, opt hits
+    assert WindowBuilder._annotate(per_locus, "L1") == ("req", False, False, "AMP-binding, PP-binding")
+    assert WindowBuilder._annotate(per_locus, "L2")[3] == "PKS_KS" and WindowBuilder._annotate(per_locus, "L3") == (None, False, False, None)
 
 
 def test_window_rows_read_ahead_on_threads_give_identical_windows():

@@ -1,7 +1,4 @@
-"""Pre-flight check: which query features probably hit the SAME genes (protein-protein, hmm-protein, same modular class)?
-
-It runs before the long genome search because, in a pure-AND rule, overlapping required queries share one gene and windows
-carrying only that gene are rejected without notice (docs/query-overlap.md). HMM-vs-HMM overlap is not checked."""
+"""Pre-flight check, before the genome search: which query features probably hit the same genes (docs/query-overlap.md)."""
 from __future__ import annotations
 
 import csv
@@ -49,6 +46,9 @@ class Overlap:
 
 
 class QueryOverlapChecker:
+    """Protein-protein (DIAMOND), HMM-protein (pyhmmer) and same-modular-class pairs; HMM-vs-HMM overlap is not checked.
+    In a pure-AND rule, overlapping required queries share one gene and windows carrying only that gene are rejected."""
+
     def __init__(self, cfg: GatorConfig, queries: QuerySet, library=None, hmm_roles: Optional[Dict[str, str]] = None) -> None:
         self.cfg, self.queries = cfg, queries
         self.library, self.hmm_roles = library, hmm_roles or {}

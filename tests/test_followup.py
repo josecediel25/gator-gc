@@ -162,9 +162,10 @@ def test_gator_gc_neighborhoods_focal_draws_the_runs_own_figure_for_each_window(
     class FakeDiamond:
         def __init__(self, *a, **k): pass
         def makedb(self, fasta, db):
-            open(db, "w").write(""); return db
+            made.append(db); open(db, "w").write(""); return db
         def blastp(self, query, db, out, qc, idt, columns=None, dbsize=None, **k):
             open(out, "w").write("")
+    made = []
     real = tools.Diamond
     tools.Diamond = FakeDiamond
     try:
@@ -189,8 +190,14 @@ def test_gator_gc_neighborhoods_focal_draws_the_runs_own_figure_for_each_window(
                 assert drawn[0][1] == FigureMaker.SHOWN_NEIGHBORS                   # opens on the best 5, like the run's
                 assert paths[0].startswith(cfg.neighborhood_plots_dir) and drawn[0][2].endswith("_neighborhoods.html")
                 drawn.clear()
-                assert len(focal_figures(cfg.output_dir, ["all"])) == 3              # every unique window
-                assert drawn[1][0] == ["window_3", "window_4", "window_1"]
+                made.clear()
+                paths = focal_figures(cfg.output_dir, ["all"])
+                assert len(paths) == 3 and all(os.path.exists(p) for p in paths)  # every unique window
+                assert len(made) == 1                                                # their proteins aligned once
+                assert ["window_3", "window_4", "window_1"] in [t for t, _, _ in drawn]
+                drawn.clear()
+                focal_figures(cfg.output_dir, ["all"], max_neighbors=1)                # focal + its best neighbour
+                assert drawn and all(len(t) <= 2 for t, _, _ in drawn)
         finally:
             FigureMaker._save_html = real_save
     finally:
@@ -234,3 +241,37 @@ def test_neighborhoods_family_id_expands_to_representative_then_members_by_score
             expand_families(run, ["F1"], cutoff=0.7)
         with pytest.raises(GatorError, match="No family F3"):
             expand_families(run, ["F3"])
+
+
+def test_focal_rankings_keep_only_the_best_scores(tmp_path):
+    """--focal reads concatenated_gfs.csv once, keeping each focal's best --max-neighbors (ties: window number);
+    windows without a score follow in window order."""
+    import types
+    from gator_gc.neighborhoods_cli import _rankings
+    from gator_gc.workflow.from_results import FinishedRun
+    p = tmp_path / "c.csv"
+    p.write_text("Gator Focal Window,Gator Window,Gator Focal Score\n"
+                 "window_1--A.gbff,window_1--A.gbff,1.0\nwindow_1--A.gbff,window_3--C.gbff,0.5\n"
+                 "window_1--A.gbff,window_2--B.gbff,0.5\nwindow_1--A.gbff,window_4--D.gbff,0.9\n"
+                 "window_2--B.gbff,window_1--A.gbff,0.2\n")
+    run = types.SimpleNamespace(cfg=types.SimpleNamespace(concatenated_gfs=str(p)), number=FinishedRun.number)
+    unique = ["window_1--A", "window_2--B", "window_3--C", "window_4--D", "window_5--E"]
+    ranks, scores = _rankings(run, ["window_1--A", "window_2--B"], unique, 2)
+    assert ranks["window_1--A"] == ["window_4--D", "window_2--B"]                 # 0.9, then 0.5 with the lower number
+    assert scores["window_1--A"] == {"window_4--D": 0.9, "window_2--B": 0.5}
+    assert ranks["window_2--B"] == ["window_1--A", "window_3--C"]                 # unscored windows fill, in order
+
+
+def test_hits_table_writes_nan_statistics_as_na(tmp_path):
+    """An HMM hit without alignment details has a NaN cover: written as NA, like every missing statistic."""
+    import csv
+    from gator_gc.core.config import GatorConfig
+    from gator_gc.core.models import Hit
+    from gator_gc.output.tables import TableWriter
+    cfg = GatorConfig(db_dir="x", output_dir=str(tmp_path))
+    TableWriter(cfg).write_hits([Hit("PF1", "req", False, False, 1, 90, "t1|_|g.gbk", "g.gbk|-|c", None, float("nan"), 1e-5),
+                                 Hit("q", "req", False, False, 200, 290, "t2|_|g.gbk", "g.gbk|-|c", 60.123, 90.0, 2e-40)],
+                                {"t2|_|g.gbk": 3})
+    rows = list(csv.DictReader(open(cfg.hits_tsv), delimiter="\t"))
+    assert [(r["identity_pct"], r["query_cover_pct"], r["evalue"], r["window"]) for r in rows] == [
+        ("NA", "NA", "1e-05", "NA"), ("60.12", "90.0", "2e-40", "3")]

@@ -1,9 +1,5 @@
-"""Run reports: ``run_parameters.txt`` records everything that defines a run (command, rule, queries, HMMs, window
-settings, thresholds, database, tool versions) and, appended at the end, what came out of it. Together with
-``gator_gc.log`` (the process log) a run can be understood and reproduced without the terminal output.
-
-Writing a report never stops a run: failures are logged as warnings.
-"""
+"""run_parameters.txt: everything that defines a run, then what came out of it. Best effort: failures are
+only logged."""
 from __future__ import annotations
 
 import datetime
@@ -182,7 +178,6 @@ def gator_parameters_text(p, partial: bool = False) -> str:
     _kv(lines, "Grouping cutoff (--dedup-cutoff)", f"{cfg.dedup_cutoff:g}" + (" (both directions)" if cfg.dedup_cutoff < 1 else ""))
     if cfg.stop_after:
         _kv(lines, "Stop after (--stop-after)", f"{cfg.stop_after}: no deduplication, scores, figures or network")
-    _kv(lines, "Exact-duplicate collapse", "on (--dedup-exact)" if cfg.dedup_exact else "off")
 
     _section(lines, "Database")
     _kv(lines, "Directory (-d)", os.path.abspath(cfg.db_dir))
@@ -244,7 +239,7 @@ def pre_parameters_text(pipe, files: Optional[List[str]] = None) -> str:
     _section(lines, "Input")
     _kv(lines, "Genome locations (-g)", " ".join(cfg.genomes))
     _kv(lines, "Genome files found", len(files) if files is not None else "?")
-    _kv(lines, "Batch size (-b)", cfg.batch_size or "auto (4 x threads)")
+    _kv(lines, "Batch size (-b)", cfg.batch_size or 1000)
     _kv(lines, "Include spliced CDS", "no (--skip-compound)" if cfg.skip_compound else "yes (with /translation)")
     _section(lines, "Modular domains (NRPS/PKS)")
     _kv(lines, "E-value (-e)", f"{cfg.evalue:g}")
@@ -253,7 +248,7 @@ def pre_parameters_text(pipe, files: Optional[List[str]] = None) -> str:
     _section(lines, "Options")
     _kv(lines, "Restartable build (--resume)", "on" if cfg.resume and not cfg.update else "off")
     _kv(lines, "Keep protein FASTA", cfg.keep_faa)
-    _kv(lines, "Group identical proteins", "on" if getattr(cfg, "dedup", True) else "off (--no-protein-dedup)")
+    _kv(lines, "Identical proteins", "stored and searched once")
     _kv(lines, "Verbose console (-v)", cfg.verbose)
     return "\n".join(lines) + "\n"
 
@@ -270,10 +265,10 @@ def pre_results_text(pipe, status: str) -> str:
         _kv(lines, "  skipped", name)
     if cfg.update:
         _kv(lines, "Genomes already in the database (skipped)", getattr(pipe, "n_skipped_existing", 0))
-        _kv(lines, "Delta DIAMOND database", getattr(pipe, "shard_name", "") or "none (nothing added)")
+        _kv(lines, "Delta DIAMOND database", getattr(pipe, "shard_name", "") if getattr(pipe, "n_proteins", 0)
+            else "none (no new sequences)")
     _kv(lines, "CDS with protein", getattr(pipe, "n_cds", "?"))
-    if getattr(pipe, "dedup", False):
-        _kv(lines, "Identical copies (not searched)", getattr(pipe, "n_dup", 0))
+    _kv(lines, "Identical copies (not searched)", getattr(pipe, "n_dup", 0))
     _kv(lines, "NRPS/PKS proteins", getattr(pipe, "n_modular", "?"))
     for label, path in (("DIAMOND database", cfg.dmnd), ("Genome index", cfg.gatordb)):
         _kv(lines, label, f"{path}  ({_size(path)})")

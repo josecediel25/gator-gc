@@ -1,8 +1,4 @@
-"""Installation check (``gator-gc --doctor``) and DIAMOND discovery.
-
-Everything GATOR-GC needs installs with ``pip install gator-gc`` except DIAMOND, which is a separate C++ program. It is looked
-up in this order: the ``GATOR_GC_DIAMOND`` environment variable (path to the executable), then ``diamond`` on ``PATH``.
-"""
+"""Installation check (``gator-gc --doctor``) and DIAMOND discovery (``GATOR_GC_DIAMOND``, then ``diamond`` on PATH)."""
 from __future__ import annotations
 
 import argparse

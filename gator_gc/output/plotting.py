@@ -55,6 +55,7 @@ class FigureMaker:
                  scores: Optional[Dict[str, Dict[str, float]]] = None,
                  db_path: Optional[str] = None) -> None:
         self.cfg, self.windows, self.db_path = cfg, windows, db_path
+        self.neighborhood_dir = cfg.neighborhood_plots_dir    # where neighborhood figures go (gator-gc-neighborhoods -o)
         from ..data.linkstore import DictLinks
         # links and hits: a LinkStore on disk (runs: read per figure), or dicts (small figures)
         self.store = links if hasattr(links, "links") and hasattr(links, "has_hits") else DictLinks(links, hits)
@@ -63,6 +64,7 @@ class FigureMaker:
                         "tracks; rerun the deduplication to get them", getattr(self.store, "path", "?"))
             self.store = DictLinks()
         self.ranked, self.scores = ranked or {}, scores or {}
+        self.network = None                          # the run's network (analysis.network.Built), if already built
         from ..search.rules import GeneRoles
         self.roles = GeneRoles.of(cfg)               # which hits make a gene part of the cluster (and its cds() part)
         self._parts = self._subs = None              # the rule's cds(...) parts and @rules (see _rule_parts)
@@ -101,27 +103,35 @@ class FigureMaker:
         """Every figure in ONE worker pool, biggest first: the heatmap and the many-track neighborhood figures start
         immediately and the small ones fill the gaps, so no worker idles while one long figure finishes."""
         windows = [w for w in sorted(unique_windows) if w in self.windows.info]
-        tasks: List[Tuple[int, Tuple[str, str]]] = []
-        if heatmap:
-            tasks.append((10 ** 9, ("heat", "")))
+        tasks: List[Tuple[str, str]] = [("heat", "")] if heatmap else []
         if conservation:
             os.makedirs(self.cfg.conservation_plots_dir, exist_ok=True)
-            tasks += [(1, ("cons", w)) for w in windows]
+            tasks += [("cons", w) for w in windows]
         if neighborhoods:
             os.makedirs(self.cfg.neighborhood_plots_dir, exist_ok=True)
-            tasks += [(len(self.ranked[w][:self.cfg.max_neighbors + 1] if self.cfg.max_neighbors > 0 else self.ranked[w]), ("neigh", w))
-                      for w in windows if w in self.ranked]
-        tasks.sort(key=lambda t: -t[0])
-        self._run_tasks([t for _, t in tasks])
+            tasks += [("neigh", w) for w in windows if w in self.ranked]
+        self._run_tasks(tasks)
         log.info("Gator figures generated")
 
-    def _run_all(self, kind: str, names: List[str]) -> None:
-        self._run_tasks([(kind, n) for n in names])
+    def _shown(self, focal: str) -> List[str]:
+        """The windows of a neighborhood figure: the focal, then its best --max-neighbors."""
+        ranked = self.ranked[focal]
+        return ranked[:self.cfg.max_neighbors + 1] if self.cfg.max_neighbors > 0 else ranked
+
+    def _tracks(self, task: Tuple[str, str]) -> int:
+        """Tracks a figure draws: its cost, for the order and the progress bar. The heatmap is drawn first."""
+        kind, window = task
+        return 10 ** 9 if kind == "heat" else 1 if kind == "cons" else len(self._shown(window))
 
     def _run_tasks(self, tasks: List[Tuple[str, str]]) -> None:
+        """Draw ``tasks`` ((kind, window) pairs), biggest first, in a fork pool when --threads > 1. The progress bar
+        counts tracks, not figures: with the biggest figures first, a count of figures would make the ETA far too long."""
         global _ACTIVE
         _ACTIVE = self
-        with Progress("Figures", len(tasks), "figures") as bar:
+        cost = {t: self._tracks(t) for t in tasks}
+        tasks = sorted(tasks, key=lambda t: (-cost[t], t))
+        weight = {t: 1 if t[0] == "heat" else cost[t] for t in tasks}     # the heatmap: one step of the bar
+        with Progress(f"Figures ({len(tasks)})", sum(weight.values()), "tracks") as bar:
             if self.cfg.threads > 1 and len(tasks) > 1 and sys.platform == "linux":
                 import gc
                 gc.collect()
@@ -129,26 +139,17 @@ class FigureMaker:
                 ctx = multiprocessing.get_context("fork")
                 ex = make_pool(min(self.cfg.threads, len(tasks)), ctx)
                 try:
-                    for fut in as_completed([ex.submit(_render_worker, t) for t in tasks]):
+                    running = {ex.submit(_render_worker, t): t for t in tasks}
+                    for fut in as_completed(running):
                         fut.result()
-                        bar.update()
+                        bar.update(weight[running[fut]])
                 finally:
                     close_pool(ex, failed=sys.exc_info()[0] is not None)
                     gc.unfreeze()
             else:
                 for t in tasks:
                     _render_worker(t)
-                    bar.update()
-
-    def conservation_plots(self, unique_windows: Set[str]) -> None:
-        os.makedirs(self.cfg.conservation_plots_dir, exist_ok=True)
-        self._run_all("cons", [w for w in sorted(unique_windows) if w in self.windows.info])
-        log.info("Gator conservation figures generated")
-
-    def neighborhood_plots(self, unique_windows: Set[str]) -> None:
-        os.makedirs(self.cfg.neighborhood_plots_dir, exist_ok=True)
-        self._run_all("neigh", [w for w in sorted(unique_windows) if w in self.windows.info and w in self.ranked])
-        log.info("Gator neighborhood figures generated")
+                    bar.update(weight[t])
 
     # ------------------------------------------------------------------ clustermap
     def clustermap(self, concatenated_csv: str, out_html: str) -> None:
@@ -199,26 +200,28 @@ class FigureMaker:
 
     def _network_families(self):
         """The network's families of every unique window at each network cutoff, computed exactly as gator_network does
-        (same scores, average linkage, colours), for the heatmap's family strip. None if they cannot be computed."""
+        (same scores, linkage, colours), for the heatmap's family strip. None if they cannot be computed.
+        ``self.network``: the run's network, built once by the pipeline (or the error it raised)."""
         try:
-            from ..analysis.network import cluster, describe, families_at, load_results
+            from ..analysis.network import MAX_PAIRS, build
             from .network_html import family_colors
-            cuts = sorted({round(float(c), 4) for c in self.cfg.network_cutoffs})
-            net = load_results(self.cfg.output_dir, "mean", cuts[0], tmp_dir=os.path.join(self.cfg.tmp_dir, "heatmap_pairs"))
+            got = getattr(self, "network", None)
+            if isinstance(got, Exception):
+                raise got
+            if got is None:
+                got = build(self.cfg.output_dir, self.cfg.network_cutoffs,
+                            max_pairs=getattr(self.cfg, "network_max_pairs", MAX_PAIRS),
+                            linkage=getattr(self.cfg, "network_linkage", "average"),
+                            tmp_dir=os.path.join(self.cfg.tmp_dir, "heatmap_pairs"))
+            net = got.net
             if net.n < 2:
                 return None
-            net.linkage = getattr(self.cfg, "network_linkage", "average")
-            merges = cluster(net, cuts[0], method=net.linkage)
-            out = {"cutoffs": cuts, "windows": net.windows, "labels": [], "names": [], "colors": [],
-                   "run": os.path.basename(os.path.abspath(self.cfg.output_dir)), "linkage": net.linkage or "average",
-                   "baseline": net.baseline or "v1"}
-            for c in cuts:
-                lab = families_at(merges, net.n, c)
-                fams = describe(net, lab)
-                out["labels"].append([int(x) for x in lab])
-                out["names"].append([f.label for f in fams])
-                out["colors"].append(family_colors(fams))
-            return out
+            return {"cutoffs": got.cutoffs, "windows": net.windows,
+                    "labels": [[int(x) for x in got.labels[c]] for c in got.cutoffs],
+                    "names": [[f.label for f in got.fams[c]] for c in got.cutoffs],
+                    "colors": [family_colors(got.fams[c]) for c in got.cutoffs],
+                    "run": os.path.basename(os.path.abspath(self.cfg.output_dir)), "linkage": net.linkage or "average",
+                    "baseline": net.baseline or "v1"}
         except Exception as e:                       # the strip is an extra: never let it stop the heatmap
             log.warning("Heatmap: no family strip (%s)", e)
             return None
@@ -778,9 +781,7 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
         """Focal window on top, then ``self.ranked[focal]`` in that order (by score in a run; any order the user gives
         with gator-gc-neighborhoods), each flipped to the focal's orientation, with homology links between neighbours."""
         info = self.windows.info[focal]
-        ranked = self.ranked[focal]                       # focal first, then by descending GFS
-        if self.cfg.max_neighbors > 0:
-            ranked = ranked[:self.cfg.max_neighbors + 1]  # best neighbors only; the tables list them all
+        ranked = self._shown(focal)                       # focal first, then by descending GFS (best --max-neighbors)
         gv = self._new_gv()
         focal_hits, focal_strand = self._focal_hits(info.cds)
         track = gv.add_feature_track(info.track_name, info.record_length, labelmargin=0.03, line_kws=TRACK_LINE)
@@ -801,7 +802,7 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
         gfs = {self.windows.info[n].track_name: ("focal window" if n == focal else
                                                  f"GFS {own[n]:.2f}" if isinstance(own.get(n), (int, float)) else "")
                for n in ranked}
-        self._save_html(gv, out_path or os.path.join(self.cfg.neighborhood_plots_dir, f"{info.track_name}_neighborhoods.html"),
+        self._save_html(gv, out_path or os.path.join(self.neighborhood_dir, f"{info.track_name}_neighborhoods.html"),
                         self._sequences([(self.windows.info[n].track_name, self.windows.info[n].cds) for n in ranked]),
                         {k: v for k, v in gfs.items() if v},
                         shown if shown is not None else 0 if out_path else self.SHOWN_NEIGHBORS)   # custom: all chosen

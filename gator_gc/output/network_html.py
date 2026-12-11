@@ -67,9 +67,42 @@ def write_html(net: Network, cutoffs: List[float], labels: Dict[float, np.ndarra
         "grouped": net.grouped_cutoff, "scoring": net.scoring, "linkage": net.linkage, "baseline": net.baseline, "alt": net.alt_name, "run": title.split(": ", 1)[-1],
         "bench": bench or [],
     }
+    write_page(path, TEMPLATE, title, data)
+
+
+def write_page(path: str, template: str, title: str, data: Dict) -> None:
+    """A self-contained page from ``template``: its title, the helpers shared by the network and heatmap pages
+    (``__SHARED_JS__``) and ``data`` as JSON (``__DATA__``)."""
     payload = json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write(TEMPLATE.replace("__TITLE__", title.replace("<", "&lt;")).replace("__DATA__", payload))
+        fh.write(template.replace("__SHARED_JS__", SHARED_JS).replace("__TITLE__", title.replace("<", "&lt;"))
+                 .replace("__DATA__", payload))
+
+
+# Helpers of both pages. Family colour and label edits are kept per run in the browser, as {cutoff: {F#: {color, label}}}
+# with only what differs from the original, and shared live between the network and the heatmap page.
+SHARED_JS = r"""const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const hex6 = c => /^#[0-9a-f]{6}$/i.test(c) ? c : /^#[0-9a-f]{3}$/i.test(c) ? "#" + [...c.slice(1)].map(x => x + x).join("") : "#888888";
+function famDiff(cutoffs, colors, origColors, labelOf, origLabels) {
+  const out = {};
+  cutoffs.forEach((c, ci) => origColors[ci].forEach((_, k) => {
+    const e = {};
+    if (colors[ci][k] !== origColors[ci][k]) e.color = colors[ci][k];
+    if (labelOf(ci, k) !== origLabels[ci][k]) e.label = labelOf(ci, k);
+    if (Object.keys(e).length) (out[c] = out[c] || {})["F" + (k + 1)] = e;
+  }));
+  return out;
+}
+function famApply(cutoffs, colors, setLabel, edits) {   // returns the number of changes applied
+  let n = 0;
+  cutoffs.forEach((c, ci) => Object.entries((edits || {})[c] || {}).forEach(([fid, e]) => {
+    const k = parseInt(String(fid).replace(/^F/, ""), 10) - 1;
+    if (!(k >= 0 && k < colors[ci].length)) return;
+    if (e.color && /^#[0-9a-f]{6}$/i.test(e.color)) { colors[ci][k] = e.color; n++; }
+    if (typeof e.label === "string" && e.label.trim()) { setLabel(ci, k, e.label.trim()); n++; }
+  }));
+  return n;
+}"""
 
 
 PAGE_EDGES = 300_000            # edges drawn in the page; above, every node keeps its strongest ones
@@ -162,6 +195,7 @@ select,input[type=text]{width:100%;padding:4px 6px;border:1px solid #bbb;border-
 </div>
 <script>
 const D = __DATA__;
+__SHARED_JS__
 const N = D.nodes, E = D.edges;
 let cut = D.start, colorBy = "family", selFam = null, selNode = null, hover = -1, found = new Set();
 const cv = document.getElementById("cv"), tip = document.getElementById("tip"), panel = document.getElementById("panel");
@@ -172,7 +206,6 @@ const nbr = N.map(() => []);
 E.forEach(([i, j, w, x]) => { nbr[i].push([j, w, x]); nbr[j].push([i, w, x]); });   // x: the other score, if known
 nbr.forEach(l => l.sort((a, b) => b[1] - a[1]));
 const PART_COL = {req: "#7570B3", opt: "#C87137", mibig: "#222", meta: "#555"};   // label colours, as in the figures
-const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const fam = i => N[i].f[cut], famInfo = f => D.fams[cut][f];
 const radOf = c => { const k = +document.getElementById("nodeS").value;      // c = windows behind a node
   if (document.getElementById("sizeBy").value === "same") return 6 * k;
@@ -400,31 +433,12 @@ function exportSVG() {
 const ORIG = {colors: D.colors.map(c => c.slice()), labels: D.fams.map(fs => fs.map(f => f.label))};
 // colour/label edits: one key per run, linkage and score type, shared with the heatmap page (same browser)
 const STORE = `gator-gc-families:${D.run}:${D.linkage || "average"}:${D.baseline || "v1"}`, OLD_STORE = "gator-gc-network:" + document.title;
-function famEdits() {                                   // {cutoff: {F#: {color, label}}}: only what differs from the original
-  const out = {};
-  D.cutoffs.forEach((c, ci) => D.fams[ci].forEach((f, k) => {
-    const e = {};
-    if (D.colors[ci][k] !== ORIG.colors[ci][k]) e.color = D.colors[ci][k];
-    if (f.label !== ORIG.labels[ci][k]) e.label = f.label;
-    if (Object.keys(e).length) (out[c] = out[c] || {})["F" + (k + 1)] = e;
-  }));
-  return out;
-}
-function applyEdits(edits) {
-  let n = 0;
-  D.cutoffs.forEach((c, ci) => Object.entries((edits || {})[c] || {}).forEach(([fid, e]) => {
-    const k = parseInt(String(fid).replace(/^F/, ""), 10) - 1;
-    if (!(k >= 0 && k < D.fams[ci].length)) return;
-    if (e.color && /^#[0-9a-f]{6}$/i.test(e.color)) { D.colors[ci][k] = e.color; n++; }
-    if (typeof e.label === "string" && e.label.trim()) { D.fams[ci][k].label = e.label.trim(); n++; }
-  }));
-  return n;
-}
+function famEdits() { return famDiff(D.cutoffs, D.colors, ORIG.colors, (ci, k) => D.fams[ci][k].label, ORIG.labels); }
+function applyEdits(edits) { return famApply(D.cutoffs, D.colors, (ci, k, v) => { D.fams[ci][k].label = v; }, edits); }
 function famChanged() {
   try { localStorage.setItem(STORE, JSON.stringify(famEdits())); } catch (e) { /* storage may be unavailable */ }
   edgeKey = ""; legend(); draw();
 }
-const hex6 = c => /^#[0-9a-f]{6}$/i.test(c) ? c : /^#[0-9a-f]{3}$/i.test(c) ? "#" + [...c.slice(1)].map(x => x + x).join("") : "#888888";
 function editLabel(row, k) {
   const tx = row.querySelector(".tx"), inp = document.createElement("input");
   inp.className = "lbl"; inp.value = D.fams[cut][k].label; tx.replaceWith(inp); inp.focus(); inp.select();

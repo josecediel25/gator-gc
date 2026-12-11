@@ -138,6 +138,30 @@ def test_progress_bar_redraws_on_a_terminal_and_the_log_follows_along():
         root.removeHandler(h)
 
 
+def test_progress_eta_skips_the_wait_for_the_first_item_and_can_follow_work_instead_of_items():
+    import io
+    from gator_gc.core import log as lg
+    clock, saved = [0.0], lg.time.time
+    lg.time.time = lambda: clock[0]
+    try:
+        eta = lambda bar: bar.eta_seconds()                # noqa: E731
+        bar = lg.Progress("Figures", 100, "figures", stream=io.StringIO())
+        clock[0] = 60.0; bar.update()                     # worker processes start: the first figure after a minute
+        assert bar._eta() == ""                           # no speed yet: only the first item is done
+        for _ in range(19):
+            clock[0] += 1.0; bar.update()
+        assert abs(eta(bar) - 80.0) < 1e-6                # 1 figure a second since the first one, not 20 in 79 s
+        bar.close(summary=False)
+        clock[0] = 0.0                                    # biggest first: 10 items, the first holds half the work
+        bar = lg.Progress("GenBank", 10, "windows", stream=io.StringIO(), work=100.0)
+        clock[0] = 50.0; bar.update(1, work=50.0)
+        clock[0] = 60.0; bar.update(1, work=10.0)
+        assert abs(eta(bar) - 40.0) < 1e-6                # 1 unit of work a second: 40 left
+        bar.close(summary=False)
+    finally:
+        lg.time.time = saved
+
+
 def test_stage_timer_logs_start_and_finish():
     import logging
     from gator_gc.core.log import StageTimer

@@ -1,8 +1,4 @@
-"""Constants, defaults and the run configuration (single source of truth).
-
-Everything that used to be a module-level global or an ``args.*`` lookup buried in a
-function lives here, so no other module needs to import ``argparse`` or touch globals.
-"""
+"""Constants, defaults and the run configuration (GatorConfig, with every output path)."""
 from __future__ import annotations
 
 import os

@@ -275,7 +275,7 @@ def test_gator_gc_runs_the_network_stage_last():
         cfg2 = GatorConfig(db_dir="x", output_dir=os.path.join(d, "other"), no_network=True)
         pipeline.GatorPipeline.make_network(types.SimpleNamespace(cfg=cfg2))
         assert not os.path.exists(os.path.join(d, "other", "gator_network"))
-        from gator_gc.workflow import network as wn
+        from gator_gc.analysis import network as wn
         keep = wn.load_results
 
         def no_memory(*a, **k):
@@ -435,6 +435,12 @@ def test_family_labels_name_rules_leave_out_genes_that_do_not_count_and_mark_opt
     assert f.label == "F1: @lanthipeptide-class-i + p450 (kr) · BGC0000535"
     assert [k for _, k in f.parts] == ["fam", "req", "opt", "mibig"]
 
+    # a family of class I and class II windows: neither @rule is in every window, so both show with their share
+    net.rules = {ws[0]: {"lanthipeptide-class-i"}, ws[1]: {"lanthipeptide-class-ii"}}
+    net.rule_profiles["lanthipeptide-class-ii"] = {"LANC_like"}
+    (f,) = describe(net, np.array([0, 0]))
+    assert f.label == "F1: @lanthipeptide-class-i 50% / @lanthipeptide-class-ii 50% + p450 (kr) · BGC0000535", f.label
+
 
 def test_plain_rule_family_labels_keep_the_cds_parts(tmp_path):
     import json
@@ -451,3 +457,33 @@ def test_plain_rule_family_labels_keep_the_cds_parts(tmp_path):
     _window_queries(net, per, str(tmp_path))
     (f,) = describe(net, np.array([0, 0]))
     assert f.label == "F1: cds(DUF4135 and LANC_like) + cds(a xor b) + p450"    # a in one window, b in the other
+
+
+def test_cytoscape_files_written_in_blocks_match_one_dump(monkeypatch):
+    """The .cyjs and GraphML files are streamed block by block: the same text as building them whole."""
+    import json
+    import tempfile
+    import xml.etree.ElementTree as ET
+    import numpy as np
+    from gator_gc.analysis.network import Network, describe
+    from gator_gc.output import network_files as nf
+    from gator_gc.output.network_html import family_colors
+    n = 5
+    a, b = np.array([0, 0, 1, 2, 3], np.int32), np.array([1, 2, 2, 3, 4], np.int32)
+    sim = np.array([0.9, 0.8, 0.7, 0.6, 0.95], np.float32)
+    net = Network([f"window_{i}--G{i}" for i in range(n)], a, b, sim, sim, sim)
+    lab = np.array([0, 0, 0, 1, 1])
+    fams = describe(net, lab)
+    col, pos = family_colors(fams), np.arange(2 * n, dtype=float).reshape(n, 2)
+    with tempfile.TemporaryDirectory() as d:
+        texts = []
+        for block in (2, 10 ** 6):
+            monkeypatch.setattr(nf, "BLOCK", block)
+            nf.write_cyjs(net, 0.5, lab, fams, col, pos, [], os.path.join(d, "n.cyjs"))
+            nf.write_graphml(net, 0.5, lab, fams, col, pos, [], os.path.join(d, "n.graphml"))
+            texts.append((open(os.path.join(d, "n.cyjs")).read(), open(os.path.join(d, "n.graphml")).read()))
+        assert texts[0] == texts[1]
+        doc = json.loads(texts[0][0])
+        assert texts[0][0] == json.dumps(doc, separators=(",", ":"))
+        assert [e["data"]["id"] for e in doc["elements"]["edges"]] == [f"e{k}" for k in range(5)]
+        assert len(ET.fromstring(texts[0][1]).findall(".//{http://graphml.graphdrawing.org/xmlns}edge")) == 5

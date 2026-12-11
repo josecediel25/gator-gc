@@ -1,6 +1,7 @@
 """Genome-wide hit parsing and detection of gator windows (clusters of required proteins)."""
 from __future__ import annotations
 
+import gc
 import logging
 import time
 from bisect import bisect_left, bisect_right
@@ -12,12 +13,15 @@ import numpy as np
 
 from ..core.config import FIELD_SEP, GENOME_SEP
 from ..core.exceptions import GatorError, NoValidWindowsError
+from ..core.log import Progress
 from ..data.gatordb import GatorDB
 from ..core.models import Hit
-from .queries import QuerySet
+from .queries import HmmStats, QuerySet, hit_ids
 from .rules import Rule
 
 log = logging.getLogger(__name__)
+
+LOCATE_CHUNK = 2_000_000     # hits located at a time (see group_hits_by_contig)
 
 
 class GenomeFilter:
@@ -35,10 +39,9 @@ class GenomeFilter:
         ok = (k >= 0) & (ids <= self.hi[np.maximum(k, 0)])
         return np.where(ok, self.gid[np.maximum(k, 0)], -1)
 
-    def kept(self, ids: Set[int]) -> np.ndarray:
+    def kept(self, ids) -> np.ndarray:
         """The ids (sorted) in genomes that could hold a window; ids of unknown genome are kept (they fail as before)."""
-        a = np.fromiter(ids, dtype=np.int64, count=len(ids))
-        a.sort()
+        a = hit_ids(ids)
         g = self.genomes(a)
         return a[(g < 0) | np.isin(g, self.keep, assume_unique=False)]
 
@@ -61,7 +64,7 @@ def genome_prefilter(queries: QuerySet, rule: Rule, db: GatorDB) -> Optional[Gen
     probe = GenomeFilter(lo, hi, gid, np.empty(0, dtype=np.int64), db)
     sets, total = {}, 0
     for q in queries.of_type("req"):
-        a = np.fromiter(q.hits, dtype=np.int64, count=len(q.hits))
+        a = hit_ids(q.hits)
         g = probe.genomes(a)
         sets[q.header] = np.unique(g[g >= 0])
         total += len(a)
@@ -77,6 +80,22 @@ def genome_prefilter(queries: QuerySet, rule: Rule, db: GatorDB) -> Optional[Gen
     return probe
 
 
+def _with_stats(q, ids: np.ndarray, step: int = 100_000):
+    """(CDS id, (identity %, cover %, E-value)) for ``ids`` (sorted hits of ``q``); None where not applicable. HMM hits
+    keep their statistics as arrays: read a slice at a time."""
+    if not isinstance(q.stats, HmmStats):
+        for sid in ids.tolist():
+            st = q.stats.get(sid)
+            yield sid, ((st[0], st[1], st[2]) if st else (None, None, None))
+        return
+    h, same = q.stats.hits, {}               # copies of a protein share its values: one float object each (memory)
+    for i in range(0, len(ids), step):
+        part = ids[i:i + step]
+        k = np.searchsorted(h.ids, part)
+        for sid, c, e in zip(part.tolist(), h.cover[k].tolist(), h.evalue[k].tolist()):
+            yield sid, (None, None if c != c else same.setdefault(c, c), same.setdefault(e, e))
+
+
 def group_hits_by_contig(queries: QuerySet, query_type: str, db: GatorDB, threads: int = 1,
                          keep: Optional[GenomeFilter] = None) -> Tuple[Dict[str, List[Hit]], Set[str]]:
     """Group every hit of the 'req' (or 'opt') queries by ``<genome file>|-|<contig>``.
@@ -85,36 +104,65 @@ def group_hits_by_contig(queries: QuerySet, query_type: str, db: GatorDB, thread
     located instead)."""
     wanted = list(queries.of_type(query_type))
     use = keep is not None and not keep.disabled
-    ids_of = {q.header: (keep.kept(q.hits).tolist() if use else sorted(q.hits)) for q in wanted}
-    todo = sorted({i for ids in ids_of.values() for i in ids})
+    ids_of = {q.header: (keep.kept(q.hits) if use else hit_ids(q.hits)) for q in wanted}
+    todo = np.unique(np.concatenate(list(ids_of.values()))) if ids_of else np.empty(0, dtype=np.int64)
     if use:
-        log.info("Hits of '%s' queries to locate: %d of %d", query_type, len(todo), len({i for q in wanted for i in q.hits}))
-    info = db.cds_lookup(todo, threads=threads)
-    if use and todo:
-        a = np.asarray(todo, dtype=np.int64)
-        for sid, g in zip(a.tolist(), keep.genomes(a).tolist()):
-            row = info.get(sid)
-            if g >= 0 and row is not None and row[0] != keep.name(g):
-                log.warning("Genome prefilter: protein %d belongs to %s, not %s as its id says; locating every hit "
-                            "instead", sid, row[0], keep.name(g))
-                keep.disabled = True
-                return group_hits_by_contig(queries, query_type, db, threads)
-    by_contig: Dict[str, List[Hit]] = {}
-    proteins: Set[str] = set()
+        log.info("Hits of '%s' queries to locate: %d of %d", query_type, len(todo),
+                 len(np.unique(np.concatenate([hit_ids(q.hits) for q in wanted]))))
+    by_q: Dict[str, Dict[str, List[Hit]]] = {q.header: {} for q in wanted}      # query -> contig -> hits
+    names: Dict[Tuple[str, str], str] = {}                  # one contig id string per contig, shared by its hits
+    done = dict.fromkeys(by_q, 0)
+    was = gc.isenabled()
+    gc.disable()                        # millions of new objects, none in cycles: collector passes are pure cost
+    bar = Progress("Locating hits", len(todo), "hits") if len(todo) >= 20_000 else None    # one bar over all slices
+    try:
+        for lo in range(0, len(todo), LOCATE_CHUNK):            # the lookup rows cost ~400 B per hit: a slice at a time
+            part = todo[lo:lo + LOCATE_CHUNK]
+            info = db.cds_lookup(part.tolist(), threads=threads, bar=bar)
+            if use:
+                for sid, g in zip(part.tolist(), keep.genomes(part).tolist()):
+                    row = info.get(sid)
+                    if g >= 0 and row is not None and row[0] != keep.name(g):
+                        log.warning("Genome prefilter: protein %d belongs to %s, not %s as its id says; locating every hit "
+                                    "instead", sid, row[0], keep.name(g))
+                        keep.disabled = True
+                        if bar is not None:
+                            bar.close(summary=False)
+                            bar = None
+                        return group_hits_by_contig(queries, query_type, db, threads)
+            for q in wanted:
+                ids, out = ids_of[q.header], by_q[q.header]
+                end = int(np.searchsorted(ids, part[-1], side="right"))
+                header, qtype, nrps, pks = q.header, q.query_type, q.is_nrps, q.is_pks
+                for sid, (ident, cover, evalue) in _with_stats(q, ids[done[q.header]:end]):     # sorted -> reproducible runs
+                    row = info.get(sid)
+                    if row is None:
+                        raise GatorError(f"Hit id {sid} is not in the database index. Were the .dmnd and .gatordb built "
+                                         "together by the same pre-gator-gc run?")
+                    genome_file, contig, start, end_pos, tag = row
+                    contig_id = names.get((genome_file, contig))
+                    if contig_id is None:
+                        contig_id = names[genome_file, contig] = f"{genome_file}{FIELD_SEP}{contig}"
+                    hits = out.get(contig_id)
+                    if hits is None:
+                        hits = out[contig_id] = []
+                    hits.append(Hit(header, qtype, nrps, pks, start, end_pos, f"{tag}{GENOME_SEP}{genome_file}", contig_id,
+                                    ident, cover, evalue))
+                done[q.header] = end
+            del info
+    finally:
+        if was:
+            gc.enable()
+        if bar is not None:
+            bar.close(summary=bar.done >= len(todo))
+    by_contig: Dict[str, List[Hit]] = {}                    # contigs and hits in query order, then id order (as always)
     for q in wanted:
-        proteins.add(q.header)
-        for sid in ids_of[q.header]:                        # sorted -> reproducible runs
-            row = info.get(sid)
-            if row is None:
-                raise GatorError(f"Hit id {sid} is not in the database index. Were the .dmnd and .gatordb built together "
-                                 "by the same pre-gator-gc run?")
-            genome_file, contig, start, end, tag = row
-            contig_id = f"{genome_file}{FIELD_SEP}{contig}"
-            st = q.stats.get(sid)                           # (identity %, cover %, E-value, bit score) or None
-            by_contig.setdefault(contig_id, []).append(
-                Hit(q.header, q.query_type, q.is_nrps, q.is_pks, start, end, f"{tag}{GENOME_SEP}{genome_file}", contig_id,
-                    identity_pct=st[0] if st else None, query_cover_pct=st[1] if st else None,
-                    evalue=st[2] if st else None))
+        for contig_id, hits in by_q.pop(q.header).items():
+            if contig_id in by_contig:
+                by_contig[contig_id].extend(hits)
+            else:
+                by_contig[contig_id] = hits
+    proteins = {q.header for q in wanted}
     log.debug("Grouped %d '%s' proteins into %d contigs", len(proteins), query_type, len(by_contig))
     return by_contig, proteins
 
@@ -137,19 +185,21 @@ class WindowFinder:
         for hits in req_hits_by_contig.values():
             hits.sort(key=attrgetter("start_position"))
             others = [h for h in hits if h.query_protein in absent_only]
+            starts, reach = None, 0
             if others:
                 hits = [h for h in hits if h.query_protein not in absent_only]
                 starts = [h.start_position for h in others]
+                reach = max(h.end_position - h.start_position for h in others)
             run: List[Hit] = []
             prev = None
             for hit in hits:
                 if prev is not None and hit.start_position - prev.end_position <= self.max_gap_bp:
                     run.append(hit)
                 else:
-                    self._check(run, windows, others, starts if others else None)
+                    self._check(run, windows, others, starts, reach)
                     run = [hit]
                 prev = hit
-            self._check(run, windows, others, starts if others else None)
+            self._check(run, windows, others, starts, reach)
         self._log_dropped()
         if not windows:
             log.info("No valid windows found for rule: %s. Try different -qc/-idt/-he values, another "
@@ -158,16 +208,16 @@ class WindowFinder:
         log.info("Number of windows found: %d", len(windows))
         return windows
 
-    def _check(self, run: List[Hit], out: List[List[Hit]], others: List[Hit], starts) -> None:
-        """Test a run; ``others`` (hits that only count when absent, sorted) within -rd of it are seen by the rule but
-        not kept in the window."""
+    def _check(self, run: List[Hit], out: List[List[Hit]], others: List[Hit], starts, reach: int = 0) -> None:
+        """Test a run; ``others`` (hits that only count when absent, sorted by start; ``reach``: the longest) within -rd
+        of it are seen by the rule but not kept in the window."""
         if not run or not others:
             self._keep_if_valid(run, out)
             return
         lo = run[0].start_position - self.max_gap_bp
         hi = max(h.end_position for h in run) + self.max_gap_bp
-        near = [h for h in others[max(0, bisect_left(starts, lo) - 1):bisect_right(starts, hi)]
-                if h.end_position >= lo and h.start_position <= hi]
+        near = [h for h in others[bisect_left(starts, lo - reach):bisect_right(starts, hi)]     # (a gene starting before
+                if h.end_position >= lo and h.start_position <= hi]                                # lo can still reach it)
         self._keep_if_valid(run, out, near)
 
     def _keep_if_valid(self, run: List[Hit], out: List[List[Hit]], near: Optional[List[Hit]] = None) -> None:

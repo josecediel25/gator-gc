@@ -1,12 +1,10 @@
-"""Boolean window rules, antiSMASH style: ``not > and > xor > or``, parentheses, ``cds(...)`` (same-gene scope),
-``minimum(n, [a, b, ...])`` (at least n of the list) and ``@name`` (an antiSMASH detection rule, checked within its own
-CUTOFF; see search/antismash.py).
-
-A term is true for a window when the window has a hit for it. Syntax and examples: docs/usage.md."""
+"""Boolean window rules (antiSMASH style: not/and/xor/or, cds(...), minimum(n, [...]), @antismash-rule).
+Syntax and examples: docs/usage.md."""
 from __future__ import annotations
 
 import difflib
 import re
+from functools import lru_cache
 from typing import Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 
 from ..core.exceptions import GatorError
@@ -18,12 +16,6 @@ class RuleSyntaxError(GatorError):
 
 _OPS = {"AND", "OR", "XOR", "NOT"}
 _TOKEN = re.compile(r'\s*(?:(?P<lp>\()|(?P<rp>\))|(?P<lb>\[)|(?P<rb>\])|(?P<comma>,)|"(?P<q>[^"]*)"|(?P<w>[^\s()\[\],"]+))')
-
-def rule_names(text: str) -> Set[str]:
-    """Every name/identifier written in a rule (operators, parentheses and the count of minimum(n, ...) excluded)."""
-    toks = _tokenize(text)
-    return {v for i, (k, v) in enumerate(toks) if k == "NAME" and not (i >= 2 and toks[i - 2][0] == "MIN")}
-
 
 Node = tuple  # ("T", name) | ("NOT", n) | ("CDS", n) | ("AND"|"OR"|"XOR", a, b) | ("MIN", count, (n, ...))
 #              | ("SUB", rule name, cutoff in bp, n): an antiSMASH rule, true where n holds within cutoff of one gene
@@ -59,6 +51,12 @@ def _tokenize(text: str) -> List[Tuple[str, str]]:
             else:
                 out.append((w.upper(), w) if w.upper() in _OPS else ("NAME", w))
     return out
+
+
+def rule_names(text: str) -> Set[str]:
+    """Every name/identifier written in a rule (operators, parentheses and the count of minimum(n, ...) excluded)."""
+    toks = _tokenize(text)
+    return {v for i, (k, v) in enumerate(toks) if k == "NAME" and not (i >= 2 and toks[i - 2][0] == "MIN")}
 
 
 class _Parser:
@@ -198,7 +196,7 @@ def _eval_sub(n: Node, genes: List[Set[str]], spans: List[Tuple[int, int]]) -> b
     (apply_cluster_rules) tries every gene with a detection hit, but keeps a rule only when the anchor itself
     contributes a match, so genes hitting only other profiles never start one."""
     _, _, cutoff, inner = n
-    names = _positive_terms(inner)
+    names = _anchor_names(inner)
     for i, g in enumerate(genes):
         if not g & names:
             continue
@@ -207,6 +205,12 @@ def _eval_sub(n: Node, genes: List[Set[str]], spans: List[Tuple[int, int]]) -> b
         if _eval(inner, set().union(*sub), sub, [spans[j] for j in near]):
             return True
     return False
+
+
+@lru_cache(maxsize=None)
+def _anchor_names(inner: Node) -> FrozenSet[str]:
+    """``_positive_terms`` of an @rule's conditions, computed once (it was recomputed for every window)."""
+    return frozenset(_positive_terms(inner))
 
 
 def _necessary(n: Node, sets):

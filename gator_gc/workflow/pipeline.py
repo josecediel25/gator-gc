@@ -1,5 +1,4 @@
-"""GatorPipeline: orchestrates the stages. Each stage is a public method with its inputs/outputs
-stored on ``self``, so you can run them one at a time in a Python session when troubleshooting."""
+"""GatorPipeline: runs the stages; each is a public method keeping its results on ``self`` (callable one by one)."""
 from __future__ import annotations
 
 import logging
@@ -53,25 +52,37 @@ def _human_size(n: float) -> str:
 
 def expand_diamond_hits(path: str, db, max_targets: int) -> int:
     """The DIAMOND database holds one protein of each group of identical proteins: give every copy the same hit (same
-    identity, coverage, E-value - the search used --dbsize of the whole collection). A -k limit is applied after copying,
-    to the best hits per query, as if every protein had been searched (ties between identical proteins aside).
-    Rewrites ``path``; returns the number of hits added."""
+    identity, coverage, E-value: the search used --dbsize of the whole collection). A -k limit is applied after copying,
+    to the best hits per query (stable on E-value, then bit score). Rewrites ``path``; returns the number of hits added.
+    The copies are written as they are made, never held in memory."""
     with open(path) as fh:
         rows = [line.rstrip("\n").split("\t") for line in fh if line.strip()]
     copies = db.copies_of(int(r[1]) for r in rows if len(r) > 1 and r[1].isdigit())
-    out = []
-    for r in rows:
-        out.append(r)
-        for other in copies.get(int(r[1]), ()) if len(r) > 1 and r[1].isdigit() else ():
-            out.append([r[0], str(other), *r[2:]])
-    if max_targets < 10 ** 15 and len(out) > len(rows) and all(len(r) >= 6 for r in out):
-        best: Dict[str, list] = {}
-        for r in out:
-            best.setdefault(r[0], []).append(r)
-        out = [r for q in best for r in sorted(best[q], key=lambda r: (float(r[4]), -float(r[5])))[:max_targets]]
-    with open(path, "w") as fh:
-        fh.writelines("\t".join(r) + "\n" for r in out)
-    return len(out) - len(rows)
+    added = sum(len(copies.get(int(r[1]), ())) for r in rows if len(r) > 1 and r[1].isdigit())
+    limit = max_targets < 10 ** 15 and added > 0 and all(len(r) >= 6 for r in rows)
+    if limit:                                    # per query, in order of first appearance, best first; copies follow their row
+        by_query: Dict[str, list] = {}
+        for r in rows:
+            by_query.setdefault(r[0], []).append(r)
+        rows = [r for q in by_query.values() for r in sorted(q, key=lambda r: (float(r[4]), -float(r[5])))]
+    written, kept = 0, defaultdict(int)
+    tmp = path + ".part"
+    with open(tmp, "w") as fh:
+        for r in rows:
+            if len(r) < 2:
+                fh.write(r[0] + "\n")
+                written += 1
+                continue
+            subjects = [r[1], *map(str, copies.get(int(r[1]), ()) if r[1].isdigit() else ())]
+            if limit:
+                subjects = subjects[:max(0, max_targets - kept[r[0]])]
+                kept[r[0]] += len(subjects)
+            head, tail = r[0] + "\t", "\t" + "\t".join(r[2:]) + "\n" if len(r) > 2 else "\n"
+            fh.write("".join(head + subject + tail for subject in subjects))
+            written += len(subjects)
+    os.replace(tmp, path)
+    return written - len(rows)
+
 
 class GatorPipeline:
     def __init__(self, cfg: GatorConfig) -> None:
@@ -93,6 +104,7 @@ class GatorPipeline:
         self.dedup: Optional[DedupResult] = None
         self._nothing_to_do = False
         self._output_fp: Optional[str] = None
+        self._network = None                        # the network, built once for the heatmap and gator_network/
 
     # ------------------------------------------------------------------ whole run
     def run(self) -> None:
@@ -362,14 +374,14 @@ class GatorPipeline:
         missing = [s for s in shards if not os.path.exists(s)]
         if missing:
             raise GatorError(f"DIAMOND database file(s) listed in the index are missing: {', '.join(missing)}")
-        grouped = self.db.dedup_active()                  # identical proteins: the .dmnd holds one of each
-        dbsize = self.db.residue_count() if (len(shards) > 1 or grouped) else None
+        dbsize = self.db.residue_count()                 # E-values for every protein, though the .dmnd holds one of each
         if len(shards) > 1:
             log.info("Searching %d DIAMOND databases (main + %d delta)%s", len(shards), len(shards) - 1,
                      f"; --dbsize {dbsize}" if dbsize else "; total size unknown, E-values of delta hits are computed per shard")
         diamond = Diamond(cfg.threads, cfg.block_size, cfg.max_targets)
         parts = []
-        bar = Progress("DIAMOND search", 100 * len(shards), "% of the search")
+        sizes = [max(os.path.getsize(s), 1) for s in shards]       # the ETA follows the shards' sizes (delta shards are small)
+        bar = Progress("DIAMOND search", 100 * len(shards), "% of the search", work=sum(sizes))
         try:
             for i, shard in enumerate(shards):
                 part = out if len(shards) == 1 else os.path.join(cfg.tmp_dir, f"dmnd_out_{i}.tsv")
@@ -378,11 +390,12 @@ class GatorPipeline:
                 def on_step(block, done, total, i=i):
                     bar.label = "DIAMOND search" if block == 1 else f"DIAMOND (query block {block})"
                     frac = done / total if total else 0.0
-                    bar.set(100 * i + int(100 * (frac if block == 1 else min(frac, 0.99))))   # the number of query blocks is unknown: later blocks never pass the shard's share
+                    frac = frac if block == 1 else min(frac, 0.99)   # the number of query blocks is unknown: later blocks never pass the shard's share
+                    bar.set(100 * i + int(100 * frac), work=sum(sizes[:i]) + frac * sizes[i])
 
                 diamond.blastp(nonmodular, shard, part, cfg.query_cover, cfg.identity, cfg.ultra_sensitive,
                                columns=q.DIAMOND_COLUMNS, dbsize=dbsize, on_step=on_step)
-                bar.set(100 * (i + 1))
+                bar.set(100 * (i + 1), work=sum(sizes[:i + 1]))
                 parts.append(part)
         finally:
             bar.close(summary=sys.exc_info()[0] is None)
@@ -392,8 +405,7 @@ class GatorPipeline:
                     with open(part, "rb") as src:
                         shutil.copyfileobj(src, dst)
                     os.remove(part)
-        if grouped:
-            expand_diamond_hits(out, self.db, cfg.max_targets)
+        expand_diamond_hits(out, self.db, cfg.max_targets)
         q.add_diamond_hits(out)
 
     def load_hmms(self) -> None:
@@ -442,7 +454,8 @@ class GatorPipeline:
             helpers = HmmLibrary()
             related = asm.related(mine)
             if related:
-                helpers.add_file(asm.hmm_file, with_aliases=False, wanted=related)
+                helpers.add_file(asm.hmm_file, with_aliases=False, wanted=related,
+                                 why="related to the rule's profiles, searched only to compare scores")
             extra = {"trusted_files": {asm.hmm_file}, "equivalence": asm.equivalence_groups,
                      "helpers": list(helpers.hmms.values())}
         hits = CustomHmmSearch(cfg).run(lib, cfg.required_hmms + cfg.optional_hmms, self.dmnd_db, db=self.db, **extra)
@@ -612,7 +625,10 @@ class GatorPipeline:
     def _query_loci(self) -> Set[str]:
         """Genes that are part of the cluster: each centres a positional weight of the focal score. A gene hit only by
         names the rule wants absent, or failing the cds(...) part its hits belong to (LANC_like with Pkinase under
-        cds(LANC_like and not Pkinase)), is a plain neighbour (see GeneRoles)."""
+        cds(LANC_like and not Pkinase)), is a plain neighbour (see GeneRoles). Computed once per rule."""
+        cached = getattr(self, "_query_loci_of", None)
+        if cached is not None and cached[0] is self.rule:
+            return cached[1]
         self._rule_info()
         roles = GeneRoles.of(self.cfg)
         names: Dict[str, Set[str]] = defaultdict(set)
@@ -620,7 +636,9 @@ class GatorPipeline:
             for lst in d.values():
                 for h in lst:
                     names[h.locus].add(getattr(h, "query_protein", None))
-        return {locus for locus, n in names.items() if roles.counts(n)}
+        loci = {locus for locus, n in names.items() if roles.counts(n)}
+        self._query_loci_of = (self.rule, loci)
+        return loci
 
     def deduplicate(self) -> None:
         mode = self.choose_scoring()
@@ -640,8 +658,7 @@ class GatorPipeline:
         """concatenated_scores/query_baseline.tsv: the score each unique window gets from its query genes alone, used by
         the network with --gfs-baseline subtract (and by gator-gc-network -b subtract later)."""
         from ..analysis.scoring import FocalScorer, query_baseline
-        req_opt = self._query_loci()
-        scorer = FocalScorer(req_opt)
+        scorer = FocalScorer(self._query_loci())
         os.makedirs(self.cfg.concatenated_dir, exist_ok=True)
         out = {}
         with open(self.cfg.query_baseline_tsv, "w") as fh:
@@ -690,6 +707,8 @@ class GatorPipeline:
                 scores.setdefault(focal, {}).update({w: 0.0 for w in everyone if w not in seen})
         self._rule_info()
         fm = FigureMaker(cfg, self.windows, d.conservation, d.links, d.hits, ranked, scores, db_path=self.db.path)
+        if several and not cfg.no_network:          # built before the figure workers fork, kept for the network stage
+            fm.network = self.network()
         fm.render_all(d.unique_windows, heatmap=several, conservation=not cfg.no_conservation_figs,
                       neighborhoods=neighborhoods)
 
@@ -704,12 +723,33 @@ class GatorPipeline:
             log.info("Network: no focal scores (fewer than two unique windows), nothing to draw")
             return
         from .network import run_network
+        built, self._network = getattr(self, "_network", None), None   # built by make_figures, if it drew the heatmap
         try:                                       # the results are already written: a network problem must not fail the run
+            if isinstance(built, Exception):
+                raise built
             run_network(cfg.output_dir, cfg.network_cutoffs, metadata=cfg.network_metadata, out_dir=cfg.network_dir,
-                        max_pairs=cfg.network_max_pairs, linkage=cfg.network_linkage)
+                        max_pairs=cfg.network_max_pairs, linkage=cfg.network_linkage, built=built)
         except (ValueError, FileNotFoundError, MemoryError) as e:
             log.warning("Network: skipped: %s. The other results are complete; fix it and run gator-gc-network %s",
                         e or type(e).__name__, cfg.output_dir)
+
+    def network(self):
+        """The run's network clustered at the network cutoffs, built on first use and shared by the heatmap's family
+        strip and gator_network/ (the exception, if building it failed)."""
+        if getattr(self, "_network", None) is None:
+            from ..analysis.network import build
+            cfg = self.cfg
+            try:
+                self._network = build(cfg.output_dir, cfg.network_cutoffs, max_pairs=cfg.network_max_pairs,
+                                      linkage=cfg.network_linkage, tmp_dir=os.path.join(cfg.network_dir, ".pairs_tmp"))
+            except Exception as e:                 # reported by whoever uses it: the heatmap goes on without its strip
+                self._network = e
+            try:                                   # give back the heap the score reading freed, before workers fork
+                import ctypes
+                ctypes.CDLL("libc.so.6").malloc_trim(0)
+            except (OSError, AttributeError):
+                pass
+        return self._network
 
     def make_genbanks(self) -> None:
         """Window GenBank files (-wgbff unique|all), last: the results are complete without them, and

@@ -1,18 +1,4 @@
-"""antiSMASH detection rules in -rule: ``@deazapurine``, ``PF00589 and (@lanthipeptide-class-i or @lanthipeptide-class-ii)``.
-
-The rules and profiles are antiSMASH's own, read from a data folder (default: the antiSMASH 8 copy in gator_gc/flat/antismash,
-built by tools/build_antismash_data.py; --antismash-rules DIR for another one):
-
-    hmmdetails.txt                      profile name, description, bit-score cutoff, file (antiSMASH's format)
-    antismash.hmm(.gz)                  every profile, its bit-score cutoff stored as the domain trusted cutoff (TC2)
-    strict.txt relaxed.txt loose.txt    the rule files (relaxed adds rules to strict, loose to relaxed)
-    filterhmmdetails.txt                groups of related profiles: where they overlap on a protein only the best counts
-    VERSION                             the antiSMASH version they come from
-
-A rule's CONDITIONS become a GATOR-GC rule (DEFINE names are expanded), checked within the rule's CUTOFF. Rules using
-minscore() or repeatable() cannot be checked here and are refused when named. CATEGORY, NEIGHBOURHOOD, SUPERIORS,
-RELATED and EXTENDERS are not used (they shape antiSMASH regions, not what matches).
-"""
+"""antiSMASH detection rules in -rule: ``@deazapurine``, ``PF00589 and (@lanthipeptide-class-i or @lanthipeptide-class-ii)``."""
 from __future__ import annotations
 
 import difflib
@@ -26,6 +12,11 @@ from .rules import Node, RuleSyntaxError, _Parser, _terms, _tokenize
 RULE_FILES = ("strict.txt", "relaxed.txt", "loose.txt")
 _KEYWORDS = {"RULE", "DEFINE", "CATEGORY", "DESCRIPTION", "EXAMPLE", "CUTOFF", "NEIGHBOURHOOD", "CONDITIONS",
              "SUPERIORS", "RELATED", "COMMENTS", "EXTENDERS"}
+
+
+def _lines(path: str) -> List[str]:
+    with open(path) as fh:
+        return fh.readlines()
 
 
 def default_dir() -> str:
@@ -60,7 +51,18 @@ def _statements(text: str) -> List[List[str]]:
 
 
 class AntismashRules:
-    """The antiSMASH rules and profiles of one data folder."""
+    """antiSMASH's own rules and profiles, read from a data folder (default: the antiSMASH 8 copy in gator_gc/flat/antismash,
+    built by tools/build_antismash_data.py; --antismash-rules DIR for another one)::
+
+        hmmdetails.txt                      profile name, description, bit-score cutoff, file (antiSMASH's format)
+        antismash.hmm(.gz)                  every profile, its bit-score cutoff stored as the domain trusted cutoff (TC2)
+        strict.txt relaxed.txt loose.txt    the rule files (relaxed adds rules to strict, loose to relaxed)
+        filterhmmdetails.txt                groups of related profiles: where they overlap on a protein only the best counts
+        VERSION                             the antiSMASH version they come from
+
+    A rule's CONDITIONS become a GATOR-GC rule (DEFINE names are expanded), checked within the rule's CUTOFF. Rules using
+    minscore() or repeatable() cannot be checked here and are refused when named. CATEGORY, NEIGHBOURHOOD, SUPERIORS,
+    RELATED and EXTENDERS are not used (they shape antiSMASH regions, not what matches)."""
 
     def __init__(self, directory: Optional[str] = None) -> None:
         self.dir = os.path.abspath(directory or default_dir())
@@ -69,7 +71,7 @@ class AntismashRules:
                     else "give a folder made by tools/build_antismash_data.py")
             raise GatorError(f"antiSMASH rule data not found in {self.dir}: {hint}")
         self.cutoffs: Dict[str, float] = {}             # profile -> bit-score cutoff
-        for line in open(os.path.join(self.dir, "hmmdetails.txt")):
+        for line in _lines(os.path.join(self.dir, "hmmdetails.txt")):
             parts = line.rstrip("\n").split("\t")
             if len(parts) >= 3 and parts[0] and not line.startswith("#"):
                 self.cutoffs[parts[0]] = float(parts[2])
@@ -84,17 +86,17 @@ class AntismashRules:
         self.equivalence_groups: List[frozenset] = []
         efile = os.path.join(self.dir, "filterhmmdetails.txt")
         if os.path.isfile(efile):
-            for line in open(efile):
+            for line in _lines(efile):
                 names = frozenset(n.strip() for n in line.split("#", 1)[0].strip().split(",") if n.strip())
                 if len(names) > 1:
                     self.equivalence_groups.append(names)
         vfile = os.path.join(self.dir, "VERSION")
-        self.version = open(vfile).read().strip() if os.path.isfile(vfile) else "unknown"
+        self.version = "".join(_lines(vfile)).strip() if os.path.isfile(vfile) else "unknown"
         self._nodes: Dict[str, Node] = {}
 
     def _read(self, path: str, strictness: str) -> None:
         current: Optional[AntismashRule] = None
-        for key, rest in _statements(open(path).read()):
+        for key, rest in _statements("".join(_lines(path))):
             if key == "RULE":
                 current = AntismashRule(rest.split()[0], strictness)
                 self.rules[current.name] = current

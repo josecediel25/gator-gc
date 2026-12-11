@@ -1,6 +1,5 @@
-"""Window pairs from ``concatenated_gfs.csv``, streamed: the file is read in chunks and each pair's two directed scores
-are joined into one row (a < b, similarity, GFS with a as focal, GFS with b as focal). Big files go through hash
-partitions on disk, so memory depends on one partition and on the pairs kept, never on the size of the file."""
+"""Window pairs from ``concatenated_gfs.csv``: both directed scores of a pair joined into one row, big files through hash
+partitions on disk (memory bounded by one partition, not the file)."""
 from __future__ import annotations
 
 import logging

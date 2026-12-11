@@ -2,6 +2,9 @@
 import os
 import sys
 import tempfile
+
+import numpy as np
+
 from gator_gc.core.config import GatorConfig
 from gator_gc.search.hmm_search import HmmHitCache, count_records
 
@@ -10,12 +13,13 @@ def test_hmm_cache_roundtrip_and_counts():
     with tempfile.TemporaryDirectory() as d:
         f = os.path.join(d, "x.hmm"); open(f, "w").write("HMMER3/f fake")
         c = HmmHitCache(os.path.join(d, "cache"))
-        k1 = c.key(f, "evalue", 1e-5, "stamp1")
+        k1 = c.key("digestA", "evalue", 1e-5, "stamp1")                    # one entry per profile
         assert c.load(k1) is None
-        c.save(k1, {"PF1": {"p1": (1e-30, 88.5), "p2": (2.5e-6, 41.0)}})
-        assert c.load(k1) == {"PF1": {"p1": (1e-30, 88.5), "p2": (2.5e-6, 41.0)}}
-        assert c.key(f, "ga", 1e-5, "stamp1") != k1 and c.key(f, "evalue", 1e-5, "stamp2") != k1
-        open(f, "w").write("changed"); assert c.key(f, "evalue", 1e-5, "stamp1") != k1
+        c.save(k1, {"11": (1e-30, 88.5), "2": (2.5e-6, 41.0)}, {"11": ((4, 84, 20.5), (100, 180, 31.25))})
+        assert c.load(k1) == ({"11": (1e-30, 88.5), "2": (2.5e-6, 41.0)}, {"11": ((4, 84, 20.5), (100, 180, 31.25))})
+        assert c.key("digestA", "tc", 1e-5, "stamp1") != k1 and c.key("digestA", "evalue", 1e-5, "stamp2") != k1
+        assert c.key("digestB", "evalue", 1e-5, "stamp1") != k1           # an edited profile is searched again
+        c.save(k1, {}); assert c.load(k1) == ({}, {})                      # no hits: cached too
         fa = os.path.join(d, "a.faa"); open(fa, "w").write(">a\nMK\n>b\nMK\n")
         assert count_records(fa) == 2
 
@@ -35,7 +39,7 @@ def test_hmm_search_streams_from_the_database_in_parallel_blocks():
         db = GatorDB(path)
         assert db.protein_count() == 25
         assert [i for i, _ in db.iter_proteins()] == list(range(1, 26))
-        assert list(db.protein_id_ranges(1, 10)) == [(1, 11), (11, 21), (21, 27)]       # id 26 is the protein-less row: still covered
+        assert list(db.protein_id_ranges(1, 10)) == [(1, 11), (11, 21), (21, 26)]       # protein ids only (26 has no protein)
         n, text = db.fasta_chunk(1, 4)
         assert n == 3 and text == b">1\n" + b"M" * 10 + b"\n>2\n" + b"M" * 11 + b"\n>3\n" + b"M" * 12 + b"\n"
         assert db.fasta_chunk(26, 27) == (0, b"")                                      # no protein in the range
@@ -46,7 +50,7 @@ def test_hmm_search_streams_from_the_database_in_parallel_blocks():
         hm._block_size = lambda residues, cpus: 100                                   # about 5 proteins of ~22 residues per block
         try:
             blocks = list(hm._db_blocks(db, 1, 25, 25 * 22, 2))
-            assert len(blocks) > 1 and blocks[0].lo == 1 and blocks[-1].hi == 27 and all(b.text is None for b in blocks)
+            assert len(blocks) > 1 and blocks[0].lo == 1 and blocks[-1].hi == 26 and all(b.text is None for b in blocks)
             got = [mk() for mk in blocks]                                             # (as the worker threads call them)
             assert sum(n for n, _ in got) == 25 and [b.n for b in blocks] == [n for n, _ in got]
             assert b"".join(t for _, t in got) == b"".join(db.fasta_chunks(1))
@@ -87,8 +91,8 @@ def test_hmm_search_streams_from_the_database_in_parallel_blocks():
         hmmf = os.path.join(d, "a.hmm"); open(hmmf, "w").write("HMMER3/f fake")
         lib = type("L", (), {"hmms": {"PF1": object()}, "source": {"PF1": hmmf}})()
         used = {}
-        orig_db = hm.iter_hits_db
-        hm.iter_hits_db = lambda hmms, database, e, cut, cpus: used.update(db=database) or iter(
+        orig_db = hm.search_db
+        hm.search_db = lambda hmms, database, e, cut, cpus: used.update(db=database) or iter(
             [("PF1", "3", 1e-20, 90.0), ("PF1", "5", 3e-7, 55.5)])
         try:
             res = hm.CustomHmmSearch(cfg).run(lib, [hmmf], dmnd, db=db)
@@ -96,7 +100,7 @@ def test_hmm_search_streams_from_the_database_in_parallel_blocks():
             res = hm.CustomHmmSearch(cfg).run(lib, [hmmf], dmnd, db=db)       # second run: cache, no search
             assert res == {"PF1": {"3": (1e-20, 90.0), "5": (3e-7, 55.5)}}
         finally:
-            hm.iter_hits_db = orig_db
+            hm.search_db = orig_db
         db.close()
 
 
@@ -188,8 +192,8 @@ def test_iter_hits_db_gives_the_same_hits_for_any_block_size_and_reports_progres
         path = os.path.join(d, "x.gatordb")
         db = GatorDB(path, create=True)
         g = db.add_genome("G", "g.gbk", 1); c = db.add_contig(g, "c1", 100, 0, 10)
-        db.add_cds(c, [(1, 9, 1, "t%d" % i, "p", "M" * 20) for i in range(40)])
-        db.finalize(n_cds=40, n_residues=800)
+        db.add_cds(c, [(1, 9, 1, "t%d" % i, "p", "M" * 20 + "K" * i) for i in range(40)])     # 40 distinct proteins
+        db.finalize(n_cds=40, n_residues=800 + sum(range(40)))
         db = GatorDB(path)
         saved = (hm._digital_block, hm._search_block, hm._block_size, hm._threshold_groups)
         hm._digital_block = lambda text, n: text.count(b">") and [int(x[1:]) for x in text.split() if x.startswith(b">")]
@@ -298,11 +302,216 @@ def test_custom_search_applies_antismash_groups_and_hides_helper_profiles(tmp_pa
         seen.update(profiles=[h.name for h in hmms], trusted=set(trusted))
         return iter([("PKS_KS", "1", 1e-50, 90.0, ((0, 400, 300.0),)), ("t2ks", "1", 1e-60, 95.0, ((5, 405, 350.0),)),
                      ("PKS_KS", "2", 1e-40, 80.0, ((0, 400, 280.0),))])
-    orig, hm.iter_hits_db = hm.iter_hits_db, fake
+    orig, hm.search_db = hm.search_db, fake
     try:
         res = hm.CustomHmmSearch(cfg).run(lib, [str(asm)], str(dmnd), db=None, trusted_files={str(asm)},
                                           equivalence=[frozenset({"PKS_KS", "t2ks"})], helpers=[helper])
     finally:
-        hm.iter_hits_db = orig
+        hm.search_db = orig
     assert seen == {"profiles": [b"PKS_KS", b"t2ks"], "trusted": {"PKS_KS", "t2ks"}}
     assert res == {"PKS_KS": {"2": (1e-40, 80.0)}}                    # protein 1: t2ks scores better; t2ks not returned
+
+
+def test_adding_a_profile_searches_only_that_profile_and_groups_still_apply(tmp_path):
+    import types
+    import gator_gc.search.hmm_search as hm
+    cfg = GatorConfig(db_dir=str(tmp_path), output_dir=str(tmp_path / "out"), threads=1)
+    dmnd = tmp_path / "x.dmnd"; dmnd.write_text("x")
+    asm = tmp_path / "antismash.hmm"; asm.write_text("HMMER3/f fake")
+    prof = {n: types.SimpleNamespace(name=n.encode()) for n in ("PKS_KS", "LANC_like", "t2ks")}
+    rows = {"PKS_KS": ("1", 1e-50, 90.0, ((0, 400, 300.0),)), "t2ks": ("1", 1e-60, 95.0, ((5, 405, 350.0),)),
+            "LANC_like": ("2", 1e-20, 70.0, ((0, 300, 80.0),))}
+    searched = []
+
+    def fake(hmms, database, e, cut, cpus, trusted=frozenset()):
+        names = [h.name.decode() for h in hmms]
+        searched.append(sorted(names))
+        return iter([(n, *rows[n]) for n in names])
+
+    def run(names):
+        lib = type("L", (), {"hmms": {n: prof[n] for n in names}, "source": {n: str(asm) for n in names}})()
+        return hm.CustomHmmSearch(cfg).run(lib, [str(asm)], str(dmnd), db=None, trusted_files={str(asm)},
+                                           equivalence=[frozenset({"PKS_KS", "t2ks"})], helpers=[prof["t2ks"]])
+    orig, hm.search_db = hm.search_db, fake
+    try:
+        first = run(["PKS_KS"])
+        second = run(["PKS_KS", "LANC_like"])                      # one profile added
+    finally:
+        hm.search_db = orig
+    assert searched == [["PKS_KS", "t2ks"], ["LANC_like"]]          # the second run searched only the new profile
+    assert first == {} and second == {"LANC_like": {"2": (1e-20, 70.0)}}   # PKS_KS hit dropped (t2ks better) both times
+
+
+def test_db_blocks_hold_equal_numbers_of_proteins_where_new_proteins_thin_out():
+    """Protein ids are those of each sequence's first CDS: later genomes mostly repeat earlier proteins, so blocks of equal
+    id span held very unequal work. Blocks are cut by protein count instead."""
+    import gator_gc.search.hmm_search as hm
+    from gator_gc.data.gatordb import GatorDB
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "x.gatordb")
+        db = GatorDB(path, create=True)
+        g = db.add_genome("G", "g.gbk", 1); c = db.add_contig(g, "c1", 100, 0, 10)
+        seqs = ["M" + "K" * i for i in range(40)] + ["M" + "K" * (i % 40) for i in range(200)]   # 40 distinct, then copies only
+        seqs[100] = "MW" * 5                                                                    # one new protein far behind
+        db.add_cds(c, [(1, 9, 1, "t%d" % i, "p", s) for i, s in enumerate(seqs)])
+        db.finalize(n_cds=len(seqs))
+        db = GatorDB(path)
+        n, res = db.con.execute("SELECT COUNT(*), SUM(LENGTH(translation)) FROM protein").fetchone()
+        assert n == 41
+        saved = hm._block_size
+        hm._block_size = lambda residues, cpus: -(-10 * res // n)                  # 10 proteins per block
+        try:
+            blocks = list(hm._db_blocks(db, 0, n, res, 2))
+        finally:
+            hm._block_size = saved
+        counts = [db.fasta_chunk(b.lo, b.hi)[0] for b in blocks]
+        assert counts == [10, 10, 10, 10, 1], counts
+        assert blocks[0].lo == 1 and blocks[-1].hi == 102 and all(a.hi == b.lo for a, b in zip(blocks, blocks[1:]))
+        db.close()
+
+
+def test_progress_tally_credits_running_blocks_and_the_bar_is_fed_while_waiting():
+    import time
+    import gator_gc.search.hmm_search as hm
+    t = hm._Tally()
+    t.start("a", 100); t.start("b", 100)
+    assert t.estimate() == 0                                         # no speed measured yet: nothing in flight is credited
+    time.sleep(0.05); t.finish("a")
+    assert t.done == 100 and 150 <= t.estimate() <= 199                # b ran as long as a: about as far, at most 99%
+
+    class Block:
+        lazy = True
+        def __init__(self, i): self.i, self.residues = i, 10
+        def __call__(self): return self.i
+    saved = hm._search_block
+    hm._search_block = lambda groups, block, total: time.sleep(0.4) or [("rec", block)]
+    ticks, tally = [], hm._Tally()
+    try:
+        out = list(hm._search_parallel([], (Block(i) for i in range(4)), 4, 2, tally=tally,
+                                       tick=lambda: ticks.append(tally.estimate())))
+    finally:
+        hm._search_block = saved
+    assert out == [("rec", i) for i in range(4)] and tally.done == 40
+    assert len(ticks) >= 4 and ticks == sorted(ticks) and ticks[-1] == 40
+
+
+def test_hmm_hits_as_arrays_give_the_same_hits_statistics_cache_and_gator_hits_rows(tmp_path):
+    """Hits are kept as arrays (HmmHits) from the search to the windows: everything must equal the per-hit dicts and sets
+    used before (copies of identical proteins, E-value rounding, NaN cover, cache text, gator_hits.tsv rows)."""
+    import math
+    import pickle
+    import gator_gc.search.hmm_search as hm
+    from gator_gc.core.models import Hit
+    from gator_gc.data.gatordb import GatorDB
+    from gator_gc.output.tables import TableWriter
+    import gator_gc.search.hits as hits_mod
+    from gator_gc.search.hits import group_hits_by_contig
+    from gator_gc.search.queries import HmmHits, QuerySet
+
+    seqs = ["M" + "ACDEFGHIKL"[i % 7] * (5 + i % 7) for i in range(119)] + ["MWWQQ"]    # 7 sequences x ~17 + 1 unique
+    path = str(tmp_path / "g.gatordb")
+    db = GatorDB(path, create=True)
+    g = db.add_genome("G", "g.gbk", 1)
+    for k in range(3):
+        c = db.add_contig(g, f"c{k}", 10_000, 0, 10)
+        db.add_cds(c, [(i * 100, i * 100 + 90, 1, f"t{k}_{i}", "p", s) for i, s in enumerate(seqs[k * 40:(k + 1) * 40])])
+    db.create_rep_index(); db.count_copies()
+    db.finalize(n_cds=120, n_residues=sum(map(len, seqs)))
+    db = GatorDB(path)
+    reps = [r for (r,) in db.con.execute("SELECT id FROM protein ORDER BY id")]
+    rows = [("PF1", str(r), 1.234567891e-7 * (n + 1) ** 9, float("nan") if n == 2 else 12.5 * n) for n, r in enumerate(reps)]
+    rows += [("PF2", str(reps[1]), 3e-40, 99.0, ((0, 50, 80.5),)), ("PF3", "120", 1e-5, 10.0)]   # 120: no copies
+    copies = db.copies_of(int(r[1]) for r in rows)
+    old: dict = {}                                                       # what the search returned before (dicts of str ids)
+    for name, p, e, c, *rest in rows:
+        for q in [int(p), *copies.get(int(p), ())]:
+            old.setdefault(name, {})[str(q)] = (float(f"{e:.6g}"), c)
+    new, doms = hm.hit_arrays(rows, db)
+    assert set(new) == {"PF1", "PF2", "PF3"} and len(new["PF1"]) == 120 and len(new["PF3"]) == 1
+    for name in old:
+        assert list(new[name]) == sorted(old[name], key=int)
+        for p, (e, c) in old[name].items():
+            e2, c2 = new[name][p]
+            assert e2 == e and (c2 == c or (math.isnan(c) and math.isnan(c2)))
+    assert doms == {"PF2": {p: ((0, 50, 80.5),) for p in old["PF2"]}}
+
+    # cache: the same text as the old writer (rows in text order of the ids), and read back the same
+    cache = hm.HmmHitCache(str(tmp_path / "cache"))
+    for name in old:
+        cache.save(name, new[name], doms.get(name))
+        d = doms.get(name, {})
+        text = "#protein\tevalue\tprofile_cover_pct\tdomains (start_end_score;...)\n" + "".join(
+            f"{p}\t{e:.6g}\t{c:.2f}\t{';'.join(f'{a}_{b}_{s!r}' for a, b, s in d.get(p, ()))}\n"
+            for p, (e, c) in sorted(old[name].items()))
+        assert open(cache._path(name)).read() == text
+        hits, back = cache.load(name)
+        assert back == d and list(hits) == list(new[name])
+        assert np.array_equal(hits.evalue, new[name].evalue) and np.array_equal(hits.cover, new[name].cover, equal_nan=True)
+    assert cache.load("none") is None
+    cache.save("empty", HmmHits()); assert len(cache.load("empty")[0]) == 0
+
+    # queries and located hits: arrays vs the old dict input; gator_hits.tsv rows identical
+    out = {}
+    for kind, src in (("arrays", new), ("dicts", old)):
+        q = QuerySet()
+        for name in ("PF1", "PF2", "PF3"):
+            q.add_hmm(name, "opt" if name == "PF3" else "req")
+            q.set_hmm_hits(name, src[name])
+        q = pickle.loads(pickle.dumps(q))                                # (checkpoints)
+        assert q.proteins["PF1"].hits == {int(p) for p in old["PF1"]} and len(q.proteins["PF1"].hits) == len(old["PF1"])
+        assert dict(q.proteins["PF1"].stats) == {int(p): (None, None if c != c else c, e, None) for p, (e, c) in old["PF1"].items()}
+        by = {t: group_hits_by_contig(q, t, db)[0] for t in ("req", "opt")}
+        for t, got in by.items():                                        # the per-hit loop used before
+            want: dict = {}
+            for f in q.of_type(t):
+                info = db.cds_lookup(sorted(f.hits))
+                for sid in sorted(f.hits):
+                    g, c, a, b, tag = info[sid]
+                    st = f.stats.get(sid)
+                    want.setdefault(f"{g}|-|{c}", []).append(Hit(f.header, t, False, False, a, b, f"{tag}|_|{g}", f"{g}|-|{c}",
+                                                                  st[0], st[1], st[2]))
+            assert list(got.items()) == list(want.items())
+        saved, hits_mod.LOCATE_CHUNK = hits_mod.LOCATE_CHUNK, 7                # located a slice at a time: same order
+        try:
+            assert {t: group_hits_by_contig(q, t, db)[0] for t in ("req", "opt")} == by
+            assert [list(d) for d in by.values()] == [list(group_hits_by_contig(q, t, db)[0]) for t in ("req", "opt")]
+        finally:
+            hits_mod.LOCATE_CHUNK = saved
+        cfg = GatorConfig(db_dir=str(tmp_path), output_dir=str(tmp_path / kind))
+        TableWriter(cfg).write_hits([h for d in by.values() for lst in d.values() for h in lst], {})
+        out[kind] = (by, open(cfg.hits_tsv).read())
+    assert out["arrays"] == out["dicts"] and out["arrays"][1].count("\n") == 1 + sum(map(len, old.values()))
+
+
+def test_text_order_sorts_ids_as_strings():
+    import random
+    import gator_gc.search.hmm_search as hm
+    ids = np.array(sorted({random.randrange(0, 10 ** random.randrange(1, 12)) for _ in range(3000)} | {1, 10, 100, 9, 0}))
+    assert [str(i) for i in ids[hm._text_order(ids)]] == sorted(map(str, ids.tolist()))
+
+
+def test_a_slow_block_does_not_stall_the_other_workers_and_results_stay_in_block_order():
+    import time
+    import gator_gc.search.hmm_search as hs
+
+    class Block:
+        lazy = True
+        def __init__(self, i): self.i, self.last_id, self.n = i, i, 1
+        def __call__(self): return self
+
+    ran = []
+
+    def search(groups, block, total):                     # block 0 is 100x slower than the others
+        time.sleep(1.0 if block.i == 0 else 0.01)
+        ran.append(block.i)
+        return [("rec", block.i)]
+    saved = hs._search_block; hs._search_block = search
+    try:
+        t0 = time.time()
+        items = list(hs._search_parallel([], (Block(i) for i in range(400)), 100, 4, markers=True))
+        took = time.time() - t0
+    finally:
+        hs._search_block = saved
+    assert [x[1] for x in items if x[0] == "rec"] == list(range(400))        # handed over in block order
+    assert ran.index(0) > 100                  # the others ran while block 0 was searched (the old code: at most 16)
+    assert took < 2.5, took                    # 1 worker on block 0, 3 on the other 399 (~1.3 s); stalled it took ~2 s+

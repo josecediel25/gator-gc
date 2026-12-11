@@ -4,9 +4,11 @@ from __future__ import annotations
 import logging
 import os
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, Iterator, List, Set, Tuple
+
+import numpy as np
 
 from ..core.config import NRPS, PKS
 from ..core.exceptions import GatorError
@@ -60,6 +62,95 @@ def split_query_files(paths: Iterable[str]) -> Tuple[List[str], List[str]]:
     for path in paths:
         (fasta if sniff_query_file(path) == "fasta" else hmm).append(path)
     return fasta, hmm
+
+
+class HmmHits(Mapping):
+    """Hits of one profile as arrays (a common profile hits tens of millions of CDS: Python objects per hit cost ~10x the
+    memory): ``ids`` sorted int64 CDS ids, ``evalue`` / ``cover`` float64 (cover NaN = unknown). As a mapping:
+    protein id (str) -> (E-value, cover), as the search used to return them."""
+
+    def __init__(self, ids=(), evalue=(), cover=()) -> None:
+        self.ids = np.asarray(ids, dtype=np.int64)
+        self.evalue = np.asarray(evalue, dtype=np.float64)
+        self.cover = np.asarray(cover, dtype=np.float64)
+
+    def find(self, i) -> int:
+        """Row of CDS id ``i`` (-1 if absent)."""
+        if not isinstance(i, (int, np.integer)):
+            return -1
+        k = int(np.searchsorted(self.ids, i))
+        return k if k < len(self.ids) and self.ids[k] == i else -1
+
+    def __getitem__(self, key):
+        try:
+            k = self.find(int(key))
+        except (TypeError, ValueError):
+            k = -1
+        if k < 0:
+            raise KeyError(key)
+        return float(self.evalue[k]), float(self.cover[k])
+
+    def __iter__(self):
+        return map(str, self.ids.tolist())
+
+    def __len__(self) -> int:
+        return len(self.ids)
+
+    def drop(self, ids: Iterable[int]) -> "HmmHits":
+        keep = ~np.isin(self.ids, np.fromiter(ids, dtype=np.int64))
+        return HmmHits(self.ids[keep], self.evalue[keep], self.cover[keep])
+
+
+class IdSet(AbstractSet):
+    """Read-only set of CDS ids over a sorted int64 array (HMM hits); ``|`` gives a plain set."""
+
+    def __init__(self, ids) -> None:
+        self.ids = ids
+
+    def __contains__(self, i) -> bool:
+        if not isinstance(i, (int, np.integer)):
+            return False
+        k = int(np.searchsorted(self.ids, i))
+        return k < len(self.ids) and self.ids[k] == i
+
+    def __iter__(self):
+        return iter(self.ids.tolist())
+
+    def __len__(self) -> int:
+        return len(self.ids)
+
+    @classmethod
+    def _from_iterable(cls, it):
+        return set(it)
+
+
+class HmmStats(Mapping):
+    """CDS id -> (None, cover or None, E-value, None) over :class:`HmmHits` (the layout of ``QueryProtein.stats``)."""
+
+    def __init__(self, hits: HmmHits) -> None:
+        self.hits = hits
+
+    def __getitem__(self, i):
+        k = self.hits.find(i)
+        if k < 0:
+            raise KeyError(i)
+        c = float(self.hits.cover[k])
+        return None, None if c != c else c, float(self.hits.evalue[k]), None
+
+    def __iter__(self):
+        return iter(self.hits.ids.tolist())
+
+    def __len__(self) -> int:
+        return len(self.hits)
+
+
+def hit_ids(hits) -> np.ndarray:
+    """``QueryProtein.hits`` as a sorted int64 array."""
+    if isinstance(hits, IdSet):
+        return hits.ids
+    a = np.fromiter(hits, dtype=np.int64, count=len(hits))
+    a.sort()
+    return a
 
 
 class QuerySet:
@@ -118,8 +209,12 @@ class QuerySet:
         self.set_hmm_hits(name, subjects)
 
     def set_hmm_hits(self, name: str, subjects) -> None:
-        """``subjects``: database ids, or a mapping id -> (full-sequence E-value, % of the profile covered)."""
+        """``subjects``: database ids, a mapping id -> (full-sequence E-value, % of the profile covered), or
+        :class:`HmmHits` (kept as arrays)."""
         p = self.proteins[name]
+        if isinstance(subjects, HmmHits):
+            p.hits, p.stats = IdSet(subjects.ids), HmmStats(subjects)
+            return
         try:
             p.hits = {int(s) for s in subjects}
             p.stats = {}
