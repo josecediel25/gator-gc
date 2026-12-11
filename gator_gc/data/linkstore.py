@@ -1,10 +1,5 @@
-"""Homology links and hits for the neighborhood figures, kept on disk instead of in memory.
-
-A figure draws links only between neighbouring tracks, so it needs the links of at most ``--max-neighbors`` window
-pairs. Kept in memory for every pair of unique windows, they took ~100 GB on a run with 4,551 unique windows, and every
-figure worker inherited them. Here they live in one SQLite file (one row per window pair, one per query locus); a
-checkpoint stores only its path, and each process opens its own read-only connection when it first reads.
-"""
+"""Homology links and hits of the neighborhood figures in one SQLite file (one row per window pair / query locus), so
+neither memory nor figure workers hold them; checkpoints keep only the path."""
 from __future__ import annotations
 
 import os

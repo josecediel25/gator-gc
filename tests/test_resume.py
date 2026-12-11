@@ -237,7 +237,6 @@ def test_pre_gator_resume_uses_saved_totals_and_never_scans_the_proteins():
     import logging
     from gator_gc.data.gatordb import GatorDB
     pp, FakeDiamond, made, restore = _fake_pre_env()
-    real_stats = GatorDB.protein_stats
     try:
         with tempfile.TemporaryDirectory() as d:
             gd = os.path.join(d, "g"); os.makedirs(gd)
@@ -269,28 +268,21 @@ def test_pre_gator_resume_uses_saved_totals_and_never_scans_the_proteins():
             out, path = interrupted("a")
             st = GatorDB.build_state(path)
             assert (st["build_n_cds"], st["build_n_residues"]) == ("4", "94"), st
-            # 2. resuming never scans the proteins
-            def no_scan(self, first_id=0): raise AssertionError("protein_stats must not run on a resumed build")
-            GatorDB.protein_stats = no_scan
-            try:
-                msgs = resume(out, "a")
-            finally:
-                GatorDB.protein_stats = real_stats
+            # 2. resuming starts from the saved totals
+            msgs = resume(out, "a")
             assert any(m.startswith("Indexing complete: 4 genome files, 8 proteins (188 residues)") for m in msgs), msgs
             assert not any("Counting the proteins" in m for m in msgs)
             db = GatorDB(path); m = db.meta()
             assert (m["n_cds"], m["n_genomes"], m["n_residues"]) == ("8", "4", "188")
             assert not any(k.startswith("build_n_") for k in m), m                          # helper keys are gone once finished
             db.close()
-            # 3. a build interrupted by an older version has no saved totals: they are counted once, with a message
+            # 3. committed genomes without saved totals (never written by this version): refused, not counted
             out, path = interrupted("b")
             con = sqlite3.connect(path); con.execute("DELETE FROM meta WHERE key LIKE 'build_n_%'"); con.commit(); con.close()
-            msgs = resume(out, "b")
-            assert any(m.startswith("Counting the proteins stored so far") for m in msgs) and any(m.startswith("Counted 4 proteins (94 residues)") for m in msgs), msgs
-            db = GatorDB(path); m = db.meta(); db.close()
-            assert (m["n_cds"], m["n_residues"]) == ("8", "188")
+            from gator_gc.core.exceptions import GatorError
+            try: resume(out, "b"); assert False
+            except GatorError as e: assert "no saved build totals" in str(e)
     finally:
-        GatorDB.protein_stats = real_stats
         restore()
 
 
@@ -373,7 +365,7 @@ def test_pre_gator_resumes_the_nrps_pks_search_where_it_stopped():
             (first_ids, _), (second_ids, n_done_before) = calls
             assert second_ids == first_ids[len(first_ids) // 2:] and n_done_before == len(first_ids) // 2, calls   # only the rest was searched
             db = GatorDB(out + "/mydb.gatordb"); m = db.meta()
-            assert "modular_ck" not in m and "stage_modular" in m and db.con.execute("SELECT COUNT(*) FROM modular").fetchone()[0] == 1
+            assert "modular_ck" not in m and "stage_modular" in m and db.con.execute("SELECT COUNT(*) FROM modular").fetchone()[0] == 4   # protein 1 and its 3 copies
             assert db.con.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='modular_raw'").fetchone()[0] == 0   # cleaned up
             db.close()
     finally:

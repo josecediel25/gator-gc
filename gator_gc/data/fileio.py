@@ -1,4 +1,4 @@
-"""File-system helpers: output dir, genome discovery, and an indexed protein FASTA database."""
+"""File-system helpers: output folder, genome discovery and a window-indexed protein FASTA."""
 from __future__ import annotations
 
 import glob
@@ -81,12 +81,8 @@ def remove_files(paths: Iterable[Optional[str]]) -> None:
 
 # ------------------------------------------------------------------ indexed protein database
 class FastaDB:
-    """Protein FASTA whose records are grouped by window, plus a byte-offset index.
-
-    Records look like ``>1|20431`` (window number | cds id). Because every window is written as
-    one contiguous block, extracting a window or dropping windows is a seek+copy instead of
-    re-parsing the whole file on every deduplication round (the old ``get_faa``/``subset_dbfaa``).
-    """
+    """Protein FASTA with each window's records (``>window|cds id``) in one block, plus a byte-offset index: extracting
+    or dropping windows is a seek and a copy."""
 
     def __init__(self, path: str, index: Dict[str, Tuple[int, int]]) -> None:
         self.path = path

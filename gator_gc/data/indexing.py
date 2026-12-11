@@ -1,7 +1,4 @@
-"""Single pass over a GenBank file: records -> contigs, CDS rows, translations.
-
-Used by pre-gator-gc (in worker processes). Biopython is imported lazily.
-"""
+"""One pass over a GenBank file: contigs, CDS rows and translations (pre-gator-gc worker processes)."""
 from __future__ import annotations
 
 import io

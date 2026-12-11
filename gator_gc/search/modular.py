@@ -1,4 +1,4 @@
-"""NRPS/PKS domain search shared by pre-gator-gc (whole genome collection) and gator-gc (query proteins)."""
+"""NRPS/PKS domain search for pre-gator-gc (database proteins) and gator-gc (query proteins)."""
 from __future__ import annotations
 
 import json
@@ -18,25 +18,18 @@ def modular_domain_hits(faa: str, evalue: float, threads: int, tmp_dir: str = ""
 
 def modular_protein_hits(db, first_id: int, total: int, residues: int, evalue: float, threads: int,
                          checkpoint=None, searched: Optional[int] = None) -> Dict[str, Set[str]]:
-    """Same as :func:`modular_domain_hits` for the proteins of a .gatordb from ``first_id`` on: no FASTA file is written.
-    With a :class:`ModularCheckpoint` the search can be resumed after an interruption. Only one protein of each group of
-    identical proteins is searched (``searched`` of them; ``total`` stays the E-value database size); the others get its
-    domains."""
-    hits = classify_modular_proteins(db, first_id, total, residues, modular_domains_hmmdb(), evalue, threads, checkpoint,
+    """:func:`modular_domain_hits` for the distinct proteins of a .gatordb from ``first_id`` (streamed, resumable with a
+    :class:`ModularCheckpoint`). ``total``: E-value database size (copies included); ``searched``/``residues``: the
+    distinct proteins read. Copies are not in the result (see ``GatorDB.modular_for_copies``)."""
+    return classify_modular_proteins(db, first_id, total, residues, modular_domains_hmmdb(), evalue, threads, checkpoint,
                                      searched=searched)
-    for rep, others in db.copies_of(int(p) for p in hits).items():
-        for other in others:
-            hits[str(other)] = set(hits[str(rep)])
-    return hits
 
 
 class ModularCheckpoint:
-    """Saves the progress of the NRPS/PKS search of a ``pre-gator-gc --resume`` build inside the .gatordb, so that an
-    interruption of a multi-hour search costs minutes, not hours.
+    """Progress of the NRPS/PKS search of a ``--resume`` build, saved in the .gatordb (one transaction per save).
 
-    ``fingerprint`` identifies what the saved progress is valid for (E-value, HMM library, number of proteins); progress
-    saved for something else is discarded. State: the table ``modular_raw`` (compact raw hits, appended at every save) and the
-    meta row ``modular_ck`` (profile counts, last finished protein id, proteins searched). Every save is one transaction."""
+    ``fingerprint``: what the progress is valid for (E-value, HMM library, number of proteins); other progress is discarded.
+    State: table ``modular_raw`` (raw hits) and meta row ``modular_ck`` (profile counts, last finished id, proteins done)."""
 
     KEY = "modular_ck"
 

@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 from gator_gc.core.config import GatorConfig
+from gator_gc.data.gatordb import SCHEMA_VERSION
 from helpers import GBK, _fake_pre_env
 
 
@@ -28,7 +29,7 @@ def test_genbank_record_splitter_and_db_roundtrip():
         w.add_modular([(1, True, False), (2, False, True), (3, True, True)])
         w.finalize(n_cds=3)
         r = GatorDB(path)
-        assert r.meta()["schema_version"] == "2" and r.genome("G.gbk") == (gb, len(raw))
+        assert r.meta()["schema_version"] == str(SCHEMA_VERSION) and r.genome("G.gbk") == (gb, len(raw))
         ctg = r.contig("G.gbk", "c1"); assert ctg.length == 100_000 and r.contig("G.gbk", "zz") is None
         rows = r.cds_in_range(ctg.id, 0, 6000)
         assert [x.locus_tag for x in rows] == ["t1", "t2"] and rows[1].translation is None
@@ -51,14 +52,12 @@ def test_pre_gator_store_writes_integer_headers_matching_the_index():
         path = os.path.join(d, "x.gatordb")
         db = GatorDB(path, create=True)
         pipe = PreGatorPipeline(PreConfig(genomes=[], output_dir=d))
-        faa_path = os.path.join(d, "p.faa")
-        with open(faa_path, "w") as faa:
-            g1 = IndexedGenome("A.gbk", "/a", 10, [ContigIndex("c1", 500, 0, 5, [(0, 90, 1, "t1", "p", "MKV"), (100, 190, -1, "t2", None, None)])])
-            g2 = IndexedGenome("B.gbk", "/b", 10, [ContigIndex("c9", 500, 0, 5, [(5, 95, 1, "u1", "p", "MRR")])])
-            n = pipe._store(g1, db, faa) + pipe._store(g2, db, faa)
-        assert n == 2                                                   # t2 has no translation: in the index, not in the FASTA
+        g1 = IndexedGenome("A.gbk", "/a", 10, [ContigIndex("c1", 500, 0, 5, [(0, 90, 1, "t1", "p", "MKV"), (100, 190, -1, "t2", None, None)])])
+        g2 = IndexedGenome("B.gbk", "/b", 10, [ContigIndex("c9", 500, 0, 5, [(5, 95, 1, "u1", "p", "MRR")])])
+        pipe._store(g1, db); pipe._store(g2, db)
+        assert db.new_proteins + db.n_copies == 2                                                   # t2 has no translation: in the index, not a protein
         db.finalize(); r = GatorDB(path)
-        assert open(faa_path).read() == ">1\nMKV\n>3\nMRR\n"           # ids are global and consecutive (t2 consumed id 2)
+        assert r.fasta_chunk(1, 10)[1] == b">1\nMKV\n>3\nMRR\n"          # ids are global and consecutive (t2 consumed id 2)
         assert r.cds_lookup([1, 2, 3]) == {1: ("A.gbk", "c1", 0, 90, "t1"), 2: ("A.gbk", "c1", 100, 190, "t2"),
                                            3: ("B.gbk", "c9", 5, 95, "u1")}
         # many hits: read by several connections at once, same answer
@@ -102,7 +101,9 @@ def test_pre_gator_update_adds_a_delta_shard_atomically_and_merge_folds_it_back(
             os.makedirs(g1); os.makedirs(g2)
             open(os.path.join(g1, "a.gbk"), "w").write(GBK)
             open(os.path.join(g2, "a.gbk"), "w").write(GBK)                       # same id as the first genome -> skipped
-            open(os.path.join(g2, "b.gbk"), "w").write(GBK.replace("NZ_TEST01", "NZ_TEST02").replace("T_0001", "U_0001"))
+            open(os.path.join(g2, "b.gbk"), "w").write(GBK.replace("NZ_TEST01", "NZ_TEST02").replace("T_0001", "U_0001")
+                                                       .replace("MKKLLPTAAAG", "MKKLLPTAAAW").replace("MSTNPKPQRK", "MSTNPKPQRW"))
+            open(os.path.join(g2, "c.gbk"), "w").write(GBK.replace("NZ_TEST01", "NZ_TEST03").replace("T_0001", "V_0001"))
             mk = lambda **kw: pp.PreGatorPipeline(pp.PreConfig(genomes=kw.pop("genomes", []), output_dir=out, threads=1,
                                                                **kw))
             mk(genomes=[g1]).run()
@@ -126,13 +127,20 @@ def test_pre_gator_update_adds_a_delta_shard_atomically_and_merge_folds_it_back(
             pre = mk(genomes=[g2], update=True); pre.run()
             assert pre.n_skipped_existing == 1
             db = GatorDB(out + "/mydb.gatordb"); m = db.meta()
-            assert (m["n_cds"], m["n_genomes"], db.shards()) == ("4", "2", ["mydb.delta001.dmnd"])
-            assert db.residue_count() == 94
+            assert (m["n_cds"], m["n_genomes"], db.shards()) == ("6", "3", ["mydb.delta001.dmnd"])
+            assert db.residue_count() == 141
             ids = [r[0] for r in db.con.execute("SELECT id FROM cds ORDER BY id")]
-            assert ids == [1, 2, 3, 4]                                            # new ids continue the old ones
+            assert ids == [1, 2, 3, 4, 5, 6]                                      # new ids continue the old ones
+            assert (m["n_proteins"], m["n_dup"]) == ("4", "2")                    # c.gbk's proteins are already stored
             assert db.genome("b.gbk") is not None; db.close()
             delta = open(out + "/mydb.delta001.dmnd").read()                      # the fake .dmnd is the FASTA
-            assert ">3\n" in delta and ">4\n" in delta and ">1\n" not in delta
+            assert ">3\n" in delta and ">4\n" in delta and ">1\n" not in delta and ">5\n" not in delta   # only new sequences
+            # an update whose proteins are all stored already: no delta at all
+            g3 = os.path.join(d, "g3"); os.makedirs(g3)
+            open(os.path.join(g3, "d.gbk"), "w").write(GBK.replace("NZ_TEST01", "NZ_TEST04").replace("T_0001", "W_0001"))
+            pre = mk(genomes=[g3], update=True); pre.run()
+            db = GatorDB(out + "/mydb.gatordb"); assert db.shards() == ["mydb.delta001.dmnd"] and db.meta()["n_cds"] == "8"
+            db.close()
             assert os.path.exists(out + "/pre_gator_gc_update.log") and os.path.exists(out + "/pre_gator_gc.log")
             from gator_gc.data.fileio import find_databases
             assert find_databases(out)[0].endswith("mydb.dmnd")
@@ -141,6 +149,7 @@ def test_pre_gator_update_adds_a_delta_shard_atomically_and_merge_folds_it_back(
             db = GatorDB(out + "/mydb.gatordb"); assert db.shards() == []; db.close()
             main = open(out + "/mydb.dmnd").read()
             assert all(f">{i}\n" in main for i in (1, 2, 3, 4)) and not os.path.exists(out + "/mydb.delta001.dmnd")
+            assert ">5\n" not in main                                              # copies are never in a .dmnd
     finally:
         restore()
 
@@ -206,11 +215,11 @@ def test_an_update_searches_its_uncommitted_proteins_through_the_main_connection
         up = GatorDB.open_update(path)
         first = up._next_id
         g = up.add_genome("H", "h.gbk", 1); c = up.add_contig(g, "c2", 100, 0, 10)
-        up.add_cds(c, [(1, 9, 1, "u%d" % i, "p", "K" * 7) for i in range(3)])
+        up.add_cds(c, [(1, 9, 1, "u%d" % i, "p", "K" * (7 + i)) for i in range(3)])        # 3 new distinct proteins
         assert not up.reads_from_other_threads
         assert up.fasta_chunk(first, first + 3, own=True) == (0, b"")                 # another connection cannot see the open transaction
         n, text = up.fasta_chunk(first, first + 3, own=False)
-        assert n == 3 and text == (b">%d\nKKKKKKK\n" * 3) % (first, first + 1, first + 2)
+        assert n == 3 and text == b">%d\nKKKKKKK\n>%d\nKKKKKKKK\n>%d\nKKKKKKKKK\n" % (first, first + 1, first + 2)
         orig = hm._digital_block
         hm._digital_block = lambda text, n: (n, text)
         try:

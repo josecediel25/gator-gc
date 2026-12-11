@@ -1,15 +1,9 @@
-"""Reads GenBank files that are plain, gzip or xz compressed, streamed (never decompressed to disk).
-
-Byte offsets in the index refer to the uncompressed stream. Seeking forward re-reads the stream, so visit records in offset
-order. ``pip install isal`` makes gzip faster."""
+"""Streamed reading of plain, gzip or xz GenBank files (offsets are in the uncompressed stream; isal speeds up gzip)."""
 from __future__ import annotations
 
 import gzip
 import lzma
-import os
 from typing import BinaryIO
-
-from ..core.config import COMPRESSION_SUFFIXES  # noqa: F401  (re-exported for callers)
 
 try:  # optional accelerated gzip
     from isal import igzip as _igzip
@@ -49,7 +43,3 @@ class RecordReader:
 
     def __exit__(self, *exc) -> None:
         self.close()
-
-
-def is_compressed(path: str) -> bool:
-    return os.path.basename(path).lower().endswith(COMPRESSION_SUFFIXES)

@@ -1,9 +1,6 @@
-"""pre-gator-gc: index a genome collection once into a DIAMOND database (<name>.dmnd) and an SQLite index (<name>.gatordb).
-
-The protein FASTA is deleted unless --keep-faa; GenBank files are never renamed or modified."""
+"""pre-gator-gc: index genomes into a DIAMOND database (<name>.dmnd) and an SQLite index (<name>.gatordb)."""
 from __future__ import annotations
 
-import json
 import logging
 import os
 import sys
@@ -16,8 +13,7 @@ from typing import List
 from ..core.config import NRPS, PKS, genome_id, modular_domains_hmmdb
 from ..core.exceptions import ExternalToolError, GatorError
 from ..data.fileio import create_directory, list_genomes
-from ..data.gatordb import GatorDB, fingerprint
-from ..data.protein_groups import FingerprintFiles
+from ..data.gatordb import GatorDB
 from ..search.hmm_search import file_digest, pyhmmer_available
 from ..core.procs import close_pool, make_pool
 from ..data.indexing import IndexedGenome, index_genome
@@ -41,7 +37,6 @@ class PreConfig:
     update: bool = False                # append the -g genomes to the existing database in -o (new delta DIAMOND shard)
     resume: bool = False                # build: commit per batch and continue an interrupted build on re-run
     merge_shards: bool = False          # fold the delta shards back into one main DIAMOND database
-    dedup: bool = True                  # search each distinct protein sequence once (identical proteins share the hits)
     verbose: bool = False
     command_line: str = ""
 
@@ -72,9 +67,9 @@ class PreGatorPipeline:
         self._base_cds = self._base_res = 0         # proteins / residues committed by earlier sessions of a --resume build
         self.shard_name = ""
         self.n_skipped_existing = 0
-        self.dedup = False                          # identical proteins are grouped in this run
-        self.fp: "FingerprintFiles | None" = None   # where their fingerprints are collected while indexing
-        self.n_dup = self.dup_residues = 0          # identical copies found (this build, or this update's new proteins)
+        self._base_prot = self._base_prot_res = 0   # distinct proteins / their residues committed by earlier sessions
+        self.n_proteins = self.n_protein_residues = 0
+        self.n_dup = self.dup_residues = 0          # CDS that reuse a stored sequence (this build, or this update)
 
     def run(self) -> None:
         cfg = self.cfg
@@ -141,96 +136,85 @@ class PreGatorPipeline:
                              "or choose a new -o directory (an existing database is never overwritten).")
 
     def _update(self, tasks) -> None:
-        """Append new genomes: their proteins go into a small delta DIAMOND database, nothing old is rebuilt.
-
-        Genomes whose id is already in the database are skipped. The .gatordb changes in one transaction that is
-        committed only after the delta database exists, so a failed update leaves the database exactly as it was."""
+        """Append new genomes: their new sequences go into a delta DIAMOND database; nothing old is rebuilt. The .gatordb
+        changes in one transaction, committed after the delta exists: a failed update leaves the database as it was."""
         cfg = self.cfg
         db = GatorDB.open_update(cfg.gatordb)
         known = db.genome_names()
-        if True:
-            new = [t for t in tasks if t[1] not in known]
-            self.n_skipped_existing = len(tasks) - len(new)
-            if self.n_skipped_existing:
-                log.info("%d genome file(s) are already in the database and were skipped", self.n_skipped_existing)
-            if not new:
-                log.info("Nothing to add: every genome is already in the database")
-                db.rollback()
-                db.close()
-                return
-            k = len(db.shards()) + 1
-            self.shard_name = f"{cfg.name}.delta{k:03d}"
-            self.faa_path = os.path.join(cfg.output_dir, f"{self.shard_name}.faa")
-            dmnd = os.path.join(cfg.output_dir, f"{self.shard_name}.dmnd")
-            first_id = db._next_id
-            self.dedup = cfg.dedup and db.dedup_active()        # a database built without grouping stays that way
-            if self.dedup:
-                self.fp = FingerprintFiles(os.path.join(cfg.output_dir, f"{self.shard_name}.fingerprints"), fresh=True)
-            try:
-                with self.timer.stage("index new genomes"):
-                    n_cds = self.n_cds = self.index_genomes(new, db)
-                self.n_indexed = len(new) - len(self.failed)
-                if n_cds == 0:
-                    raise GatorError("No protein sequences were extracted from the new genomes.")
-                if self.dedup:
-                    with self.timer.stage("group identical proteins"):
-                        self.n_dup, self.dup_residues = db.deduplicate(self.fp, cfg.threads, first_id)
-                    self._log_dedup()
+        new = [t for t in tasks if t[1] not in known]
+        self.n_skipped_existing = len(tasks) - len(new)
+        if self.n_skipped_existing:
+            log.info("%d genome file(s) are already in the database and were skipped", self.n_skipped_existing)
+        if not new:
+            log.info("Nothing to add: every genome is already in the database")
+            db.rollback()
+            db.close()
+            return
+        n_shards = len(db.shards())
+        self.shard_name = f"{cfg.name}.delta{n_shards + 1:03d}"
+        self.faa_path = os.path.join(cfg.output_dir, f"{self.shard_name}.faa")
+        dmnd = os.path.join(cfg.output_dir, f"{self.shard_name}.dmnd")
+        first_id = db._next_id
+        try:
+            with self.timer.stage("index new genomes"):     # sequences already stored are not stored again
+                n_cds = self.n_cds = self.index_genomes(new, db)
+            self.n_indexed = len(new) - len(self.failed)
+            if n_cds == 0:
+                raise GatorError("No protein sequences were extracted from the new genomes.")
+            db.flush_copies()                               # the NRPS/PKS search weighs each protein by its copies
+            self.n_dup, self.dup_residues = db.n_copies, db.copy_residues
+            self.n_proteins, self.n_protein_residues = db.new_proteins, db.new_residues
+            self._log_dedup(update=True)
+            if db.new_proteins:
                 with self.timer.stage("modular domains (NRPS/PKS)"):
                     self.classify_modular(db, first_id)
+            else:
+                self.n_modular = db.modular_for_copies(first_id)
+                if self.n_modular:
+                    log.info("%d new proteins are copies of NRPS/PKS proteins already in the database", self.n_modular)
+            shard = None
+            if db.new_proteins:                             # only sequences not in the database go into the delta
                 with self.timer.stage("DIAMOND makedb (delta)"):
                     self._makedb(db, dmnd, first_id)
                 shard = {"file": os.path.basename(dmnd), "first_id": first_id, "last_id": db._next_id - 1,
                          "n_cds": n_cds, "n_genomes": self.n_indexed, "added": time.strftime("%Y-%m-%d %H:%M:%S")}
-                db.finish_update(shard, self.n_indexed, n_cds, self.n_residues)
-            except BaseException:
-                db.rollback()
-                db.close()
-                if self.fp is not None:
-                    self.fp.remove()
-                if os.path.exists(dmnd):
-                    os.remove(dmnd)
-                raise
-            finally:
-                if not cfg.keep_faa and os.path.exists(self.faa_path):
-                    os.remove(self.faa_path)
-        n_shards = len(GatorDB(cfg.gatordb).shards())
-        log.info("Update complete: %d genomes, %d proteins added as %s (%d delta shard(s) in total)",
-                 self.n_indexed, self.n_cds, os.path.basename(dmnd), n_shards)
+                n_shards += 1
+            db.finish_update(shard, self.n_indexed, n_cds, self.n_residues)
+        except BaseException:
+            db.rollback()
+            db.close()
+            if os.path.exists(dmnd):
+                os.remove(dmnd)
+            raise
+        finally:
+            if not cfg.keep_faa and os.path.exists(self.faa_path):
+                os.remove(self.faa_path)
+        log.info("Update complete: %d genomes, %d proteins (%d new sequences%s; %d delta shard(s) in total)",
+                 self.n_indexed, self.n_cds, self.n_proteins,
+                 f" in {os.path.basename(dmnd)}" if self.n_proteins else ", no delta needed", n_shards)
         if n_shards >= 5:
             log.warning("%d delta shards: every search now runs once per shard. Consider `pre-gator-gc -o %s --merge-shards`.",
                         n_shards, cfg.output_dir)
-        if self.failed:
-            log.warning("%d genome file(s) were skipped because of errors: %s (all, with the error: %s)", len(self.failed),
-                        ", ".join(self.failed[:10]) + (f" and {len(self.failed) - 10} more" if len(self.failed) > 10 else ""),
-                        self._skipped_path())
+        self._warn_failed()
 
     def merge_shards(self) -> None:
         """Rebuild ONE main DIAMOND database from the .gatordb (streamed, no FASTA kept) and drop the delta shards."""
         cfg = self.cfg
         db = GatorDB(cfg.gatordb)
-        shard_files = db.shards()
-        db.close()
-        if not shard_files:
-            log.info("No delta shards to merge")
-            return
         tmp_dmnd = os.path.join(cfg.output_dir, f"{cfg.name}.merge.dmnd")
         faa = self.faa_path = os.path.join(cfg.output_dir, f"{cfg.name}.merge.faa")
-        log.info("Merging %d delta shard(s) into %s", len(shard_files), cfg.dmnd)
-        db = GatorDB(cfg.gatordb)
         try:
             try:
+                shard_files = db.shards()
+                if not shard_files:
+                    log.info("No delta shards to merge")
+                    return
+                log.info("Merging %d delta shard(s) into %s", len(shard_files), cfg.dmnd)
                 self._makedb(db, tmp_dmnd)
             finally:
                 db.close()
             os.replace(tmp_dmnd, cfg.dmnd)          # first the data, then the bookkeeping: a crash in between only duplicates hits
-            upd = GatorDB.open_update(cfg.gatordb)
-            upd.rollback()
-            upd.con.execute("BEGIN")
-            upd.con.execute("INSERT OR REPLACE INTO meta VALUES ('shards', '[]')")
-            upd.con.execute("INSERT OR REPLACE INTO meta VALUES ('updated', ?)", (time.strftime("%Y-%m-%d %H:%M:%S"),))
-            upd.con.execute("COMMIT")
-            upd.con.close()
+            GatorDB.open_update(cfg.gatordb).clear_shards()
         finally:
             for f in (faa, tmp_dmnd):
                 if os.path.exists(f):
@@ -253,32 +237,19 @@ class PreGatorPipeline:
             known = db.genome_names()
             todo = [t for t in tasks if t[1] not in known]
             log.info("Resuming the interrupted build: %d of %d genome files are already indexed", len(tasks) - len(todo), len(tasks))
-            self._load_build_totals(db, state)
-            self.dedup = cfg.dedup and state.get("build_dedup") == "files"
-            if cfg.dedup and not self.dedup:
-                log.info("This build was started without protein fingerprints (or by an older version): identical proteins are "
-                         "not grouped (every protein is searched)")
-                db.con.execute("DROP TABLE IF EXISTS fp_tmp")
-                db.commit()
-            if self.dedup and state.get("stage_dedup") and todo:
+            try:
+                self._load_build_totals(db, state)
+            except GatorError:
+                db.close()
+                raise
+            if state.get("stage_indexed") and todo:
                 db.close()
                 raise GatorError("New genome files were given after this build had finished indexing; resume it with the original "
                                  "files, then add the new ones with --update.")
-            fp_dir = os.path.join(cfg.output_dir, f"{cfg.name}.fingerprints")
-            if self.dedup and not state.get("stage_dedup"):        # keep exactly the fingerprints of committed proteins
-                self.fp = FingerprintFiles(fp_dir, fresh=False)
-                saved = state.get("fp_sizes")
-                self.fp.truncate(json.loads(saved) if saved else None)
-            elif os.path.isdir(fp_dir):
-                FingerprintFiles(fp_dir, fresh=False).remove()
         else:
             db = GatorDB(cfg.gatordb, create=True, durable=cfg.resume)
-            self.dedup = cfg.dedup
-            if self.dedup:
-                self.fp = FingerprintFiles(os.path.join(cfg.output_dir, f"{cfg.name}.fingerprints"), fresh=True)
             if cfg.resume:
                 db.set_meta("build_skip_compound", int(cfg.skip_compound))
-                db.set_meta("build_dedup", "files" if self.dedup else "0")
                 db.commit()
             todo = tasks
         try:
@@ -286,30 +257,24 @@ class PreGatorPipeline:
             with self.timer.stage("index genomes"):
                 self.index_genomes(todo, db, already=len(tasks) - len(todo) if resumed else 0)
             self.n_indexed = db.genome_count()
-            if cfg.resume:                                 # earlier sessions' totals were saved with each batch: no database scan
-                self.n_cds = self._base_cds + self._n_written
-                self.n_residues = self._base_res + self.n_residues
-            else:
-                self.n_cds = self._n_written
+            self.n_cds = self._base_cds + self._n_written     # earlier sessions' totals were saved with each batch (--resume)
+            self.n_residues = self._base_res + self.n_residues
+            self.n_proteins = self._base_prot + db.new_proteins
+            self.n_protein_residues = self._base_prot_res + db.new_residues
+            self.n_dup, self.dup_residues = self.n_cds - self.n_proteins, self.n_residues - self.n_protein_residues
             if self.n_cds == 0:
                 raise GatorError("No protein sequences were extracted; check the GenBank files (CDS with locus_tag/protein_id).")
             log.info("Indexing complete: %d genome files, %d proteins (%d residues) in %s",
                      self.n_indexed, self.n_cds, self.n_residues, os.path.basename(cfg.gatordb))
-            if self.dedup:
-                if resumed and state.get("stage_dedup"):
-                    meta = db.meta()
-                    self.n_dup, self.dup_residues = int(meta.get("n_dup") or 0), int(meta.get("n_dup_residues") or 0)
-                else:
-                    self._stage = "grouping identical proteins"
-                    with self.timer.stage("group identical proteins"):
-                        self.n_dup, self.dup_residues = db.deduplicate(self.fp, cfg.threads)
-                        if cfg.resume:
-                            db.set_meta("stage_dedup", 1)          # committed together with the groups
-                            db.con.execute("DELETE FROM meta WHERE key = 'fp_sizes'")
-                        db.commit()
-                    self.fp.remove()                               # (only once the groups are committed)
-                    self.fp = None
-                self._log_dedup()
+            self._log_dedup()
+            if not (resumed and state.get("stage_indexed")):
+                self._stage = "indexing the copies of each protein"
+                with self.timer.stage("index and count the copies of each protein"):
+                    db.create_rep_index()
+                    db.count_copies()
+                    if cfg.resume:
+                        db.set_meta("stage_indexed", 1)
+                    db.commit()
             part = os.path.join(cfg.output_dir, f"{cfg.name}.part.dmnd")        # a half-written .dmnd never carries the final name
             need_makedb = not (resumed and state.get("stage_makedb") and os.path.exists(cfg.dmnd))
             need_modular = not (resumed and state.get("stage_modular"))
@@ -349,7 +314,8 @@ class PreGatorPipeline:
             with self.timer.stage("finalize the database (indexes, statistics)"):
                 db.finalize(version="1.0.0", evalue=cfg.evalue, skip_compound=int(cfg.skip_compound),
                             hmmdb_sha256=file_digest(modular_domains_hmmdb()), n_cds=self.n_cds, n_genomes=db.genome_count(),
-                            n_residues=self.n_residues, shards="[]")
+                            n_residues=self.n_residues, shards="[]", n_proteins=self.n_proteins,
+                            n_protein_residues=self.n_protein_residues, n_dup=self.n_dup, n_dup_residues=self.dup_residues)
         except BaseException:
             log.info("Stopping: closing the database (the unfinished batch is rolled back)...")
             try:
@@ -371,32 +337,30 @@ class PreGatorPipeline:
             if cfg.resume:
                 log.info("Repeat the same command with --resume to continue (%s).", cfg.gatordb)
             else:
-                log.info("This build was not started with --resume, so it cannot be continued: start again (add --resume next time).")
+                log.info("This build was not started with --resume, so it cannot be continued: delete %s and start again "
+                         "(add --resume next time).", cfg.output_dir)
             raise
         finally:
             if not cfg.keep_faa and os.path.exists(cfg.faa):
                 os.remove(cfg.faa)
-            if self.fp is not None and not cfg.resume:     # a build without --resume cannot continue: its fingerprints are useless
-                self.fp.remove()
+        self._warn_failed()
+        log.info("Database ready: %s and %s", cfg.dmnd, cfg.gatordb)
+
+    def _warn_failed(self) -> None:
         if self.failed:
             log.warning("%d genome file(s) were skipped because of errors: %s (all, with the error: %s)", len(self.failed),
                         ", ".join(self.failed[:10]) + (f" and {len(self.failed) - 10} more" if len(self.failed) > 10 else ""),
                         self._skipped_path())
-        log.info("Database ready: %s and %s", cfg.dmnd, cfg.gatordb)
 
     def _makedb(self, db: GatorDB, out: str, first_id: int = 0, stop: "threading.Event | None" = None, on_start=None) -> None:
-        """Build a DIAMOND database from the .gatordb proteins (from ``first_id``). The proteins are piped into
-        ``diamond makedb`` (no FASTA file, so no third copy of the sequences on disk); with --keep-faa, or if the pipe fails,
-        a FASTA file is written and used instead."""
+        """DIAMOND database of the .gatordb proteins from ``first_id``, piped into ``diamond makedb``; with --keep-faa, or if
+        the pipe fails, through a FASTA file."""
         cfg = self.cfg
         diamond = Diamond(cfg.threads, 2, 0)
         if not cfg.keep_faa:
             chunks = db.fasta_chunks(first_id) if stop is None else _until_stopped(db.fasta_chunks(first_id), stop)
             try:
-                if on_start is None:
-                    diamond.makedb_stream(chunks, out)
-                else:
-                    diamond.makedb_stream(chunks, out, on_start=on_start)
+                diamond.makedb_stream(chunks, out, **({} if on_start is None else {"on_start": on_start}))
                 return
             except ExternalToolError as e:
                 if stop is not None and stop.is_set():
@@ -406,7 +370,7 @@ class PreGatorPipeline:
                 if os.path.exists(out):
                     os.remove(out)
         with open(self.faa_path, "w") as fh:
-            for pid, seq in db.iter_proteins(first_id, representatives=True):
+            for pid, seq in db.iter_proteins(first_id):
                 fh.write(f">{pid}\n{seq}\n")
         diamond.makedb(self.faa_path, out)
 
@@ -425,15 +389,13 @@ class PreGatorPipeline:
         return tasks
 
     def index_genomes(self, tasks, db: GatorDB, already: int = 0) -> int:
-        """Parse genomes in worker processes; the parent stores them in order and commits every ``-b`` genomes.
-
-        Only a small window of genomes (4 x threads) is in flight at any time, so memory stays flat whatever the commit
-        interval, and workers never wait for a whole batch to finish."""
+        """Parse genomes in worker processes; store them in order, committing every ``-b`` genomes. At most 4 x threads
+        genomes are in flight, so memory does not depend on ``-b``. Returns the CDS with a protein stored."""
         cfg = self.cfg
         commit_every = cfg.batch_size or 1000
         jobs = [(p, n, cfg.skip_compound) for p, n in tasks]
         window = max(cfg.threads * 4, 1)
-        n_cds = since_commit = 0
+        since_commit = 0
         t_wait = t_store = t_commit = 0.0
         pool = make_pool(cfg.threads) if cfg.threads > 1 else None
         bar = Progress("Indexing genomes", len(jobs) + already, "genome files", initial=already)
@@ -457,17 +419,17 @@ class PreGatorPipeline:
                         break
                     g = index_genome(job)
                 t1 = time.perf_counter()
-                n_cds += self._store(g, db)
+                self._store(g, db)
                 t2 = time.perf_counter()
                 t_wait, t_store = t_wait + (t1 - t0), t_store + (t2 - t1)
                 since_commit += 1
                 bar.update(1)
                 if since_commit >= commit_every:
-                    self._commit(db, n_cds)             # no-op in --update mode (one transaction)
+                    self._commit(db)                    # no-op in --update mode (one transaction)
                     since_commit = 0
                     t_commit += time.perf_counter() - t2
             t3 = time.perf_counter()
-            self._commit(db, n_cds)
+            self._commit(db)
             t_commit += time.perf_counter() - t3
         finally:
             if pool is not None:
@@ -476,45 +438,33 @@ class PreGatorPipeline:
         log.debug("Indexing time: waiting for parsers %.1f s, storing in the database %.1f s, committing %.1f s "
                   "(a large 'waiting' share means parsing is the limit; a large 'storing' share means SQLite is)",
                   t_wait, t_store, t_commit)
-        self._n_written = n_cds
-        return n_cds
+        self._n_written = db.new_proteins + db.n_copies
+        self.n_residues = db.new_residues + db.copy_residues
+        return self._n_written
 
-    def _commit(self, db: GatorDB, n_cds_session: int) -> None:
-        """Commit a batch. In a --resume build the running totals are saved in the same transaction, so after an interruption
-        they always match the committed genomes and a resumed build never has to count the proteins again (a full scan of
-        a database with billions of proteins takes hours)."""
+    def _commit(self, db: GatorDB) -> None:
+        """Commit a batch. A --resume build saves its running totals in the same transaction, so a resumed build never
+        counts the proteins again (hours for billions)."""
         if self.cfg.resume and not self.cfg.update:
-            db.set_meta("build_n_cds", self._base_cds + n_cds_session)
-            db.set_meta("build_n_residues", self._base_res + self.n_residues)
-            if self.fp is not None:                        # fingerprint files: their committed length, for a resume
-                self.fp.flush()
-                db.set_meta("fp_sizes", json.dumps(self.fp.sizes()))
+            db.set_meta("build_n_cds", self._base_cds + db.new_proteins + db.n_copies)
+            db.set_meta("build_n_residues", self._base_res + db.new_residues + db.copy_residues)
+            db.set_meta("build_n_proteins", self._base_prot + db.new_proteins)
+            db.set_meta("build_n_protein_residues", self._base_prot_res + db.new_residues)
         db.commit()
 
     def _load_build_totals(self, db: GatorDB, state: dict) -> None:
-        """Proteins/residues already committed by earlier sessions. Builds started by an older version did not save them: count
-        once (a pass over the database) and save them, so that any later resume is instant."""
-        try:
-            self._base_cds, self._base_res = int(state["build_n_cds"]), int(state["build_n_residues"])
+        """Proteins/residues committed by earlier sessions (saved with every batch)."""
+        keys = ("build_n_cds", "build_n_residues", "build_n_proteins", "build_n_protein_residues")
+        if not all(k in state for k in keys):
+            if db.genome_count():                     # (never for a build of this version: the totals go with each batch)
+                raise GatorError(f"{self.cfg.gatordb} has no saved build totals; delete the directory and start over.")
             return
-        except (KeyError, ValueError, TypeError):
-            pass
-        if db.genome_count() == 0:
-            return
-        log.info("Counting the proteins stored so far (needed once for this build; one pass over the database, which can take "
-                 "a long time when it holds billions of proteins)...")
-        t0 = time.time()
-        self._base_cds, self._base_res = db.protein_stats()
-        db.set_meta("build_n_cds", self._base_cds)
-        db.set_meta("build_n_residues", self._base_res)
-        db.commit()
-        log.info("Counted %d proteins (%d residues) in %s; saved, so the next --resume starts at once",
-                 self._base_cds, self._base_res, format_seconds(time.time() - t0))
+        self._base_cds, self._base_res, self._base_prot, self._base_prot_res = (int(state[k]) for k in keys)
 
     def _skipped_path(self) -> str:
         return os.path.join(self.cfg.output_dir, "skipped_genomes.tsv")
 
-    def _store(self, g: IndexedGenome, db: GatorDB, faa=None) -> int:
+    def _store(self, g: IndexedGenome, db: GatorDB) -> None:
         if g.error:
             self.failed.append(g.name)
             if len(self.failed) <= 20:
@@ -527,35 +477,28 @@ class PreGatorPipeline:
                     fh.write(f"{g.name}\t{g.path}\t{error}\n")
             except OSError:
                 pass
-            return 0
-        gid, n = db.add_genome(g.name, g.path, g.size), 0
+            return
+        gid = db.add_genome(g.name, g.path, g.size)
         for c in g.contigs:
             cid = db.add_contig(gid, c.name, c.length, c.byte_offset, c.nbytes)
-            ids = db.add_cds(cid, c.cds)
-            fps = getattr(c, "fps", None) or [None] * len(c.cds)        # (made by the worker; computed here if missing)
-            for cds_id, row, fp in zip(ids, c.cds, fps):
-                seq = row[5]
-                if seq:
-                    self.n_residues += len(seq)
-                    if faa is not None:
-                        faa.write(f">{cds_id}\n{seq}\n")          # header = integer id; the .gatordb maps it to everything else
-                    if self.fp is not None:
-                        self.fp.add(cds_id, fp or fingerprint(seq), len(seq))
-                    n += 1
-        return n
+            db.add_cds(cid, c.cds, c.fps)                        # fingerprints made by the worker
 
-    def _log_dedup(self) -> None:
+    def _log_dedup(self, update: bool = False) -> None:
         searched = self.n_cds - self.n_dup
-        log.info("Identical proteins: %d of %d are copies of another protein (%.1f%%); searches read %d distinct proteins and "
-                 "copy their hits to the copies", self.n_dup, self.n_cds, 100.0 * self.n_dup / max(self.n_cds, 1), searched)
+        log.info("Identical proteins: %d of %d are copies of %s (%.1f%%); %d distinct sequences stored and searched, their hits "
+                 "copied to the copies", self.n_dup, self.n_cds, "a protein already in the database or in this update"
+                 if update else "another protein", 100.0 * self.n_dup / max(self.n_cds, 1), searched)
 
     def classify_modular(self, db: GatorDB, first_id: int = 0) -> None:
-        """Which database proteins (from ``first_id``) are full NRPS (C+A) and/or PKS (KS+AT)? Stored as a small SQL table.
-        The proteins are streamed from the .gatordb: no FASTA file is needed."""
+        """Flag the full NRPS (C+A) and PKS (KS+AT) proteins from ``first_id`` (table ``modular``, copies included). The
+        E-value database size is the whole collection, in a build and an --update alike."""
         cfg = self.cfg
         log.info("Searching NRPS/PKS modular domains (pyhmmer)")
-        total, residues = (self.n_cds, self.n_residues) if first_id == 0 else db.protein_stats(first_id)
-        searched, residues = total - self.n_dup, residues - self.dup_residues      # (copies of identical proteins are not read)
+        if first_id == 0:
+            total, searched, residues = self.n_cds, self.n_proteins, self.n_protein_residues
+        else:                                            # --update: the database before it plus the new CDS
+            total = int(db.meta().get("n_cds", 0)) + self.n_cds
+            searched, residues = db.new_proteins, db.new_residues
         ck, start = None, first_id
         if cfg.resume and not cfg.update and first_id == 0:      # a build that can be resumed also saves the progress of this long search
             ck = ModularCheckpoint(db, f"{cfg.evalue:g}|{file_digest(modular_domains_hmmdb())}|{total}")
@@ -566,13 +509,14 @@ class PreGatorPipeline:
         hits = modular_protein_hits(db, start, total, residues, cfg.evalue, cfg.threads, ck, searched=searched)
         rows = [(int(p), NRPS <= d, PKS <= d) for p, d in hits.items() if NRPS <= d or PKS <= d]
         db.add_modular(rows)
+        n_copies = db.modular_for_copies(first_id)      # identical proteins get the same flags (one SQL statement)
         if ck is not None:
             ck.clear()                                   # the result replaces the saved progress (same transaction)
-        if self.cfg.resume and not self.cfg.update:
+        if cfg.resume and not cfg.update:
             db.set_meta("stage_modular", 1)             # committed together with the rows
         db.commit()
-        self.n_modular = len(rows)
-        log.info("%d NRPS/PKS proteins found", len(rows))
+        self.n_modular = len(rows) + n_copies
+        log.info("%d NRPS/PKS proteins found (%d distinct sequences)", self.n_modular, len(rows))
 
 
 class _Stopped(Exception):
