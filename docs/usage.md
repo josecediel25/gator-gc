@@ -41,6 +41,8 @@ Check a rule in seconds with `-n/--dry-run`: it resolves the queries and roles, 
 - **`minimum(n, [a, b, c])`** is true when at least `n` of the listed names are found.
 - Names the rule only wants absent (Pkinase in `cds(LANC_like and not Pkinase)`) are checked but never link genes or
   widen a window; such a gene is drawn and scored as a neighbour.
+- A gene hit only by names used inside `@rules` counts only where one of those rules holds around it (within its
+  CUTOFF). Otherwise it is a neighbour and links nothing: APH beside a class-ii cluster, without HopA1 for class-v.
 - Without `-rule`, every `-rq` query must be found on its own gene.
 
 ## antiSMASH rules
