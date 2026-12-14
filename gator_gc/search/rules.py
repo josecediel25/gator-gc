@@ -207,11 +207,10 @@ def _eval_sub(n: Node, genes: List[Set[str]], spans: List[Tuple[int, int]]) -> b
     return False
 
 
-def sub_members(subs: Dict[str, Node], genes: List[Set[str]], spans: List[Tuple[int, int]]) -> Set[int]:
-    """Genes (indices) that belong to an @rule holding around them: within the rule's CUTOFF of an anchor where it
-    holds (as _eval_sub), with a hit for one of its names. A gene hit only by names used inside @rules counts for the
-    cluster only then: APH (in class-v) next to a class-ii cluster, without HopA1, is a neighbour."""
-    out: Set[int] = set()
+def sub_groups(subs: Dict[str, Node], genes: List[Set[str]], spans: List[Tuple[int, int]]) -> List[Set[int]]:
+    """Each place an @rule holds: the genes (indices) within its CUTOFF of an anchor where it holds (as _eval_sub)
+    that have a hit for one of its names."""
+    out: List[Set[int]] = []
     for _, _, cutoff, inner in subs.values():
         names, positive = _anchor_names(inner), _positive_terms(inner)
         for i, g in enumerate(genes):
@@ -220,8 +219,14 @@ def sub_members(subs: Dict[str, Node], genes: List[Set[str]], spans: List[Tuple[
             near = [j for j in range(len(genes)) if _gap(spans[i], spans[j]) <= cutoff]
             sub = [genes[j] for j in near]
             if _eval(inner, set().union(*sub), sub, [spans[j] for j in near]):
-                out.update(j for j in near if genes[j] & positive)
+                out.append({j for j in near if genes[j] & positive})
     return out
+
+
+def sub_members(subs: Dict[str, Node], genes: List[Set[str]], spans: List[Tuple[int, int]]) -> Set[int]:
+    """Genes (indices) that belong to an @rule holding around them (sub_groups). A gene hit only by names used inside
+    @rules counts for the cluster only then: APH (in class-v) next to a class-ii cluster, without HopA1, is a neighbour."""
+    return set().union(*sub_groups(subs, genes, spans))
 
 
 def _sub_only(n: Node) -> Set[str]:

@@ -250,3 +250,14 @@ def test_a_hit_of_an_unmet_rule_neither_links_hits_nor_counts_as_a_query_gene(as
     assert len(_windows(rule, integrase, *deaza, *lan, gap=20_000)) == 1
     genes = [{"PF00589"}, {"QueC"}, {"LANC_like", "DUF4135"}]
     assert sub_members(rule.subrules, genes, [(0, 1000), (15_000, 16_000), (30_000, 31_000)]) == {2}
+
+
+def test_genes_of_a_rule_are_linked_by_its_cutoff_and_rd_links_the_rest(asm_dir):
+    """-rd 5 kb: the deazapurine genes 7 kb apart (CUTOFF 20 kb) still form the cluster; PF00589 must be within 5 kb."""
+    asm = AntismashRules(asm_dir)
+    rule = Rule.parse("PF00589 and @deazapurine", {"PF00589": "PF00589"}, rules=asm)
+    cluster = [_hit("GTP_cyclohydroI", "g1", 0), _hit("PTPS", "g2", 8_000), _hit("QueC", "g3", 16_000)]
+    (w,) = _windows(rule, *cluster, _hit("PF00589", "g9", 19_000), gap=5_000)          # 2 kb after QueC
+    assert {h.locus.split("|")[0] for h in w} == {"g1", "g2", "g3", "g9"}
+    assert not _windows(rule, *cluster, _hit("PF00589", "g9", 27_000), gap=5_000)     # 10 kb after QueC: too far
+    assert not _windows(rule, *cluster[:2], _hit("QueC", "g3", 40_000), _hit("PF00589", "g9", 43_000), gap=5_000)

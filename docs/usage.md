@@ -59,8 +59,9 @@ gator-gc -rule "@deazapurine" -d db -o out          # only antiSMASH rules: -q i
   relaxed and loose rule files). Profiles are searched with antiSMASH's bit-score cutoffs, not `-he`, and where related
   profiles (antiSMASH's equivalence groups, e.g. KS subtypes) overlap on a protein, only the best scoring counts.
 - Each `@rule` holds where antiSMASH's would: its conditions are met by genes within its `CUTOFF` of one gene with its
-  own hit for the rule. `-rd` joins the rest of the rule to it; by default it is the largest `CUTOFF` of the `@rules`
-  named. Set `-rd` to allow your own genes further away.
+  own hit for the rule, and those genes are linked by that `CUTOFF` whatever `-rd` is. `-rd` joins the rest of the rule
+  to it (e.g. `-rd 5`: PF00067 within 5 kb of the cluster, whose genes may still be 20 kb apart); by default it is the
+  largest `CUTOFF` of the `@rules` named.
 - 98 of antiSMASH 8's 103 rules can be used. Refused: oligosaccharide and saccharide (`repeatable()`), and
   cyanobactin, darobactin and triceptide (precursor finders that antiSMASH computes in code, not with an HMM).
 - Not used: `NEIGHBOURHOOD` (`-we` sets the context), `EXTENDERS` and `RELATED`. To see RELATED genes, add them with

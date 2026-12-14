@@ -109,7 +109,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "drawn, never define windows.")
     w.add_argument("-rd", type=float, default=None, metavar="",
                    help="Maximum distance (kb) between required genes (default: 86; with @rules the largest CUTOFF of\n"
-                        "the @rules named).")
+                        "the @rules named). The genes of an @rule are linked by its own CUTOFF; -rd links the rest\n"
+                        "(e.g. PF00067 to the cluster).")
     w.add_argument("-we", type=int, default=10, metavar="",
                    help="Window extension (kb) on each side (default: 10).")
     w.add_argument("-qo", type=str, default="warn", choices=["warn", "error", "off"], metavar="",
@@ -262,10 +263,6 @@ def _main(argv: Optional[List[str]] = None) -> int:
     if not (args.q or args.rq or args.asm is not None):
         parser.error("provide queries: -rq FILES [-op FILES], or -q FILES -rule RULE (protein FASTA and HMM files both work)")
     cfg = config_from_args(args)
-    if args.asm is not None and cfg.required_distance_kb < args.asm.cutoff_kb(rule_refs(args.rule)):
-        print(f"Warning: -rd {cfg.required_distance_kb:g} is below the CUTOFF of an @rule "
-              f"({args.asm.cutoff_kb(rule_refs(args.rule)):g} kb): hits further apart than -rd are never in one window, "
-              "so the @rule can miss clusters antiSMASH finds.", file=sys.stderr)
     cfg.command_line = shlex.join(["gator-gc"] + (list(argv) if argv is not None else sys.argv[1:]))
     setup_logging(cfg.verbose)
     print(DESCRIPTION)

@@ -17,7 +17,7 @@ from ..core.log import Progress
 from ..data.gatordb import GatorDB
 from ..core.models import Hit
 from .queries import HmmStats, QuerySet, hit_ids
-from .rules import Rule, sub_members
+from .rules import Rule, sub_groups
 
 log = logging.getLogger(__name__)
 
@@ -167,9 +167,10 @@ def group_hits_by_contig(queries: QuerySet, query_type: str, db: GatorDB, thread
     return by_contig, proteins
 
 
-def outside_subrules(rule: Rule, hits: List[Hit]) -> List[Hit]:
-    """Hits (one contig) of names used only inside @rules whose gene belongs to no @rule holding around it: they link
-    nothing and make no query gene (see rules.sub_members)."""
+def subrule_layout(rule: Rule, hits: List[Hit]) -> Tuple[List[Hit], List[Tuple[int, int]]]:
+    """One contig's hits against the @rules: (hits of names used only inside @rules whose gene belongs to no @rule
+    holding around it: they link nothing and make no query gene; the spans (start, end) of the places an @rule holds,
+    overlapping ones merged: their genes are linked by the rule's CUTOFF, not -rd). See rules.sub_groups."""
     by_gene: Dict[str, Set[str]] = {}
     where: Dict[str, Tuple[int, int]] = {}
     for h in hits:
@@ -177,8 +178,27 @@ def outside_subrules(rule: Rule, hits: List[Hit]) -> List[Hit]:
         st, en = where.get(h.locus, (h.start_position, h.end_position))
         where[h.locus] = (min(st, h.start_position), max(en, h.end_position))
     loci = list(by_gene)
-    inside = {loci[i] for i in sub_members(rule.subrules, [by_gene[k] for k in loci], [where[k] for k in loci])}
-    return [h for h in hits if h.query_protein in rule.sub_only and h.locus not in inside]
+    groups = sub_groups(rule.subrules, [by_gene[k] for k in loci], [where[k] for k in loci])
+    inside = {loci[i] for g in groups for i in g}
+    spans = sorted((min(where[loci[i]][0] for i in g), max(where[loci[i]][1] for i in g)) for g in groups if g)
+    merged: List[Tuple[int, int]] = []
+    for s, e in spans:
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+    return [h for h in hits if h.query_protein in rule.sub_only and h.locus not in inside], merged
+
+
+def outside_subrules(rule: Rule, hits: List[Hit]) -> List[Hit]:
+    """Hits of names used only inside @rules whose gene belongs to no @rule holding around it (subrule_layout)."""
+    return subrule_layout(rule, hits)[0]
+
+
+def _same_block(blocks: List[Tuple[int, int]], starts: List[int], a: Hit, b: Hit) -> bool:
+    """Do hits ``a`` and ``b`` (b after a) both lie in one place where an @rule holds?"""
+    k = bisect_right(starts, a.start_position) - 1
+    return k >= 0 and a.end_position <= blocks[k][1] and b.start_position <= blocks[k][1]
 
 
 class WindowFinder:
@@ -197,12 +217,16 @@ class WindowFinder:
         # and these are only looked up within -rd of a run to check the rule (so 'not c' still rejects a c within -rd).
         # Likewise a hit of a name used only inside @rules (APH of class-v) links nothing unless its gene belongs to an
         # @rule holding around it (sub_members): next to a class-ii cluster, without HopA1, it is a neighbour.
+        # The genes of a place where an @rule holds are linked by its CUTOFF (as in antiSMASH); -rd links the rest
+        # (PF00067 to the cluster, two clusters to each other).
         absent_only = self.rule.terms - self.rule.positive_terms
-        sub_only = self.rule.sub_only
         for hits in req_hits_by_contig.values():
             hits.sort(key=attrgetter("start_position"))
-            demoted = ({id(h) for h in outside_subrules(self.rule, hits)}
-                       if sub_only and any(h.query_protein in sub_only for h in hits) else set())
+            demoted, blocks = set(), []
+            if self.rule.subrules:
+                out, blocks = subrule_layout(self.rule, hits)
+                demoted = {id(h) for h in out}
+            block_starts = [b[0] for b in blocks]
             others = [h for h in hits if h.query_protein in absent_only or id(h) in demoted]
             starts, reach = None, 0
             if others:
@@ -213,7 +237,8 @@ class WindowFinder:
             run: List[Hit] = []
             prev = None
             for hit in hits:
-                if prev is not None and hit.start_position - prev.end_position <= self.max_gap_bp:
+                if prev is not None and (hit.start_position - prev.end_position <= self.max_gap_bp
+                                         or _same_block(blocks, block_starts, prev, hit)):
                     run.append(hit)
                 else:
                     self._check(run, windows, others, starts, reach)
