@@ -81,7 +81,7 @@ class WindowBuilder:
             for genome_id, contig, hits, ctg, lo, hi, rows in self._prefetch(jobs):
                 number += 1
                 self._build_one(number, genome_id, ctg, hits, result, lo, hi, rows)
-                result.where[f"window_{number}--{os.path.splitext(genome_id)[0]}{WINDOW_EXT}"] = (genome_id, contig, lo)
+                result.where[window_name(number, genome_id)] = (genome_id, contig, lo)
                 bar.set(number)
         finally:
             bar.close(summary=sys.exc_info()[0] is None)
@@ -135,7 +135,7 @@ class WindowBuilder:
     # ------------------------------------------------------------------ internals
     def _build_one(self, number: int, genome_id: str, ctg: ContigRow, hits: List[Hit], result: WindowSet,
                    min_start: int, max_end: int, rows) -> None:
-        name = f"window_{number}--{os.path.splitext(genome_id)[0]}{WINDOW_EXT}"
+        name = window_name(number, genome_id)
         contig_id = hits[0].genome_contig_id
         suffix = f"{GENOME_SEP}{genome_id}"
         per_locus = [index.get(contig_id, {}) for index in self._hit_index]
@@ -155,6 +155,11 @@ class WindowBuilder:
         result.info[name] = WindowInfo(name, max_end - min_start, cds_list)
         if number % 100 == 0:                       # one line per 100 windows (a big run has hundreds of thousands)
             log.debug("Built %d windows (latest: %s, %d CDS)", number, name, len(cds_list))
+
+
+def window_name(number: int, genome_id: str) -> str:
+    """'window_3--G2.gbff' for genome 'G2.gbk' (or 'G2.gbff'): the window's name and the name of its GenBank file."""
+    return f"window_{number}--{os.path.splitext(genome_id)[0]}{WINDOW_EXT}"
 
 
 def write_genbanks(cfg: GatorConfig, db: GatorDB, windows: WindowSet, names) -> int:
@@ -271,4 +276,4 @@ class GenbankWindowWriter:
                 locus = (q.get("locus_tag") or [""])[0] or (q.get("protein_id") or [""])[0]
                 query, nrps, pks, hit = spec.annotations.get(locus, (None, False, False, None))
                 q.update(gator_query=query, gator_nrps=nrps, gator_pks=pks, gator_hit=hit, gator_window=spec.number)
-            SeqIO.write(window, os.path.join(self.cfg.genbanks_dir, f"window_{spec.number}--{gid}"), "genbank")
+            SeqIO.write(window, os.path.join(self.cfg.genbanks_dir, window_name(spec.number, gid)), "genbank")
