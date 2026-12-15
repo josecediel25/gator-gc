@@ -15,7 +15,8 @@ class _RecordingWriter(__import__("gator_gc.analysis.windows", fromlist=["x"]).G
     """Module-level (so it can be sent to worker processes): writes a tiny file per window instead of using Biopython."""
     def _write_contig(self, SeqIO, path, gid, contig, text, specs):
         for spec in specs:
-            with open(os.path.join(self.cfg.genbanks_dir, f"window_{spec.number}--{gid}"), "w") as fh:
+            from gator_gc.analysis.windows import window_name
+            with open(os.path.join(self.cfg.genbanks_dir, window_name(spec.number, gid)), "w") as fh:
                 fh.write(f"{contig}\n{len(text)}\n{os.getpid()}\n")
 
 
@@ -161,3 +162,125 @@ def _fake_modular_search(hs):
     def restore():
         hs.HmmLibrary, hs._search_parallel, hs._block_size = saved
     return ctl, restore
+
+
+# ---- whole-pipeline stand-ins (tests/test_end_to_end.py): pyhmmer, DIAMOND and Biopython are not installed ----
+def fake_pyhmmer_module():
+    """A ``pyhmmer`` module with what HmmLibrary.add_file reads: ``plan7.HMMFile`` over HMMER text (plain or gzip), giving
+    profiles with ``name`` / ``accession`` (bytes). Searches are done by procfake.motif_search (see hmm_search)."""
+    import io
+    import types
+
+    class HMMFile:
+        def __init__(self, src):
+            if isinstance(src, (str, bytes, os.PathLike)):
+                with open(src, "rb") as fh:
+                    data = fh.read()
+            else:
+                data = src.read()
+            self.hmms, cur = [], {}
+            for line in io.BytesIO(data):
+                word = line.split(maxsplit=1)
+                if line.startswith(b"//"):
+                    if cur:
+                        self.hmms.append(types.SimpleNamespace(name=cur["NAME"], accession=cur.get("ACC")))
+                    cur = {}
+                elif len(word) == 2 and word[0] in (b"NAME", b"ACC"):
+                    cur[word[0].decode()] = word[1].strip()
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def __iter__(self): return iter(self.hmms)
+
+    mod = types.ModuleType("pyhmmer")
+    mod.plan7 = types.ModuleType("pyhmmer.plan7")
+    mod.plan7.HMMFile = HMMFile
+    return mod
+
+
+def hmm_text(names, accessions=None) -> str:
+    """HMMER-like text of profiles (only NAME/ACC matter to the fake reader)."""
+    acc = accessions or {}
+    return "".join(f"HMMER3/f [fake]\nNAME  {n}\n" + (f"ACC   {acc[n]}\n" if n in acc else "") + "LENG  10\n//\n"
+                   for n in names)
+
+
+def _read_fasta(path):
+    out, name = {}, None
+    with open(path) as fh:
+        for line in fh:
+            line = line.strip()
+            if line.startswith(">"):
+                name = line[1:].split()[0]
+                out[name] = []
+            elif name is not None:
+                out[name].append(line)
+    return {k: "".join(v) for k, v in out.items()}
+
+
+class FakeDiamond:
+    """DIAMOND stand-in for gator-gc and its follow-up commands: a database is the FASTA itself; blastp aligns proteins of
+    the same length position by position (identity = identical positions, cover 100 %), with -id / --query-cover applied
+    as DIAMOND does. The synthetic proteins of the end-to-end tests are families of equal length, so this finds what a
+    real search finds there. ``calls`` counts blastp runs."""
+    calls = 0
+
+    def __init__(self, threads=1, block_size=2, max_targets=0):
+        self.max_targets = max_targets
+
+    def makedb(self, fasta, db):
+        import shutil
+        shutil.copyfile(fasta, db)
+        return db
+
+    def makedb_stream(self, chunks, db, on_start=None):
+        with open(db, "wb") as fh:
+            for c in chunks:
+                fh.write(c)
+        return db
+
+    def cluster(self, fasta, out, identity, member_cover, memory=""):
+        seqs = _read_fasta(fasta)
+        reps, rows = [], []
+        for name, s in seqs.items():
+            for r in reps:
+                if len(seqs[r]) == len(s) and 100.0 * sum(a == b for a, b in zip(s, seqs[r])) / len(s) >= identity:
+                    rows.append((r, name)); break
+            else:
+                reps.append(name); rows.append((name, name))
+        with open(out, "w") as fh:
+            fh.write("".join(f"{r}\t{m}\n" for r, m in rows))
+        return out
+
+    def blastp(self, query, db, out, query_cover, identity, ultra_sensitive=False, columns=None, dbsize=None, on_step=None):
+        FakeDiamond.calls += 1
+        q, s = _read_fasta(query), _read_fasta(db)
+        by_len = {}
+        for name, seq in s.items():
+            by_len.setdefault(len(seq), []).append((name, seq))
+        cols = columns or ("qseqid", "sseqid", "pident", "length", "mismatch", "gapopen", "qstart", "qend", "sstart", "send",
+                           "evalue", "bitscore")
+        lines = []
+        for qn, qs in q.items():
+            found = []
+            for sn, ss in by_len.get(len(qs), ()):
+                same = sum(a == b for a, b in zip(qs, ss))
+                pident = 100.0 * same / len(qs)
+                if not ultra_sensitive and pident < identity:
+                    continue
+                if ultra_sensitive and pident < 20:
+                    continue
+                found.append((sn, pident, same))
+            found.sort(key=lambda t: -t[2])
+            if self.max_targets and self.max_targets < 10 ** 15:
+                found = found[:self.max_targets]
+            for sn, pident, same in found:
+                L = len(qs)
+                val = {"qseqid": qn, "sseqid": sn, "pident": f"{pident:.1f}", "length": str(L), "mismatch": str(L - same),
+                       "gapopen": "0", "qstart": "1", "qend": str(L), "sstart": "1", "send": str(L),
+                       "evalue": f"{10 ** -min(same / 2, 300):.3g}", "bitscore": f"{2.0 * same:.1f}", "qcovhsp": "100",
+                       "scovhsp": "100"}
+                lines.append("\t".join(val[c] for c in cols) + "\n")
+        with open(out, "w") as fh:
+            fh.write("".join(lines))
+        if on_step:
+            on_step(1, 1, 1)
