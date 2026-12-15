@@ -340,12 +340,24 @@ def run_logged(main, tool: str, resume_hint: str = "") -> int:
     unexpected exception (with the traceback in the log file). SIGKILL (the kernel's out-of-memory killer) cannot be
     caught by any program: the log then simply stops, and the next ``--resume`` run says so."""
     lg = logging.getLogger("gator_gc")
+    previous = {}
     for name in ("SIGTERM", "SIGHUP"):
         try:
-            signal.signal(getattr(signal, name), _on_signal)
+            previous[name] = signal.signal(getattr(signal, name), _on_signal)
         except (ValueError, OSError, AttributeError):   # not the main thread, or not available on this platform
             pass
     hint = f" {resume_hint}" if resume_hint else ""
+    try:
+        return _run_logged(main, lg, tool, hint)
+    finally:                    # main() called from a longer-lived process (tests, scripts): leave its handlers as they
+        for name, old in previous.items():              # were, or processes it forks later would raise Terminated on
+            try:                                        # SIGTERM (multiprocessing.Pool.terminate) instead of dying
+                signal.signal(getattr(signal, name), old)
+            except (ValueError, OSError, TypeError):
+                pass
+
+
+def _run_logged(main, lg, tool: str, hint: str) -> int:
     try:
         return main()
     except KeyboardInterrupt:
