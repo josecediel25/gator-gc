@@ -242,12 +242,15 @@ class GatorPipeline:
             return ck, 0
         index, name, saved, kind = latest
         if kind == SEARCH and cfg.rule:
+            self._ro_fasta_names()                   # the -ro files' queries count as named (classify_queries and
+            self.load_hmms()                         # load_hmms note them; the first is skipped by the resume)
             missing = sorted(self._wanted_names() - set(ck.meta(index).get("known", ())))
             if missing:                                  # the new rule needs queries the saved search never ran
                 log.info("The rule names %s, which the saved search did not cover: searching again", ", ".join(missing))
                 self._wipe_downstream()
                 ck.clear()
                 ck.claim()
+                self.library, self.hmm_roles, self.queries = None, {}, QuerySet()    # loaded again by the stages
                 return ck, 0
         self.load_hmms()                              # profiles are cheap to reload; the pickled queries replace the fresh ones
         state = ck.load(index)
@@ -265,12 +268,23 @@ class GatorPipeline:
         if kind == SEARCH:
             self.rule = None
             if cfg.rule:
-                self._keep_rule_queries(self.resolve_rule().terms | self._optional_names())
+                self._keep_rule_queries(self.resolve_rule().terms | self._optional_names() | self._ro_file_names)
+                for p in self.queries.proteins.values():   # roles as loaded in rule mode (-q: all optional), not as
+                    p.query_type = "opt"                     # the saved run's rule set them: the new rule sets them below
             self.resolve_roles()
         log.info("Resuming: checkpoint after '%s' (saved %s) restored; skipping %d finished stage(s)", name, saved, index + 1)
         if self.rule is not None:
             self.write_parameters()
         return ck, index + 1
+
+    def _ro_fasta_names(self) -> None:
+        """Note the proteins of the -ro FASTA files (all optional), as classify_queries does when it loads them."""
+        ro_files = {os.path.realpath(f) for f in self.cfg.rule_optional_files}
+        for path in self.cfg.optional_faa:
+            if os.path.realpath(path) in ro_files:
+                tmp = QuerySet()
+                tmp.add_fasta(path, "opt")
+                self._ro_file_names |= set(tmp.proteins)
 
     def _trim_tmp(self, keep: str) -> None:
         tmp = self.cfg.tmp_dir
@@ -338,6 +352,7 @@ class GatorPipeline:
         write_settings(self.cfg)
         self.dmnd_db, gatordb = find_databases(self.cfg.db_dir)
         self.db = GatorDB(gatordb)
+        self.db.spare_dir = self.cfg.output_dir           # cache files, if the database folder is read-only
         log.info("Database: %s genomes, %s CDS (built %s)", *(self.db.meta().get(k, "?") for k in ("n_genomes", "n_cds", "created")))
 
     def classify_queries(self) -> None:
