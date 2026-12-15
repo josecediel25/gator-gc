@@ -106,7 +106,7 @@ def group_hits_by_contig(queries: QuerySet, query_type: str, db: GatorDB, thread
     use = keep is not None and not keep.disabled
     ids_of = {q.header: (keep.kept(q.hits) if use else hit_ids(q.hits)) for q in wanted}
     todo = np.unique(np.concatenate(list(ids_of.values()))) if ids_of else np.empty(0, dtype=np.int64)
-    if use:
+    if use and wanted:                                       # (no optional queries: nothing to say)
         log.info("Hits of '%s' queries to locate: %d of %d", query_type, len(todo),
                  len(np.unique(np.concatenate([hit_ids(q.hits) for q in wanted]))))
     by_q: Dict[str, Dict[str, List[Hit]]] = {q.header: {} for q in wanted}      # query -> contig -> hits

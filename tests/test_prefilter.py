@@ -70,6 +70,10 @@ def test_only_hits_in_possible_genomes_are_located_and_the_windows_are_the_same(
         win = lambda hits: sorted(sorted(h.locus for h in w) for w in WindowFinder(50_000, rule).find(hits))
         assert win(req) == win(full) and len(win(req)) == 2
         assert set(opt) == {"G0.gbk|-|c0", "G2.gbk|-|c0"}
+        none = QuerySet()                                                  # a run without optional queries
+        none.add_hmm("common", "req", [1, 12, 13, 22])
+        none.add_hmm("rare", "req", [2, 23])
+        assert group_hits_by_contig(none, "opt", db, 1, genome_prefilter(none, rule, db))[0] == {}
 
         keep.name = lambda g: "somewhere else"                             # the ids do not match the lookup:
         again, _ = group_hits_by_contig(q, "req", db, 1, keep)             # every hit is located instead
