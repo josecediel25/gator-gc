@@ -178,6 +178,8 @@ def test_pre_gator_builds_and_updates_storing_each_sequence_once():
             for name, kw in (("on", {}), ("res", {"resume": True})):
                 pp.PreGatorPipeline(pp.PreConfig(genomes=[gd], output_dir=os.path.join(d, name), threads=1, **kw)).run()
             on, res = (GatorDB(os.path.join(d, n, f"{n}.gatordb")) for n in ("on", "res"))
+            for n in ("on", "res"):                          # the files searches read are made by the build
+                assert all(os.path.exists(os.path.join(d, n, f"{n}.{x}.npz")) for x in ("genome_ranges", "protein_cuts"))
             modular = lambda db: sorted(r[0] for r in db.con.execute("SELECT protein FROM modular"))
             assert modular(on) == modular(res) == [4, 6]                         # every MSTNP CDS, copies included
             assert open(os.path.join(d, "on", "on.dmnd")).read().count(">") == 2   # one of each distinct protein
@@ -198,6 +200,9 @@ def test_pre_gator_builds_and_updates_storing_each_sequence_once():
             pp.PreGatorPipeline(pp.PreConfig(genomes=[more], output_dir=os.path.join(d, "on"), threads=1, update=True)).run()
             on = GatorDB(os.path.join(d, "on", "on.gatordb"))
             assert modular(on) == [4, 6, 8, 10]
+            import numpy as np
+            with np.load(os.path.join(d, "on", "on.protein_cuts.npz")) as z:     # updated with the database
+                assert int(z["n"]) == int(on.meta()["n_proteins"]) and str(z["key"]) == on.meta()["created"]
             assert on.shards() == [] and not [f for f in made if "delta" in f and f.startswith("on.")]
             assert (on.meta()["n_cds"], on.meta()["n_proteins"]) == ("10", "2")
             on.close()
@@ -310,3 +315,22 @@ def test_counting_copies_sets_the_counts_whatever_was_stored_before():
         db.count_copies()
         db.count_copies()                                                          # repeating it changes nothing
         assert dict(w.execute("SELECT id, copies FROM protein")) == {1: 3, 2: 2, 4: 1, 8: 1}
+
+
+def test_a_build_cuts_search_blocks_from_cut_points_kept_in_memory():
+    """Before the database is finished (no saved file yet), the NRPS/PKS search cuts blocks from cut points computed once
+    in memory: the same blocks as walking the rows, without the walk."""
+    from gator_gc.data.gatordb import GatorDB
+    from gator_gc.search.hmm_search import _id_ranges
+    with tempfile.TemporaryDirectory() as d:
+        db = GatorDB(os.path.join(d, "b.gatordb"), create=True)
+        g = db.add_genome("G", "g.gbk", 1)
+        c = db.add_contig(g, "c1", 10_000, 0, 10)
+        db.add_cds(c, [(1, 9, 1, f"t{i}", "p", "M" + "ACDEFGHIKL"[i % 10] * (5 + i % 7) + str(i % 13).replace("1", "K"))
+                       for i in range(400)])
+        db.commit()
+        walked = list(_id_ranges(db, 0, 7))                      # no cut points yet: one OFFSET step per block
+        ids, step = db.protein_cuts()
+        assert db._cut_state is not None and not os.path.exists(db.cuts_cache_path())     # in memory only
+        assert list(_id_ranges(db, 0, 7)) == walked
+        db.close()

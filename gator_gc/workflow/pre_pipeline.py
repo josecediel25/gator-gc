@@ -180,6 +180,10 @@ class PreGatorPipeline:
                          "n_cds": n_cds, "n_genomes": self.n_indexed, "added": time.strftime("%Y-%m-%d %H:%M:%S")}
                 n_shards += 1
             db.finish_update(shard, self.n_indexed, n_cds, self.n_residues)
+            with self.timer.stage("update the files searches read (genome ranges, block cuts)"):
+                done = GatorDB(cfg.gatordb)             # cuts: only the new proteins are read
+                done.save_search_files()
+                done.close()
         except BaseException:
             db.rollback()
             db.close()
@@ -275,6 +279,8 @@ class PreGatorPipeline:
                     if cfg.resume:
                         db.set_meta("stage_indexed", 1)
                     db.commit()
+            with self.timer.stage("protein block cuts"):
+                db.protein_cuts()                       # every protein is stored: the NRPS/PKS search cuts blocks from these
             part = os.path.join(cfg.output_dir, f"{cfg.name}.part.dmnd")        # a half-written .dmnd never carries the final name
             need_makedb = not (resumed and state.get("stage_makedb") and os.path.exists(cfg.dmnd))
             need_modular = not (resumed and state.get("stage_modular"))
@@ -316,6 +322,11 @@ class PreGatorPipeline:
                             hmmdb_sha256=file_digest(modular_domains_hmmdb()), n_cds=self.n_cds, n_genomes=db.genome_count(),
                             n_residues=self.n_residues, shards="[]", n_proteins=self.n_proteins,
                             n_protein_residues=self.n_protein_residues, n_dup=self.n_dup, n_dup_residues=self.dup_residues)
+            with self.timer.stage("save the files searches read (genome ranges, block cuts)"):
+                done = GatorDB(cfg.gatordb)             # finalize closed the writer; the cuts computed above are reused
+                done._cut_state = getattr(db, "_cut_state", None)
+                done.save_search_files()
+                done.close()
         except BaseException:
             log.info("Stopping: closing the database (the unfinished batch is rolled back)...")
             try:
