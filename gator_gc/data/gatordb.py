@@ -74,6 +74,13 @@ class CdsRow(NamedTuple):
     translation: Optional[str]
 
 
+# A block of proteins (lo <= id < hi), as read by the searches (also by their worker processes): (count, FASTA text)
+# assembled inside SQLite, and protein -> copies (itself included) for those that have copies.
+FASTA_SQL = ("SELECT COUNT(*), CAST(group_concat('>' || id || char(10) || translation, char(10)) || char(10) AS BLOB) "
+             "FROM protein WHERE id >= ? AND id < ?")
+COPIES_SQL = "SELECT id, copies FROM protein WHERE id >= ? AND id < ? AND copies > 1"
+
+
 class GatorDB:
     """Open with ``GatorDB(path)`` to read, or ``GatorDB(path, create=True)`` to build."""
 
@@ -81,6 +88,8 @@ class GatorDB:
         self.path = path
         self._next_id = 1
         self._single_tx = False
+        self.read_only = not create                # a finished database opened for searching (see protein_cuts)
+        self.spare_dir: Optional[str] = None       # where cache files go if the database folder is read-only
         if create:
             self.con = sqlite3.connect(path)
             self.con.execute("PRAGMA page_size=65536")      # measured: storing 33% faster, grouping/indexes 20% faster, file 6% smaller
@@ -414,7 +423,7 @@ class GatorDB:
     def copies_in(self, lo: int, hi: int, own: bool = True) -> Dict[int, int]:
         """protein -> number of CDS sharing it (itself included), for proteins in [lo, hi) that have copies.
         ``own`` as in :meth:`fasta_chunk`."""
-        query = "SELECT id, copies FROM protein WHERE id >= ? AND id < ? AND copies > 1"
+        query = COPIES_SQL
         if not own:
             return dict(self.con.execute(query, (lo, hi)))
         con = sqlite3.connect(f"{Path(self.path).resolve().as_uri()}?mode=ro", uri=True, timeout=120)
@@ -452,8 +461,7 @@ class GatorDB:
         """``(number of proteins, FASTA text)`` of the proteins with ``lo <= id < hi``, assembled inside SQLite (no per-protein
         Python work, so many threads can read at once). ``own``: a private read-only connection (any thread, committed data
         only); False: this connection (main thread only; needed for an uncommitted ``--update``)."""
-        query = ("SELECT COUNT(*), CAST(group_concat('>' || id || char(10) || translation, char(10)) || char(10) AS BLOB) "
-                 "FROM protein WHERE id >= ? AND id < ?")
+        query = FASTA_SQL
         if not own:
             n, text = self.con.execute(query, (lo, hi)).fetchone()
         else:
@@ -606,6 +614,98 @@ class GatorDB:
         if np.any(lo[1:] <= hi[:-1]):                                  # protein blocks of two genomes overlap
             return None
         return lo, hi, gid
+
+    CUTS_PER_FILE = 1_000_000          # about how many cut points are kept (8 MB); step = proteins / this
+
+    def cuts_cache_path(self, folder: Optional[str] = None) -> str:
+        name = os.path.splitext(os.path.basename(self.path))[0] + ".protein_cuts.npz"
+        return os.path.join(folder or os.path.dirname(os.path.abspath(self.path)), name)
+
+    def protein_cuts(self):
+        """``(ids, step)``: ``ids[i]`` is the protein id of rank ``i * step`` in id order (rank 0: the first protein), so
+        searches cut blocks of equal protein count without walking rows. Computed once (one pass over the protein ids) and
+        saved next to the database (or in ``spare_dir`` if its folder is read-only); proteins added later by --update are
+        appended (one pass over the new ids). Keyed by the build time: a rebuilt database computes them again."""
+        import numpy as np
+        meta = self.meta()
+        top = self.con.execute("SELECT MAX(id) FROM protein").fetchone()[0]
+        if top is None:
+            return np.empty(0, dtype=np.int64), 1
+        mem = getattr(self, "_cut_state", None)                    # computed earlier on this connection
+        if "created" not in meta:                                  # a build (pre-gator-gc): in memory, saved once finished
+            if mem is None or mem[2] != top:
+                step = max(1, int(meta.get("build_n_proteins") or self.new_proteins or top) // self.CUTS_PER_FILE)
+                t0 = time.time()
+                ids, last, n = self._scan_cuts(-1, 0, step)
+                self._cut_state = mem = (ids, step, last, n)
+                log.info("Protein block cuts: %d proteins in %.0f s (kept for this build's searches)", n, time.time() - t0)
+            return mem[0], mem[1]
+        key = str(meta.get("created"))
+        spare = getattr(self, "spare_dir", None)
+        folders = [None] + ([spare] if spare else [])
+        got = None
+        for folder in folders:
+            try:
+                with np.load(self.cuts_cache_path(folder), allow_pickle=False) as z:
+                    if str(z["key"]) == key and int(z["top"]) <= top:
+                        got = z["ids"], int(z["step"]), int(z["top"]), int(z["n"])
+                        break
+            except (OSError, KeyError, ValueError):
+                pass
+        t0 = time.time()
+        expected = int(meta.get("n_proteins") or 0)
+        if got is not None and got[2] == top:
+            return got[0], got[1]
+        if got is None and mem is not None and mem[2] == top and (not expected or mem[3] == expected):
+            got = mem                                               # computed during the build: saved, not scanned again
+        if got is not None:                                         # proteins added by --update: only those are read
+            ids, step, last, n = got
+            more, last, n = self._scan_cuts(last, n, step)
+            got = np.concatenate([ids, more]), step, last, n
+            if expected and n != expected:                          # (not what the metadata says: start again)
+                got = None
+        if got is None:
+            step = max(1, expected // self.CUTS_PER_FILE)
+            log.info("Protein block cuts: computing them once for this database (one pass over the protein ids, a few "
+                     "minutes for 250 million proteins); later runs read them from %s", self.cuts_cache_path())
+            ids, last, n = self._scan_cuts(-1, 0, step)
+            got = ids, step, last, n
+        ids, step, last, n = got
+        err = None
+        for folder in folders:
+            path = self.cuts_cache_path(folder)
+            try:
+                tmp = path + f".{os.getpid()}.tmp.npz"
+                np.savez(tmp, key=np.array(key), ids=ids, step=np.array(step), top=np.array(last), n=np.array(n))
+                os.replace(tmp, path)
+                log.info("Protein block cuts: %d proteins in %.0f s, saved to %s", n, time.time() - t0, path)
+                return ids, step
+            except OSError as e:
+                err = e
+        log.info("Protein block cuts: %d proteins in %.0f s; not saved (%s), so every run computes them", n,
+                 time.time() - t0, err)
+        return ids, step
+
+    def save_search_files(self) -> None:
+        """The files searches read next to the database (genome id ranges, protein block cuts), made by pre-gator-gc when a
+        build or --update finishes, so the first search does not compute them."""
+        self.genome_id_ranges()
+        self.protein_cuts()
+
+    def _scan_cuts(self, after: int, rank: int, step: int):
+        """Ids of the proteins above ``after`` whose rank (counting on from ``rank``) is a multiple of ``step``, with the
+        last protein id and the new rank count (one ordered pass over the ids)."""
+        import itertools
+        import numpy as np
+        cur = self.con.execute("SELECT id FROM protein WHERE id > ? ORDER BY id", (after,))
+        ids = np.fromiter((r[0] for r in itertools.islice(cur, (-rank) % step, None, step)), dtype=np.int64)
+        start = int(ids[-1]) if len(ids) else after
+        tail, last = self.con.execute("SELECT COUNT(*), MAX(id) FROM protein WHERE id > ?", (start,)).fetchone()
+        if len(ids):
+            n = rank + (-rank) % step + (len(ids) - 1) * step + 1 + tail
+        else:
+            n = rank + tail
+        return ids, (last if last is not None else start), n
 
     def modular_ids(self) -> Tuple[Set[int], Set[int]]:
         """(protein ids that are full NRPS, protein ids that are full PKS)."""

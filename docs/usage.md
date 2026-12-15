@@ -58,6 +58,7 @@ gator-gc -rule "@deazapurine" -d db -o out          # only antiSMASH rules: -q i
 - The rules, their `DEFINE`s and their profiles come with GATOR-GC (`gator_gc/flat/antismash`, from the strict,
   relaxed and loose rule files). Profiles are searched with antiSMASH's bit-score cutoffs, not `-he`, and where related
   profiles (antiSMASH's equivalence groups, e.g. KS subtypes) overlap on a protein, only the best scoring counts.
+  Those related profiles are searched only on the proteins hit by their group (not cached: seconds).
 - Each `@rule` holds where antiSMASH's would: its conditions are met by genes within its `CUTOFF` of one gene with its
   own hit for the rule, and those genes are linked by that `CUTOFF` whatever `-rd` is. `-rd` joins the rest of the rule
   to it (e.g. `-rd 5`: PF00067 within 5 kb of the cluster, whose genes may still be 20 kb apart); by default it is the
@@ -77,12 +78,18 @@ rule (`not` ignored, `xor` as `or`, `cds()` checked per genome). The windows are
 saves hours: PF04055 had 27.5 million hits in 1.9 million genomes, and with a rare required part only the genomes that
 also have it are looked at. The log reports `Genome prefilter: N of M genomes with hits could hold a window`.
 
-The first run on a database saves each genome's block of protein ids next to it (`<database>.genome_ranges.npz`); later
-runs read it.
+Two small files next to the database speed up searches: each genome's block of protein ids
+(`<database>.genome_ranges.npz`) and where to cut the proteins into search blocks (`<database>.protein_cuts.npz`).
+pre-gator-gc writes them when a build or `--update` finishes; for a database made before that, the first search writes
+them (in the output folder if the database folder is read-only).
 
 ## HMM searches
 
-Custom profiles are searched with pyhmmer on all threads, straight from the database. Hits are cached per profile,
+Custom profiles are searched with pyhmmer on all `-t` cores, straight from the database: each of `-t` worker processes
+reads, parses and searches its own blocks of proteins (one profile or hundreds alike). Hits are cached per profile,
 E-value and database in `<database>/hmm_cache` (`<output>/hmm_cache` if the database folder is read-only): a later run
-searches only profiles it has not searched before. `-he` (custom HMMs) and `-e` (NRPS/PKS) filter on the domain
-E-value of the whole search, so the hits are the same for any thread count.
+searches only profiles it has not searched before. The files are binary (`hmmprofile_<key>.npz`); text files of
+earlier versions (`hmmprofile_<key>.tsv`) are no longer read (their profiles are searched once more) and can be deleted.
+Files hold distinct proteins only (identical CDS are added when read); those of earlier 2.0 builds are searched again.
+`-he` (custom HMMs) and `-e` (NRPS/PKS) filter on the domain E-value of the whole search, so the hits are the same for
+any thread count.

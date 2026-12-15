@@ -1,15 +1,20 @@
-"""pyhmmer searches (in-process, threaded over blocks of proteins): custom HMMs, NRPS/PKS domains, and a per-profile
+"""pyhmmer searches (blocks of proteins searched in worker processes): custom HMMs, NRPS/PKS domains, and a per-profile
 hit cache. pyhmmer is imported lazily, so the rest of the package works without it."""
 from __future__ import annotations
 
 import hashlib
+import importlib
 import io
 import itertools
 import logging
+import multiprocessing
 import os
+import signal
+import sqlite3
 import threading
 import time
 from collections import defaultdict
+from collections.abc import Mapping
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Callable, Dict, FrozenSet, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
@@ -22,15 +27,11 @@ from .queries import HmmHits
 
 log = logging.getLogger(__name__)
 
-MIN_BLOCK_RESIDUES = 250_000        # smallest block worth a thread
-FEED_THREADS = 1                  # threads that read and parse blocks at the same time (the rest search; see _DbBlock)
-CHUNK_RESIDUES = 16_000_000       # residues per target block; at most (threads + 1) blocks are in memory at once
+MIN_BLOCK_RESIDUES = 250_000        # smallest block worth a worker
+CHUNK_RESIDUES = 16_000_000       # residues per target block; a worker process holds one at a time
 _CUT = {"ga": ("gathering_available", "gathering"),
         "tc": ("trusted_available", "trusted"),
         "nc": ("noise_available", "noise")}
-
-
-_FEED = threading.BoundedSemaphore(FEED_THREADS)
 
 
 def pyhmmer_available() -> bool:
@@ -221,12 +222,14 @@ def _resolve(items: Iterable, evalue: float) -> Iterator[Tuple[str, str, float, 
 
 
 class _Tally:
-    """Residues searched so far, for a progress bar. Blocks are few (about four per thread), so counting a block only
+    """Residues searched so far, for a progress bar. Blocks are few (about four per worker), so counting a block only
     when it is finished made the bar move in big steps and lag by the blocks in flight (first ETAs ~2x too long). A
-    running block is credited with its search time so far x the speed measured on finished blocks (at most 99% of it)."""
+    running block is credited with its search time so far x the speed measured on finished blocks (at most 99% of it).
+    Blocks searched in worker processes are counted when they finish (:meth:`add`)."""
 
-    def __init__(self, done: float = 0.0) -> None:
+    def __init__(self, done: float = 0.0, unit: str = "residues") -> None:
         self.done, self._lock = float(done), threading.Lock()
+        self.unit = unit                                   # what a block adds: its 'residues', or 'n' (proteins)
         self._running: Dict[object, Tuple[float, int]] = {}
         self._time = self._residues = 0.0                 # search time and residues of the finished blocks
 
@@ -241,6 +244,10 @@ class _Tally:
             self._time += time.monotonic() - t0
             self._residues += residues
 
+    def add(self, residues: int) -> None:
+        with self._lock:
+            self.done += residues
+
     def estimate(self) -> float:
         with self._lock:
             if not self._time:
@@ -250,9 +257,10 @@ class _Tally:
 
 
 def _work(groups, make, total: int, tally: Optional[_Tally] = None) -> list:
+    """One block in a thread of this process (one worker, or tests whose stand-ins only exist here)."""
     block = make()
     if tally is not None:
-        tally.start(make, getattr(make, "residues", 0))
+        tally.start(make, getattr(make, tally.unit, 0))
     weights = getattr(make, "weights", None)
     found = _search_block(groups, block, total, weights) if weights else _search_block(groups, block, total)
     if tally is not None:
@@ -260,13 +268,159 @@ def _work(groups, make, total: int, tally: Optional[_Tally] = None) -> list:
     return found
 
 
+# ------------------------------------------------------------------ worker processes
+# Reading + parsing a block holds the GIL most of the time: threads fed ~9 blocks/s at most, and fewer the more of them
+# there were, so cheap searches left most cores idle. Each worker process reads (its own SQLite connection), parses and
+# searches whole blocks; the main process only hands out id ranges and puts the results back in block order.
+_W: dict = {}                          # a worker process's state (see _init)
+
+
+def _ref(fn) -> Optional[str]:
+    """'module:name' by which a worker process imports ``fn``; None for a stand-in it cannot import (made in a test)."""
+    mod, name = getattr(fn, "__module__", None), getattr(fn, "__qualname__", "")
+    if not mod or mod == "__main__" or "<" in name:
+        return None
+    try:
+        obj = importlib.import_module(mod)
+        for part in name.split("."):
+            obj = getattr(obj, part)
+    except (ImportError, AttributeError):
+        return None
+    return f"{mod}:{name}" if obj is fn else None
+
+
+def _named(ref: str):
+    mod, name = ref.split(":")
+    obj = importlib.import_module(mod)
+    for part in name.split("."):
+        obj = getattr(obj, part)
+    return obj
+
+
+def _hmm_bytes(hmms) -> bytes:
+    buf = io.BytesIO()
+    for h in hmms:
+        h.write(buf, binary=True)
+    return buf.getvalue()
+
+
+def _unpack(groups) -> list:
+    out = []
+    for opts, g in groups:
+        if isinstance(g, bytes):
+            from pyhmmer.plan7 import HMMFile
+            with HMMFile(io.BytesIO(g)) as hf:
+                g = list(hf)
+        out.append((opts, g))
+    return out
+
+
+def _pack(groups) -> list:
+    """The profile groups for the worker processes, sent once to each: pyhmmer HMMs in HMMER's binary format (every value
+    exact, bit-score cutoffs included; checked by reading it back here), anything else as it is (pickled)."""
+    try:
+        packed = [(opts, _hmm_bytes(g)) for opts, g in groups]
+        if [[_s(h.name) for h in g] for _, g in _unpack(packed)] == [[_s(h.name) for h in g] for _, g in groups]:
+            return packed
+    except Exception:  # noqa: BLE001 - objects without write() (tests), or a format that does not read back
+        pass
+    return groups
+
+
+def _init(spec: dict) -> None:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)       # Ctrl-C: the main process stops the workers
+    _W.clear()
+    _W.update(groups=_unpack(spec["groups"]), total=spec["total"], search=_named(spec["search"]),
+              parse=_named(spec["parse"]), con=None)
+    if spec["path"]:
+        from pathlib import Path
+        _W["con"] = sqlite3.connect(f"{Path(spec['path']).resolve().as_uri()}?mode=ro", uri=True, timeout=120)
+
+
+def _residues(text: bytes, n: int, lo: int) -> int:
+    return max(0, len(text) - n * (len(str(lo)) + 3))           # minus the '>id' lines and newlines
+
+
+def _load(task: tuple, con) -> Tuple[bytes, int, int, Optional[Dict[int, int]]]:
+    """(FASTA text, proteins, residues, copies) of a task: ``("ids", lo, hi)`` and ``("list", ids)`` are read here, through
+    ``con`` (fetchall: no read lock is kept between tasks), ``("text", n, text, copies, residues)`` came with it."""
+    if task[0] == "text":
+        _, n, text, weights, residues = task
+        return text, n, residues, weights
+    if task[0] == "list":
+        return (*_read_ids(con, task[1]), None)
+    from ..data.gatordb import COPIES_SQL, FASTA_SQL
+    _, lo, hi = task
+    n, text = con.execute(FASTA_SQL, (lo, hi)).fetchall()[0]
+    text = text or b""
+    return text, n, _residues(text, n, lo), dict(con.execute(COPIES_SQL, (lo, hi)).fetchall())
+
+
+def _task(task: tuple) -> Tuple[list, int, int]:
+    """Read, parse and search one block in a worker process: (records, proteins, residues)."""
+    w = _W
+    text, n, residues, weights = _load(task, w["con"])
+    block = w["parse"](text, n)
+    del text
+    found = w["search"](w["groups"], block, w["total"], weights) if weights else w["search"](w["groups"], block, w["total"])
+    return found, n, residues
+
+
+def _spec(groups, total: int, path: Optional[str]) -> Optional[dict]:
+    """What a worker process needs, or None when the search and parse functions in use cannot be imported there."""
+    search, parse = _ref(_search_block), _ref(_digital_block)
+    if search is None or parse is None:
+        return None
+    return {"groups": _pack(groups), "total": total, "search": search, "parse": parse, "path": path}
+
+
+_ONE_THREAD = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
+
+
+class _Pool:
+    """``workers`` processes (spawned: this process has threads and open SQLite connections, which fork would copy), each
+    initialised once with ``spec``. Numeric libraries get one thread per worker (88 workers x 88 BLAS threads would hit
+    the system's thread limit). Stopped at once (terminated) if the search does not finish normally."""
+
+    def __init__(self, spec: dict, workers: int) -> None:
+        from concurrent.futures import ProcessPoolExecutor
+        self._env = {k: os.environ.get(k) for k in _ONE_THREAD}
+        for k in _ONE_THREAD:
+            os.environ.setdefault(k, "1")             # (workers are started on demand, while this pool is open)
+        self.ex = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"), initializer=_init,
+                                      initargs=(spec,))
+
+    def submit(self, make):
+        return self.ex.submit(_task, make.task())
+
+    def close(self, ok: bool) -> None:
+        try:
+            if not ok:                                # (no public way before Python 3.14's terminate_workers)
+                for p in list((getattr(self.ex, "_processes", None) or {}).values()):
+                    p.terminate()
+            self.ex.shutdown(wait=True, cancel_futures=not ok)     # (joins its threads: none is left running)
+        finally:
+            for k, v in self._env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
 TICK_SECONDS = 0.5                     # how often the main thread passes the tally to the progress bar while it waits
+AHEAD = 2                              # lazy blocks (id ranges, nothing in memory yet) queued per worker
 
 
 def _search_parallel(groups, blocks: Iterable[Callable], total: int, cpus: int, markers: bool = False,
-                     tally: Optional[_Tally] = None, tick: Optional[Callable[[], None]] = None) -> Iterator[tuple]:
-    """Run ``blocks`` (zero-argument callables returning a digital block) on ``cpus`` threads.
+                     tally: Optional[_Tally] = None, tick: Optional[Callable[[], None]] = None,
+                     path: Optional[str] = None) -> Iterator[tuple]:
+    """Search ``blocks`` on ``cpus`` worker processes (one: a thread of this process).
 
+    A block is a callable returning a digital block (searched in this process) with a ``task()`` giving what a worker
+    process needs (see :class:`_DbBlock`, :class:`_TextBlock`); ``path``: the database that workers read id ranges from.
+    Blocks run in threads of this process when ``cpus`` is 1, there is a single block (nothing to share; no process
+    started), the blocks are plain callables, or the search / parse functions are stand-ins that a worker process cannot
+    import (tests).
     Parallelism is over blocks of targets, so all cores stay busy even with a single profile. Blocks that hold their data are
     limited to cpus + 1 in flight (memory); lazy blocks (``lazy = True``) are queued ahead so that no worker waits for the
     oldest block to finish. Results come back in block order (deterministic).
@@ -276,7 +430,16 @@ def _search_parallel(groups, blocks: Iterable[Callable], total: int, cpus: int, 
     TICK_SECONDS while it waits, to show them.
     """
     workers = max(1, cpus)
-    AHEAD = 4                          # lazy blocks (id ranges, nothing in memory yet) may be queued this many times per worker
+    blocks = iter(blocks)
+    head = list(itertools.islice(blocks, 2))
+    blocks = itertools.chain(head, blocks)
+    spec = _spec(groups, total, path) if workers > 1 and len(head) > 1 and hasattr(head[0], "task") else None
+    if spec is None:
+        threads = ThreadPoolExecutor(max_workers=workers)
+        pool, submit = None, (lambda make: threads.submit(_work, groups, make, total, tally))
+    else:
+        pool = _Pool(spec, workers)
+        submit = pool.submit
 
     def emit(make, found):
         yield from found
@@ -287,11 +450,11 @@ def _search_parallel(groups, blocks: Iterable[Callable], total: int, cpus: int, 
     # while finished results wait their turn (hits are small). Only blocks not yet finished count against the limit:
     # lazy blocks cost nothing until a worker picks them up, blocks that hold their data (a FASTA file, an --update) are
     # limited to workers + 1 to bound the memory.
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    ok = False
+    try:
         running: Dict[object, int] = {}                 # future -> block number, not finished
         done: Dict[int, tuple] = {}                     # block number -> (block, results), finished, not yet handed over
         order: Dict[int, object] = {}
-        blocks = iter(blocks)
         nxt = submitted = 0
         exhausted = False
         while True:
@@ -305,7 +468,7 @@ def _search_parallel(groups, blocks: Iterable[Callable], total: int, cpus: int, 
                     exhausted = True
                     break
                 order[submitted] = make
-                running[pool.submit(_work, groups, make, total, tally)] = submitted
+                running[submit(make)] = submitted
                 submitted += 1
             while nxt in done:                          # hand over, in order, everything ready
                 make, found = done.pop(nxt)
@@ -321,27 +484,59 @@ def _search_parallel(groups, blocks: Iterable[Callable], total: int, cpus: int, 
             finished, _ = wait(running, timeout=TICK_SECONDS if tick else None, return_when=FIRST_COMPLETED)
             for fut in finished:
                 i = running.pop(fut)
-                done[i] = (order[i], fut.result())      # re-raises a worker's error here
+                found = fut.result()                    # re-raises a worker's error here
+                if pool is not None:
+                    found, order[i].n, order[i].residues = found
+                    if tally is not None:
+                        tally.add(getattr(order[i], tally.unit))
+                done[i] = (order[i], found)
             if tick is not None:
                 tick()
+        ok = True
+    finally:
+        if pool is None:
+            threads.shutdown(wait=True, cancel_futures=not ok)
+        else:
+            pool.close(ok)
 
 
 def _block_size(total_residues: float, workers: int) -> int:
     """Residues per target block. Parallelism is over blocks, so a small database must still be cut into about four
-    blocks per thread (never below MIN_BLOCK_RESIDUES): with one big block only a single core would search."""
+    blocks per worker (never below MIN_BLOCK_RESIDUES): with one big block only a single core would search."""
     share = total_residues / (max(1, workers) * 4)
     return int(min(CHUNK_RESIDUES, max(share, min(MIN_BLOCK_RESIDUES, CHUNK_RESIDUES))))
 
 
-def _fasta_blocks(fasta: str, residues: int = CHUNK_RESIDUES) -> Iterator[Callable]:
-    from pyhmmer.easel import Alphabet, SequenceFile
+class _TextBlock:
+    """``n`` proteins as FASTA text (read by this process), parsed where it is searched."""
+    lazy = False
 
-    with SequenceFile(fasta, digital=True, alphabet=Alphabet.amino()) as sf:
-        while True:
-            block = sf.read_block(residues=residues)
-            if len(block) == 0:
-                return
-            yield lambda b=block: b
+    def __init__(self, text: bytes, n: int, residues: int) -> None:
+        self.text, self.n, self.residues = text, n, residues
+
+    def task(self) -> tuple:
+        return ("text", self.n, self.text, None, self.residues)
+
+    def __call__(self):
+        return _digital_block(self.text, self.n)
+
+
+def _fasta_blocks(fasta: str, residues: int = CHUNK_RESIDUES) -> Iterator[_TextBlock]:
+    """Blocks of whole records of at least ``residues`` residues (the last one: the rest)."""
+    buf: List[bytes] = []
+    n = size = 0
+    with open(fasta, "rb") as fh:
+        for line in fh:
+            if line.startswith(b">"):
+                if size >= residues:
+                    yield _TextBlock(b"".join(buf), n, size)
+                    buf, n, size = [], 0, 0
+                n += 1
+            else:
+                size += len(line.strip())
+            buf.append(line)
+    if n:
+        yield _TextBlock(b"".join(buf), n, size)
 
 
 def _digital_block(text: bytes, n: int):
@@ -359,35 +554,43 @@ def _digital_block(text: bytes, n: int):
 
 
 class _DbBlock:
-    """A range of database ids to search. Calling it (in a worker thread) reads the proteins as FASTA text assembled by
-    SQLite and parses it in C, so no thread waits for a single reader. ``last_id`` / ``n`` tell the checkpoint logic how far
-    the search has got once the block is finished, ``residues`` how much work it was. With ``preload`` the text is read
-    now, in the calling (main) thread."""
+    """A range of database ids to search, read where it is searched: by a worker process (``task()``: the range only), or,
+    in this process, when called. ``last_id`` / ``n`` tell the checkpoint logic how far the search has got once the block
+    is finished, ``residues`` how much work it was. With ``preload`` the text is read now, in the calling (main) thread
+    (an --update: its proteins are not committed, so only this connection sees them)."""
 
     def __init__(self, db, lo: int, hi: int, preload: bool = False) -> None:
         self.db, self.lo, self.hi, self.last_id, self.n, self.residues = db, lo, hi, hi - 1, 0, 0
-        self.text = db.fasta_chunk(lo, hi, own=False) if preload else None
-        self.weights = db.copies_in(lo, hi, own=False) if preload else None     # representative -> copies (identical proteins)
-        self.lazy = not preload                      # nothing is read until a worker calls it
+        self.text = self.weights = None
+        if preload:
+            self.n, self.text = db.fasta_chunk(lo, hi, own=False)
+            self.weights = db.copies_in(lo, hi, own=False)       # representative -> copies (identical proteins)
+            self.residues = _residues(self.text, self.n, lo)
+        self.lazy = not preload                      # nothing is read until a worker takes it
+
+    def task(self) -> tuple:
+        if self.text is None:
+            return ("ids", self.lo, self.hi)
+        text, self.text = self.text, None
+        return ("text", self.n, text, self.weights, self.residues)
 
     def __call__(self):
-        # Reading + parsing takes ~0.1 s for one block but slows down enormously when dozens of threads do it at once:
-        # the searching threads take turns.
-        with _FEED:
-            n, text = self.text if self.text is not None else self.db.fasta_chunk(self.lo, self.hi)
-            if self.weights is None:
-                self.weights = self.db.copies_in(self.lo, self.hi)
-            self.n, self.text = n, None
-            self.residues = max(0, len(text) - n * (len(str(self.lo)) + 3))      # minus the '>id' lines and newlines
-            block = _digital_block(text, n)
-        return block
+        if self.text is None:
+            self.n, text = self.db.fasta_chunk(self.lo, self.hi)
+            self.weights = self.db.copies_in(self.lo, self.hi)
+            self.residues = _residues(text, self.n, self.lo)
+        else:
+            text, self.text = self.text, None
+        return _digital_block(text, self.n)
 
 
 def _id_ranges(db, first_id: int, per: int) -> Iterator[Tuple[int, int]]:
     """``(lo, hi)`` id ranges (``hi`` excluded) of ``per`` proteins each, from ``first_id``. A protein has the id of the first
     CDS with its sequence, and later genomes mostly repeat earlier proteins, so proteins thin out along the ids: ranges of
     equal id span held very unequal work (on a test database the first of 8 blocks had 2.9x the residues of the others).
-    The cut points are found with one OFFSET step per block in the main thread (~5-10% of the time to read the block)."""
+    A finished database cuts them from its saved cut points (GatorDB.protein_cuts: nothing is read per block; walking the
+    rows of every block in the main thread left 84 of 88 threads idle on cheap profiles). A database being built or
+    updated (pre-gator-gc) finds each cut with an OFFSET step instead."""
     con = getattr(db, "con", None)
     if con is None:                                   # (test doubles: ranges of equal id span)
         yield from db.protein_id_ranges(first_id, per)
@@ -397,6 +600,16 @@ def _id_ranges(db, first_id: int, per: int) -> Iterator[Tuple[int, int]]:
         return
     end = con.execute("SELECT MAX(id) FROM protein").fetchone()[0] + 1
     lo = first[0]
+    if getattr(db, "read_only", False) or getattr(db, "_cut_state", None) is not None:
+        ids, step = db.protein_cuts()
+        j = int(np.searchsorted(ids, lo, side="right"))           # cut points after lo; lo has rank ~ (j - 1) * step
+        n = (len(ids) - j) * step // per + 2
+        at = np.unique(j - 1 + np.arange(1, n + 1, dtype=np.int64) * per // step)
+        for hi in ids[at[(at >= j) & (at < len(ids))]].tolist():
+            yield lo, hi
+            lo = hi
+        yield lo, end
+        return
     while lo < end:
         cut = con.execute("SELECT id FROM protein WHERE id >= ? ORDER BY id LIMIT 1 OFFSET ?", (lo, per)).fetchone()
         hi = cut[0] if cut else end
@@ -449,9 +662,93 @@ def search_db(hmms: List, db, evalue: float, cutoff: str, cpus: int,
     bar, tally, tick = _residue_bar(label, residues)
     with bar:
         results = list(_resolve(_search_parallel(groups, _db_blocks(db, 0, searched, residues, cpus), total, cpus,
-                                                 tally=tally, tick=tick), evalue))
+                                                 tally=tally, tick=tick, path=getattr(db, "path", None)), evalue))
         bar.set(bar.total)
     return results
+
+
+def search_ids(hmms: List, db, ids: Sequence[int], cpus: int) -> list:
+    """:func:`search_db` rows of ``hmms`` (bit-score cutoffs: their TC) on the proteins ``ids`` only, read by id in the
+    worker processes (ids that are not stored proteins, e.g. copies, are skipped). With bit-score cutoffs a protein's hits do not depend on the other
+    proteins searched, and Z is the whole database, so its rows are those of a search of the whole database."""
+    if not hmms or not len(ids):
+        return []
+    total = db.protein_count()
+    searched, residues = db.searched_stats()
+    ids = np.unique(np.asarray(ids, dtype=np.int64))
+    expected = int(len(ids) * residues / max(searched, 1))          # residues, from the database's mean protein length
+    size = _block_size(expected, cpus)
+    path = getattr(db, "path", None)
+    if path and getattr(db, "reads_from_other_threads", False):     # each worker reads its own id lists
+        per = max(1, int(size * max(searched, 1) / max(residues, 1)))
+        # many small blocks: these proteins are often huge multi-domain PKS that every related profile scores in full, so
+        # equal protein counts are very unequal work; with >= 16 blocks per worker no few heavy blocks hold up the end
+        per = max(50, min(per, -(-len(ids) // (16 * max(1, cpus)))))
+        blocks: Iterable = (_IdListBlock(path, ids[i:i + per]) for i in range(0, len(ids), per))
+    else:                                                           # (uncommitted data: read here)
+        blocks = _id_blocks(db, ids.tolist(), size)
+    groups = [({"bit_cutoffs": "trusted"}, list(hmms))]
+    # counted in proteins, known exactly (their residues are not: these proteins are often much longer than average)
+    bar, tally = Progress("Related profiles", len(ids), "proteins"), _Tally(unit="n")
+    tick = lambda: bar.set(int(tally.estimate()))                   # noqa: E731
+    with bar:
+        rows = list(_resolve(_search_parallel(groups, blocks, total, cpus, tally=tally, tick=tick, path=path), 0.0))
+        bar.set(bar.total)
+    return rows
+
+
+def _read_ids(con, ids, chunk: int = 900) -> Tuple[bytes, int, int]:
+    """(FASTA text, proteins, residues) of the proteins ``ids`` (ids that are not stored proteins are skipped)."""
+    ids = [int(i) for i in ids]
+    texts: List[bytes] = []
+    n = residues = 0
+    for i in range(0, len(ids), chunk):
+        part = ids[i:i + chunk]
+        c, text, r = con.execute(
+            "SELECT COUNT(*), CAST(group_concat('>' || id || char(10) || translation, char(10)) || char(10) AS BLOB), "
+            f"SUM(LENGTH(translation)) FROM protein WHERE id IN ({','.join('?' * len(part))})", part).fetchall()[0]
+        if c:
+            texts.append(text)
+            n, residues = n + c, residues + r
+    return b"".join(texts), n, residues
+
+
+class _IdListBlock:
+    """A list of protein ids, read where it is searched: by a worker process (``task()``: the ids only) or, in this
+    process, through a private read-only connection (committed data only)."""
+    lazy = True
+
+    def __init__(self, path: str, ids: np.ndarray) -> None:
+        self.path, self.ids, self.n, self.residues = path, ids, 0, 0
+
+    def task(self) -> tuple:
+        return ("list", self.ids)
+
+    def __call__(self):
+        from pathlib import Path
+        con = sqlite3.connect(f"{Path(self.path).resolve().as_uri()}?mode=ro", uri=True, timeout=120)
+        try:
+            text, self.n, self.residues = _read_ids(con, self.ids)
+        finally:
+            con.close()
+        return _digital_block(text, self.n)
+
+
+def _id_blocks(db, ids: List[int], size: int, chunk: int = 900) -> Iterator[_TextBlock]:
+    """Blocks of about ``size`` residues of the proteins ``ids`` (read here, parsed by the worker)."""
+    text: List[bytes] = []
+    n = residues = 0
+    for i in range(0, len(ids), chunk):
+        part = ids[i:i + chunk]
+        for pid, seq in db.con.execute(f"SELECT id, translation FROM protein WHERE id IN ({','.join('?' * len(part))}) "
+                                       "ORDER BY id", part):
+            text.append(f">{pid}\n{seq}\n".encode())
+            n, residues = n + 1, residues + len(seq)
+            if residues >= size:
+                yield _TextBlock(b"".join(text), n, residues)
+                text, n, residues = [], 0, 0
+    if n:
+        yield _TextBlock(b"".join(text), n, residues)
 
 
 def iter_hits_db(hmms: List, db, evalue: float, cutoff: str, cpus: int,
@@ -491,31 +788,63 @@ def _copies(db, reps: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     return np.repeat(np.array(src, dtype=np.int64), n), np.fromstring(",".join(text), dtype=np.int64, sep=",")
 
 
-def hit_arrays(rows: Iterable[tuple], db) -> Tuple[Dict[str, HmmHits], Dict[str, Dict[str, tuple]]]:
-    """Search rows (see :func:`search_db`) -> ({profile: HmmHits with the copies added}, {profile: {protein: domains}} for
-    rows that carry domains). E-values are rounded to 6 digits, as the cache stores them (same output either way)."""
+def rep_arrays(rows: Iterable[tuple]) -> Tuple[Dict[str, HmmHits], Dict[str, Dict[str, tuple]]]:
+    """Search rows (see :func:`search_db`) -> ({profile: HmmHits of the proteins searched, no copies}, {profile: {protein:
+    domains}} for rows that carry domains). E-values are rounded to 6 digits, as the cache stores them."""
     by: Dict[str, list] = defaultdict(list)
     for r in rows:
         by[r[0]].append(r)
-    reps = np.unique(np.array([int(r[1]) for rs in by.values() for r in rs], dtype=np.int64))
-    src, dst = _copies(db, reps)
     hits, doms = {}, {}
     for name, rs in by.items():
         p = np.array([int(r[1]) for r in rs], dtype=np.int64)
         o = np.argsort(p, kind="stable")
-        p = p[o]
         ev = np.array([float(f"{rs[k][2]:.6g}") for k in o.tolist()])
         cov = np.array([rs[k][3] for k in o.tolist()], dtype=np.float64)
-        k = np.minimum(np.searchsorted(p, src), len(p) - 1)
-        mine = p[k] == src                                        # copies of this profile's proteins
-        ids = np.concatenate([p, dst[mine]])
-        row = np.concatenate([np.arange(len(p)), k[mine]])
-        o2 = np.argsort(ids, kind="stable")
-        ids, row = ids[o2], row[o2]
-        hits[name] = HmmHits(ids, ev[row], cov[row])
+        hits[name] = HmmHits(p[o], ev, cov)
         if any(len(r) > 4 for r in rs):
-            d = [rs[k][4] if len(rs[k]) > 4 else None for k in o.tolist()]
-            doms[name] = {str(i): d[j] for i, j in zip(ids.tolist(), row.tolist()) if d[j] is not None}
+            doms[name] = {str(int(r[1])): r[4] for r in rs if len(r) > 4}
+    return hits, doms
+
+
+class Copies:
+    """The copies of some proteins (other CDS with the same sequence), as arrays sorted by protein: ``src`` -> ``dst``."""
+
+    def __init__(self, db, reps: np.ndarray) -> None:
+        src, dst = _copies(db, np.unique(np.asarray(reps, dtype=np.int64)))
+        o = np.argsort(src, kind="stable")
+        self.src, self.dst = src[o], dst[o]
+
+    def rows(self, p: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """(copy ids, index in ``p`` of their protein) of the proteins ``p``."""
+        lo, hi = np.searchsorted(self.src, p, "left"), np.searchsorted(self.src, p, "right")
+        n = hi - lo
+        k = np.repeat(np.arange(len(p)), n)
+        pos = np.repeat(lo - (np.cumsum(n) - n), n) + np.arange(int(n.sum()))
+        return self.dst[pos], k
+
+    def count(self, p: np.ndarray) -> int:
+        return int((np.searchsorted(self.src, p, "right") - np.searchsorted(self.src, p, "left")).sum())
+
+    def add(self, hits: HmmHits) -> Tuple[HmmHits, np.ndarray]:
+        """(``hits`` with the copies of their proteins, each with its protein's values; row of ``hits`` of each)."""
+        cp, k = self.rows(hits.ids)
+        ids = np.concatenate([hits.ids, cp])
+        row = np.concatenate([np.arange(len(hits.ids)), k])
+        o = np.argsort(ids, kind="stable")
+        ids, row = ids[o], row[o]
+        return HmmHits(ids, hits.evalue[row], hits.cover[row]), row
+
+
+def hit_arrays(rows: Iterable[tuple], db) -> Tuple[Dict[str, HmmHits], Dict[str, Dict[str, tuple]]]:
+    """:func:`rep_arrays` with the copies added to the hits and to the domains."""
+    reps, rep_doms = rep_arrays(rows)
+    copies = Copies(db, np.concatenate([h.ids for h in reps.values()]) if reps else np.empty(0, dtype=np.int64))
+    hits, doms = {}, {}
+    for name, h in reps.items():
+        hits[name], row = copies.add(h)
+        if name in rep_doms:
+            d, p = rep_doms[name], h.ids.tolist()
+            doms[name] = {str(i): d[str(p[j])] for i, j in zip(hits[name].ids.tolist(), row.tolist()) if str(p[j]) in d}
     return hits, doms
 
 
@@ -616,7 +945,7 @@ def classify_modular_proteins(db, first_id: int, total: int, residues: int, hmmd
     with bar:
         try:
             for item in _search_parallel(groups, _db_blocks(db, first_id, searched, residues, cpus), total, cpus,
-                                         markers=True, tally=tally, tick=tick):
+                                         markers=True, tally=tally, tick=tick, path=getattr(db, "path", None)):
                 if item[0] == _MARK:
                     acc.end_block(item[1], item[2])
                     acc.save()
@@ -631,12 +960,13 @@ def classify_modular_proteins(db, first_id: int, total: int, residues: int, hmmd
 
 # ------------------------------------------------------------------ cache
 class HmmHitCache:
-    """One TSV per PROFILE: ``protein_id, evalue, profile_cover_pct[, domains]`` (domains: 'start-end-score;...', kept for
-    profiles filtered with antiSMASH's equivalence groups, which compare domains after loading). Key = the profile itself
-    + cutoff kind + -he + database stamp (+ format version): adding a profile to a rule searches only that profile;
-    editing a profile, changing -he or rebuilding the database searches it again."""
+    """One .npz per PROFILE, hits of the distinct proteins only (copies are added when the hits are returned): ``ids``
+    (int64, sorted), ``evalue`` (6 significant digits) and ``cover`` (% of the profile, 2 decimals) as float64, and the
+    domains kept for profiles filtered with antiSMASH's equivalence groups: ``nd`` (domains per row), ``dom`` (start, end)
+    and ``score``. Key = the profile itself + cutoff kind + -he + database stamp (+ format version): adding a profile to a
+    rule searches only that profile; editing a profile, changing -he or rebuilding the database searches it again."""
 
-    VERSION = "p1"              # p1: one file per profile (the older files, one per HMM file, are no longer read)
+    VERSION = "p3"              # p3: distinct proteins only (p2: with copies, p1: text .tsv; no longer read)
 
     def __init__(self, directory: str) -> None:
         self.dir = directory
@@ -647,61 +977,140 @@ class HmmHitCache:
         return h.hexdigest()[:24]
 
     def _path(self, key: str) -> str:
-        return os.path.join(self.dir, f"hmmprofile_{key}.tsv")
+        return os.path.join(self.dir, f"hmmprofile_{key}.npz")
 
-    def load(self, key: str):
-        """(HmmHits, domains {protein: ((start, end, score), ...)}) or None if not cached."""
-        import pandas as pd
+    def load(self, key: str, domains: bool = True):
+        """(HmmHits, DomainTable {protein: ((start, end, score), ...)}) or None if not cached. ``domains=False``: the
+        domains are not read (a profile outside every equivalence group never needs them)."""
         path = self._path(key)
         if not os.path.exists(path):
             return None
-        try:                                    # C parser; round_trip: the same floats as float() gives
-            t = pd.read_csv(path, sep="\t", header=None, skiprows=1, names=["p", "e", "c", "d"], quoting=3,
-                            dtype={"p": np.int64, "e": np.float64, "c": np.float64, "d": object},
-                            float_precision="round_trip")
-        except pd.errors.EmptyDataError:
-            return HmmHits(), {}
-        ids = t["p"].to_numpy()
-        o = np.argsort(ids, kind="stable")
-        hits = HmmHits(ids[o], t["e"].to_numpy()[o], t["c"].to_numpy()[o])
-        doms: Dict[str, tuple] = {}
-        has = t["d"].notna().to_numpy()
-        for protein, d in zip(ids[has].tolist(), t["d"].to_numpy()[has].tolist()):
-            if d:
-                doms[str(protein)] = tuple((int(a), int(b), float(c)) for a, b, c in (x.split("_") for x in d.split(";")))
-        return hits, doms
+        with np.load(path, allow_pickle=False) as z:
+            hits = HmmHits(z["ids"], z["evalue"], z["cover"])
+            if not domains:
+                return hits, DomainTable()
+            return hits, DomainTable(hits.ids, z["nd"], z["dom"], z["score"])
 
     def save(self, key: str, hits, doms: Optional[Dict[str, tuple]] = None) -> None:
         """``hits``: HmmHits (or a dict protein -> (evalue, cover)). Saved also when empty: a profile without hits is
-        not searched again. Rows in text order of the protein ids."""
+        not searched again. Values are rounded as the text cache wrote them (so a load gives the same hits)."""
         os.makedirs(self.dir, exist_ok=True)
-        tmp = self._path(key) + ".part"
-        doms = doms or {}
         if isinstance(hits, HmmHits):
-            o = _text_order(hits.ids)
-            parts = ((hits.ids[k], hits.evalue[k], hits.cover[k]) for k in (o[i:i + 100_000] for i in range(0, len(o), 100_000)))
-            parts = (list(zip(map(str, a.tolist()), e.tolist(), c.tolist())) for a, e, c in parts)
+            ids, ev, cov = hits.ids, hits.evalue, hits.cover
         else:
-            rows = [(p, *hits[p]) for p in sorted(hits)]
-            parts = [rows]
-        with open(tmp, "w") as fh:
-            fh.write("#protein\tevalue\tprofile_cover_pct\tdomains (start_end_score;...)\n")
-            for part in parts:
-                fh.write("".join(f"{p}\t{e:.6g}\t{c:.2f}\t"
-                                 f"{';'.join(f'{a}_{b}_{s!r}' for a, b, s in doms.get(p, ())) if doms else ''}\n"
-                                 for p, e, c in part))
+            ids = np.array([int(p) for p in hits], dtype=np.int64)
+            ev = np.array([hits[p][0] for p in hits], dtype=np.float64)
+            cov = np.array([hits[p][1] for p in hits], dtype=np.float64)
+        o = np.argsort(ids, kind="stable")
+        ids, ev, cov = ids[o], _rounded(ev[o], ".6g"), _rounded(cov[o], ".2f")
+        rows = [doms.get(p, ()) for p in map(str, ids.tolist())] if doms else []
+        nd = np.array([len(d) for d in rows], dtype=np.int32) if doms else np.zeros(len(ids), dtype=np.int32)
+        flat = [x for d in rows for x in d]
+        tmp = self._path(key) + ".part"
+        with open(tmp, "wb") as fh:
+            np.savez(fh, ids=ids, evalue=ev, cover=cov, nd=nd,
+                     dom=np.array([(a, b) for a, b, _ in flat], dtype=np.int32).reshape(-1, 2),
+                     score=np.array([sc for _, _, sc in flat], dtype=np.float64))
         os.replace(tmp, self._path(key))
 
 
-def _text_order(ids: np.ndarray) -> np.ndarray:
-    """Order of ``ids`` (non-negative) sorted as text, as the cache always wrote them: '10' < '9'. Padding each number
-    with zeros to the longest length, ties (one a prefix of the other) shortest first."""
-    digits = np.maximum(np.searchsorted(10 ** np.arange(19, dtype=np.int64), ids, side="right"), 1)
-    top = int(digits.max()) if len(ids) else 0
-    if top > 18:
-        return np.array(sorted(range(len(ids)), key=lambda k: str(ids[k])), dtype=np.int64)
-    pad = ids * (10 ** (top - digits)).astype(np.int64)
-    return np.lexsort((digits, pad))
+class DomainTable(Mapping):
+    """Domains of one profile's hits as cached (arrays): protein id (str) -> ((start, end, score), ...). Tuples are made
+    only for the proteins asked for (:meth:`select`): a dict for every hit of a big profile took GBs."""
+
+    def __init__(self, ids=(), nd=(), dom=(), score=()) -> None:
+        ids, nd = np.asarray(ids, dtype=np.int64), np.asarray(nd, dtype=np.int32)
+        has = nd > 0
+        self.ids, self.n = (ids, nd) if has.all() else (ids[has], nd[has])     # (bit-score rows all have domains)
+        self.dom, self.score = np.asarray(dom, dtype=np.int32).reshape(-1, 2), np.asarray(score, dtype=np.float64)
+        self._end: Optional[np.ndarray] = None
+
+    @property
+    def end(self) -> np.ndarray:
+        if self._end is None:
+            self._end = np.cumsum(self.n, dtype=np.int64)
+        return self._end
+
+    def _row(self, k: int) -> tuple:
+        b = int(self.end[k])
+        a = b - int(self.n[k])
+        return tuple(zip(self.dom[a:b, 0].tolist(), self.dom[a:b, 1].tolist(), self.score[a:b].tolist()))
+
+    def __getitem__(self, key):
+        try:
+            i = int(key)
+        except (TypeError, ValueError):
+            raise KeyError(key) from None
+        k = int(np.searchsorted(self.ids, i))
+        if k >= len(self.ids) or self.ids[k] != i:
+            raise KeyError(key)
+        return self._row(k)
+
+    def __iter__(self):
+        return map(str, self.ids.tolist())
+
+    def __len__(self) -> int:
+        return len(self.ids)
+
+    def select(self, wanted: np.ndarray) -> Dict[str, tuple]:
+        """The domains of the proteins in ``wanted`` (sorted ids) that have some."""
+        if not len(self.ids) or not len(wanted):
+            return {}
+        k = np.minimum(np.searchsorted(self.ids, wanted), len(self.ids) - 1)
+        hit = self.ids[k] == wanted
+        k, n = k[hit], self.n[k[hit]].astype(np.int64)
+        pos = np.repeat(self.end[k] - np.cumsum(n), n) + np.arange(int(n.sum()))    # their domains' rows
+        flat = list(zip(self.dom[pos, 0].tolist(), self.dom[pos, 1].tolist(), self.score[pos].tolist()))
+        out, e = {}, 0
+        for i, c in zip(wanted[hit].tolist(), n.tolist()):
+            out[str(i)] = tuple(flat[e:e + c])
+            e += c
+        return out
+
+
+def _domain_ids(doms) -> np.ndarray:
+    """Sorted ids of the proteins that have domains in ``doms`` (a DomainTable or a dict)."""
+    if isinstance(doms, DomainTable):
+        return doms.ids
+    return np.sort(np.fromiter(map(int, doms), dtype=np.int64, count=len(doms)))
+
+
+def _select(doms, wanted: np.ndarray) -> Dict[str, tuple]:
+    if isinstance(doms, DomainTable):
+        return doms.select(wanted)
+    return {str(p): doms[str(p)] for p in wanted.tolist() if str(p) in doms}
+
+
+def _contested(dom_of: Dict[str, Mapping], groups: Sequence[FrozenSet[str]]) -> Dict[str, Dict[str, tuple]]:
+    """protein -> profile -> domains (the input of :func:`equivalence_filter`) for the proteins where two profiles of one
+    group have domains: on any other protein the filter removes nothing. Profiles in ``dom_of`` order, as before."""
+    hot = []
+    for g in groups:
+        parts = [_domain_ids(dom_of[name]) for name in g if name in dom_of]
+        if len(parts) > 1:
+            ids, times = np.unique(np.concatenate(parts), return_counts=True)
+            hot.append(ids[times > 1])
+    wanted = np.unique(np.concatenate(hot)) if hot else np.empty(0, dtype=np.int64)
+    doms: Dict[str, Dict[str, tuple]] = defaultdict(dict)
+    for name, d in dom_of.items():
+        for protein, x in _select(d, wanted).items():
+            doms[protein][name] = x
+    return doms
+
+
+def _rounded(a: np.ndarray, spec: str) -> np.ndarray:
+    """``float(f"{x:{spec}}")`` of each value (what the text cache gave back). '.2f': values np.round leaves unchanged
+    already are (all covers: round(x, 2)), so only the others are formatted."""
+    a = np.asarray(a, dtype=np.float64)
+    if spec == ".2f":
+        with np.errstate(invalid="ignore"):
+            odd = np.flatnonzero((np.round(a, 2) != a) & ~np.isnan(a))
+        if not len(odd):
+            return a
+        a = a.copy()
+        a[odd] = [float(f"{x:.2f}") for x in a[odd].tolist()]
+        return a
+    return np.array([float(f"{x:{spec}}") for x in a.tolist()], dtype=np.float64)
 
 
 def profile_digest(hmm, source: str = "") -> str:
@@ -786,70 +1195,105 @@ class CustomHmmSearch:
         ``trusted_files``: files whose profiles are filtered with their own bit-score cutoff (TC), not -he (antiSMASH).
         ``equivalence``: antiSMASH's groups of related profiles; where hits of one group overlap on a protein only the
         best scoring is kept (see equivalence_filter). ``helpers``: other profiles of those groups, searched only for
-        that comparison (their hits are not returned)."""
+        that comparison (their hits are not returned), and only on the proteins hit by the profiles that share a group
+        with them (see :meth:`_helper_domains`). Hits, domains and the filter are per distinct protein; the copies
+        (identical CDS) are added once, at the end."""
         cfg = self.cfg
         db_stamp = stamp(dmnd_db)
         if db is not None:                           # --update adds proteins without touching the main .dmnd
             meta = db.meta()
             db_stamp += f"-{meta.get('n_cds', '')}-{meta.get('updated', '')}"
         cache = HmmHitCache(self._cache_dir())
-        result: Dict[str, HmmHits] = {}
-        doms: Dict[str, Dict[str, tuple]] = defaultdict(dict)        # protein -> profile -> domains (antiSMASH profiles)
+        result: Dict[str, HmmHits] = {}              # hits of the distinct proteins; copies are added at the end
+        grouped = set().union(*equivalence) if equivalence else set()  # only their domains can matter (equivalence_filter)
+        dom_of: Dict[str, Mapping] = {}              # antiSMASH profile of a group -> its domains, in the order of before
         wanted = set(files)
         names = [n for n, src in library.source.items() if src in wanted]
         trusted = {n for n in names if library.source[n] in trusted_files}
-        profiles = {n: library.hmms[n] for n in names}
-        sources = {n: library.source[n] for n in names}
-        helper_names = [_s(h.name) for h in helpers] if trusted else []
-        for h, n in zip(helpers, helper_names):    # related profiles, only to compare scores (antiSMASH)
-            profiles[n], sources[n] = h, next(iter(trusted_files), "")
-            trusted.add(n)
-        keys = {n: cache.key(profile_digest(h, sources[n]), "tc" if n in trusted else self.CUTOFF, cfg.hmm_evalue,
-                             db_stamp) for n, h in profiles.items()}
+        keys = {n: cache.key(profile_digest(library.hmms[n], library.source[n]), "tc" if n in trusted else self.CUTOFF,
+                             cfg.hmm_evalue, db_stamp) for n in names}
         todo: List[str] = []
-        for n in profiles:
-            cached = cache.load(keys[n])
+        for n in names:
+            cached = cache.load(keys[n], domains=n in grouped)
             if cached is None:
                 todo.append(n)
                 continue
             result[n] = cached[0]
-            for protein, d in cached[1].items():
-                doms[protein][n] = d
-        if len(todo) < len(profiles):
-            log.info("Custom HMM hits of %d of %d profile(s) loaded from cache", len(profiles) - len(todo), len(profiles))
+            if n in grouped and cached[1]:
+                dom_of[n] = cached[1]
+        if len(todo) < len(names):
+            log.info("Custom HMM hits of %d of %d profile(s) loaded from cache", len(names) - len(todo), len(names))
         if todo:
             searched_trusted = {n for n in todo if n in trusted}
             if searched_trusted:
-                n_help = len(searched_trusted & set(helper_names))
-                log.info("%d antiSMASH profile(s) use antiSMASH's bit-score cutoffs instead of -he%s",
-                         len(searched_trusted) - n_help,
-                         f" (+{n_help} related profile(s) searched only to compare scores, as antiSMASH does)" if n_help else "")
-            log.info("Searching %d custom HMM profile(s) with pyhmmer (E-value %g, %d threads)", len(todo), cfg.hmm_evalue,
+                log.info("%d antiSMASH profile(s) use antiSMASH's bit-score cutoffs instead of -he", len(searched_trusted))
+            log.info("Searching %d custom HMM profile(s) with pyhmmer (E-value %g, %d processes)", len(todo), cfg.hmm_evalue,
                      cfg.threads)
-            helpers = set(helper_names)
-            log.info("  not in the cache: %s", ", ".join(n for n in todo if n not in helpers) or "none")
-            if helpers & set(todo):
-                log.info("  related, to compare scores only: %s", ", ".join(n for n in todo if n in helpers))
+            log.info("  not in the cache: %s", ", ".join(todo))
             extra = {"trusted": searched_trusted} if searched_trusted else {}
-            rows = search_db([profiles[n] for n in todo], db, cfg.hmm_evalue, self.CUTOFF, cfg.threads, **extra)
-            new, new_doms = hit_arrays(rows, db)
+            rows = search_db([library.hmms[n] for n in todo], db, cfg.hmm_evalue, self.CUTOFF, cfg.threads, **extra)
+            new, new_doms = rep_arrays(rows)
             del rows
             for n in todo:                           # one file per profile, also without hits, before any filtering
                 own = new_doms.get(n) if n in searched_trusted else None
                 result[n] = new.pop(n, None) or HmmHits()
                 cache.save(keys[n], result[n], own)
-                for protein, d in (own or {}).items():
-                    doms[protein][n] = d
-        if equivalence and doms:
-            removed = equivalence_filter(doms, equivalence)
-            gone: Dict[str, List[int]] = defaultdict(list)
-            for name, protein in removed:
-                gone[name].append(int(protein))
-            for name, ids in gone.items():
-                if name in result:
-                    result[name] = result[name].drop(ids)
-            log.info("antiSMASH equivalence groups: %d hit(s) removed (a better scoring related profile covers the same "
-                     "part of the protein)", len(removed))
+                if n in grouped and own:
+                    dom_of[n] = own
+        helper_names = {_s(h.name) for h in helpers} if trusted else set()
+        if helper_names and equivalence and dom_of:
+            dom_of.update(self._helper_domains(helpers, helper_names, equivalence, dom_of, db))
         for n in helper_names:
             result.pop(n, None)
-        return {n: h for n, h in result.items() if h}
+        gone: Dict[str, np.ndarray] = {}
+        if equivalence and dom_of:
+            t0 = time.monotonic()
+            contested = _contested(dom_of, equivalence)
+            t1 = time.monotonic()
+            removed = equivalence_filter(contested, equivalence)
+            log.info("  equivalence groups: %d contested distinct protein(s) tabled in %.1f s, filtered in %.1f s",
+                     len(contested), t1 - t0, time.monotonic() - t1)
+            del contested
+            by: Dict[str, List[int]] = defaultdict(list)
+            for name, protein in removed:
+                if name in result:
+                    by[name].append(int(protein))
+            gone = {name: np.unique(np.array(ids, dtype=np.int64)) for name, ids in by.items()}
+            for name, ids in gone.items():
+                result[name] = result[name].drop(ids)
+        t0 = time.monotonic()
+        kept = [h.ids for h in result.values()] + list(gone.values())
+        copies = Copies(db, np.concatenate(kept) if kept else np.empty(0, dtype=np.int64))
+        result = {n: copies.add(h)[0] for n, h in result.items() if h}
+        log.log(logging.INFO if equivalence and dom_of else logging.DEBUG, "  copies of identical proteins (%d) added to the "
+                "HMM hits in %.1f s", len(copies.dst), time.monotonic() - t0)
+        if equivalence and dom_of:
+            n_rep, n_copies = sum(len(v) for v in gone.values()), sum(copies.count(v) for v in gone.values())
+            log.info("antiSMASH equivalence groups: %d hit(s) removed (%d distinct protein(s) + %d identical copies; a better "
+                     "scoring related profile covers the same part of the protein)", n_rep + n_copies, n_rep, n_copies)
+        return result
+
+    def _helper_domains(self, helpers: Sequence, names: Set[str], equivalence: Sequence[FrozenSet[str]],
+                        dom_of: Dict[str, Mapping], db) -> Dict[str, Dict[str, tuple]]:
+        """helper -> its domains, searched only on the (distinct) proteins hit by a profile that shares a group with a
+        helper. The filter needs no more: a helper changes the result only through a domain of such a profile on the same
+        protein (on other proteins only helpers' own hits, never returned, can be removed), and every helper is searched on
+        all of these proteins, so each of them gets the same domains as in a search of the whole database (bit-score
+        cutoffs, Z = the whole database: see :func:`search_ids`). Not cached: a few seconds."""
+        mates = {n for g in equivalence if g & names for n in g} - names
+        parts = [_domain_ids(d) for n, d in dom_of.items() if n in mates]
+        targets = np.unique(np.concatenate(parts)) if parts else np.empty(0, dtype=np.int64)
+        if not len(targets):
+            return {}
+        log.info("Searching %d related antiSMASH profile(s) on the %d distinct protein(s) hit by their group, only to compare "
+                 "scores (as antiSMASH does): %s", len(names), len(targets), ", ".join(sorted(names)))
+        t0 = time.monotonic()
+        rows = search_ids(list(helpers), db, targets, self.cfg.threads)
+        t1 = time.monotonic()
+        got: Dict[str, Dict[str, tuple]] = defaultdict(dict)
+        for r in rows:
+            if len(r) > 4:
+                got[r[0]][str(int(r[1]))] = r[4]
+        log.info("  related profiles: read and searched in %.1f s (%d hit(s)), domains tabled in %.1f s", t1 - t0, len(rows),
+                 time.monotonic() - t1)
+        return {n: got[n] for n in dict.fromkeys(_s(h.name) for h in helpers) if got.get(n)}   # (ties: the first listed wins)
