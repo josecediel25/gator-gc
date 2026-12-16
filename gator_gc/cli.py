@@ -91,7 +91,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     h = p.add_argument_group("HMM")
     h.add_argument("-e", type=float, default=1e-4, metavar="",
-                   help="E-value for the NRPS/PKS domain search (default: 1e-4).")
+                   help="E-value for flagging NRPS/PKS domains in the QUERY proteins (default: 1e-4). The genomes were\n"
+                        "searched for them when the database was built (pre-gator-gc -e).")
     h.add_argument("-he", type=float, default=1e-5, metavar="",
                    help="Domain E-value for custom HMMs (default: 1e-5).")
     h.add_argument("-hc", "--hmm-cutoff", choices=["evalue", "ga", "tc", "nc"], default="evalue", dest="hmm_cutoff",
@@ -123,8 +124,6 @@ def build_parser() -> argparse.ArgumentParser:
     dd = p.add_argument_group("Deduplication")
     dd.add_argument("--dedup-batch", type=int, default=8, metavar="", dest="dedup_batch",
                     help="Focal windows per DIAMOND call (default: 8).")
-    dd.add_argument("--dedup-exact", action="store_true", dest="dedup_exact",
-                    help=argparse.SUPPRESS)       # always on now; accepted for older commands
     dd.add_argument("--dedup-method", choices=["iterative", "all-vs-all"], default="iterative", metavar="", dest="dedup_method",
                     help="iterative (default) or all-vs-all (one DIAMOND run; more memory).")
     dd.add_argument("--dedup-cutoff", type=float, default=1.0, metavar="", dest="dedup_cutoff",
@@ -156,7 +155,6 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Also write per-focal tables (gator_scores/, presence_absence/).")
     o.add_argument("-wgbff", choices=["unique", "all"], default=None, metavar="{unique,all}", dest="wgbff",
                    help="Write window GenBank files (default: none; later: gator-gc-genbanks).")
-    o.add_argument("-ng", action="store_true", help=argparse.SUPPRESS)  # old flag; no GenBank files is the default
     o.add_argument("--keep-tmp", action="store_true", dest="keep_tmp",
                    help="Keep <output>/tmp for debugging.")
 
@@ -256,8 +254,6 @@ def _main(argv: Optional[List[str]] = None) -> int:
         parser.error("--network-neighbors must be at least 1")
     if args.stop_after == "windows" and args.wgbff == "unique":
         parser.error("-wgbff unique needs the deduplication, which --stop-after windows skips: use -wgbff all")
-    if args.ng and args.wgbff:
-        parser.error("-ng (no GenBank files) and -wgbff (write them) contradict each other: use one")
     if args.ro:
         args.ro = [n for tok in args.ro for n in tok.split(",") if n]
     if args.antismash_rules and args.asm is None:
