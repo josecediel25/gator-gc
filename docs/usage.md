@@ -92,4 +92,8 @@ searches only profiles it has not searched before. The files are binary (`hmmpro
 earlier versions (`hmmprofile_<key>.tsv`) are no longer read (their profiles are searched once more) and can be deleted.
 Files hold distinct proteins only (identical CDS are added when read); those of earlier 2.0 builds are searched again.
 `-he` (custom HMMs) and `-e` (NRPS/PKS) filter on the domain E-value of the whole search, so the hits are the same for
-any thread count.
+any thread count. An E-value threshold is relative to the size of the database: the same `-he` is far stricter against
+millions of genomes than against a few thousand. `-hc ga` (or `tc`, `nc`) instead filters each profile by the curated
+bit score in the profile itself, as Pfam and InterPro do, which does not move with the database; profiles without that
+cutoff fall back to `-he` and are named in a warning. antiSMASH's bundled profiles always keep their own cutoffs.
+Changing `-he` or `-hc` changes which hits exist, so such a run cannot be resumed in the same output folder.

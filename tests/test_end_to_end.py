@@ -141,7 +141,7 @@ def write_queries(d, fam):
     with open(os.path.join(d, "opt.faa"), "w") as fh:
         fh.write(f">C optional query\n{fam.base['C']}\n")
     with open(os.path.join(d, "hx.hmm"), "w") as fh:
-        fh.write(hmm_text(["HX"], {"HX": "PF99999.1"}))
+        fh.write(hmm_text(["HX"], {"HX": "PF99999.1"}, cutoffs={"HX": 12.0}))   # curated cutoffs: -hc ga/tc/nc
 
 
 def write_antismash(d):
@@ -541,6 +541,35 @@ def test_resume_with_changed_options_equals_a_fresh_run(world, tools_, tmp_path,
     if "Query features and roles:" in text:                     # (resolved again when the saved search is reused)
         assert roles(text) == roles(fresh_text), change
     check_outputs(fresh)
+
+
+@pytest.mark.parametrize("option", [["-hc", "ga"], ["-he", "1"]])
+def test_a_changed_search_threshold_refuses_to_resume(world, tools_, tmp_path, option):
+    """-hc and -he decide which hits exist, so the saved search cannot be reused: the run stops and says so."""
+    args = ["-q", world.req, world.opt, world.hmm, "-rule", "A and HX", "-ro", "C"]
+    db = fresh_db(world, "re")
+    out, _, _ = run_gator(world, tmp_path, args + ["--resume"], tag="re", db=db)
+    _, _, text = run_gator(world, tmp_path, args + option + ["--resume"], tag="re", db=db, out=out, expect=1)
+    assert "cannot be resumed" in text and "search thresholds" in text
+
+
+def test_hmm_cutoff_uses_each_profile_s_own_bit_score_and_falls_back_to_the_e_value(world, tools_, tmp_path):
+    """-hc ga: profiles with a gathering cutoff are filtered by it (HX has one), the rest by -he, named in a warning."""
+    import gator_gc.search.hmm_search as hm
+    plain = str(tmp_path / "plain.hmm")                                    # a profile with no curated cutoffs
+    with open(plain, "w") as fh:
+        fh.write(hmm_text(["HY"], {"HY": "PF88888.1"}))
+    args = ["-q", world.req, world.opt, world.hmm, plain, "-rule", "A and HX", "-ro", "C,HY"]
+    base, _, _ = run_gator(world, tmp_path, args, tag="ev")
+    out, _, text = run_gator(world, tmp_path, args + ["-hc", "ga"], tag="ga")
+    assert "GA cutoffs" in text                                            # HX by its GA
+    assert "1 HMM(s) have no GA cutoff" in text and "HY" in text           # HY falls back to -he, and is named
+    _same_results(base, out)                                               # the fake search ignores thresholds
+    lib = hm.HmmLibrary()
+    lib.add_file(world.hmm)
+    groups = hm._threshold_groups(list(lib.hmms.values()), 1e-5, "ga")
+    assert groups == [({"bit_cutoffs": "gathering"}, list(lib.hmms.values()))]
+    assert hm._threshold_groups(list(lib.hmms.values()), 1e-5, "evalue") == [({"_evalue": 1e-5}, list(lib.hmms.values()))]
 
 
 NONE = {

@@ -106,6 +106,7 @@ class GatorConfig:
     cds_clauses: List[str] = field(default_factory=list)     # set from the rule: its cds(...) parts, used to label genes
     restricted_queries: List[str] = field(default_factory=list)   # set from the rule: names that count only in a cds() / never
     hmm_evalue: float = 1e-5
+    hmm_cutoff: str = "evalue"            # -hc: ga/tc/nc filter each profile by its own curated bit score
     dry_run: bool = False                                    # resolve queries, rule and roles, then stop before the genome search
     dedup_batch: int = 8                                     # focal windows per DIAMOND call (same results as 1)
     dedup_exact: bool = False                                # collapse windows with identical proteins before aligning

@@ -150,6 +150,8 @@ def gator_parameters_text(p, partial: bool = False) -> str:
         for label, files in (("Required HMM files (-rq)", cfg.required_hmms), ("Optional HMM files (-op)", cfg.optional_hmms)):
             for f in files:
                 _kv(lines, label, f"{os.path.abspath(f)}  ({_sha(f)})")
+        cut = getattr(cfg, "hmm_cutoff", "evalue")
+        _kv(lines, "HMM hits decided by (-hc)", f"{cut} cutoff of each profile" if cut != "evalue" else "the E-value below")
         _kv(lines, "Domain E-value (-he)", f"{cfg.hmm_evalue:g}")
         _kv(lines, "Sequences searched", "all proteins of the genome database (streamed from the .gatordb)")
         _kv(lines, "Hit cache", os.path.join(cfg.db_dir, "hmm_cache"))

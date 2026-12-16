@@ -183,9 +183,10 @@ def fake_pyhmmer_module():
                 word = line.split(maxsplit=1)
                 if line.startswith(b"//"):
                     if cur:
-                        self.hmms.append(types.SimpleNamespace(name=cur["NAME"], accession=cur.get("ACC")))
+                        self.hmms.append(types.SimpleNamespace(name=cur["NAME"], accession=cur.get("ACC"),
+                                                               cutoffs=_Cutoffs(cur)))
                     cur = {}
-                elif len(word) == 2 and word[0] in (b"NAME", b"ACC"):
+                elif len(word) == 2 and word[0] in (b"NAME", b"ACC", b"GA", b"TC", b"NC"):
                     cur[word[0].decode()] = word[1].strip()
         def __enter__(self): return self
         def __exit__(self, *a): return False
@@ -197,11 +198,34 @@ def fake_pyhmmer_module():
     return mod
 
 
-def hmm_text(names, accessions=None) -> str:
-    """HMMER-like text of profiles (only NAME/ACC matter to the fake reader)."""
-    acc = accessions or {}
-    return "".join(f"HMMER3/f [fake]\nNAME  {n}\n" + (f"ACC   {acc[n]}\n" if n in acc else "") + "LENG  10\n//\n"
-                   for n in names)
+class _Cutoffs:
+    """A profile's curated bit scores, as pyhmmer exposes them (-hc ga/tc/nc). Module level: worker processes unpickle it."""
+
+    def __init__(self, fields):
+        self._f = fields
+
+    def _pair(self, key):
+        v = self._f.get(key)
+        return tuple(float(x) for x in v.replace(b";", b"").split()[:2]) if v else None
+
+    gathering = property(lambda self: self._pair("GA"))
+    trusted = property(lambda self: self._pair("TC"))
+    noise = property(lambda self: self._pair("NC"))
+
+    def gathering_available(self): return self._pair("GA") is not None
+
+    def trusted_available(self): return self._pair("TC") is not None
+
+    def noise_available(self): return self._pair("NC") is not None
+
+
+def hmm_text(names, accessions=None, cutoffs=None) -> str:
+    """HMMER-like text of profiles (NAME/ACC and the curated GA/TC/NC cutoffs matter to the fake reader).
+    ``cutoffs``: name -> bit score, written as GA, TC and NC (as Pfam does, for -hc)."""
+    acc, cut = accessions or {}, cutoffs or {}
+    return "".join(f"HMMER3/f [fake]\nNAME  {n}\n" + (f"ACC   {acc[n]}\n" if n in acc else "")
+                   + ("".join(f"{k}    {cut[n]} {cut[n]};\n" for k in ("GA", "TC", "NC")) if n in cut else "")
+                   + "LENG  10\n//\n" for n in names)
 
 
 def _read_fasta(path):

@@ -40,7 +40,7 @@ def config_from_args(a) -> GatorConfig:
         verbose=a.v, keep_tmp=a.keep_tmp, resume=a.resume, force=a.force,
         required_hmms=rq_hmm, optional_hmms=op_hmm, rule=a.rule, antismash_rules=asm.dir if asm is not None else "",
         rule_optional=[w for w in ro if not os.path.isfile(w)], rule_optional_files=ro_files,
-        hmm_evalue=a.he, query_overlap=a.qo,
+        hmm_evalue=a.he, hmm_cutoff=a.hmm_cutoff, query_overlap=a.qo,
         dedup_batch=a.dedup_batch,
         dedup_exact=True,               # identical windows are grouped before aligning (same results)
         score_tables=a.score_tables, dedup_method=a.dedup_method, conservation_plot=a.conservation_plot,
@@ -94,6 +94,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="E-value for the NRPS/PKS domain search (default: 1e-4).")
     h.add_argument("-he", type=float, default=1e-5, metavar="",
                    help="Domain E-value for custom HMMs (default: 1e-5).")
+    h.add_argument("-hc", "--hmm-cutoff", choices=["evalue", "ga", "tc", "nc"], default="evalue", dest="hmm_cutoff",
+                   help="What decides an HMM hit: the E-value -he (default), or each profile's own curated bit score\n"
+                        "(ga: Pfam's gathering threshold, tc: trusted, nc: noise). Profiles without that cutoff use -he.\n"
+                        "Unlike -he, a bit cutoff does not change with the size of the database.")
 
     w = p.add_argument_group("Windows")
     w.add_argument("-rule", type=str, metavar="", required=False,

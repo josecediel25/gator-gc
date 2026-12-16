@@ -1170,10 +1170,11 @@ class CustomHmmSearch:
     :class:`HmmHitCache`; ``<db_dir>/hmm_cache``, or ``<output>/hmm_cache`` if that is read-only) are searched together in
     ONE pass over the proteins, streamed from the .gatordb."""
 
-    CUTOFF = "evalue"                   # profiles are filtered with the domain E-value -he
+    CUTOFF = "evalue"                   # the default: profiles are filtered with the domain E-value -he
 
     def __init__(self, cfg) -> None:
         self.cfg = cfg
+        self.cutoff = getattr(cfg, "hmm_cutoff", None) or self.CUTOFF     # -hc: ga/tc/nc use each profile's own cutoff
 
     def _cache_dir(self) -> str:
         wanted = os.path.join(self.cfg.db_dir, "hmm_cache")
@@ -1210,7 +1211,7 @@ class CustomHmmSearch:
         wanted = set(files)
         names = [n for n, src in library.source.items() if src in wanted]
         trusted = {n for n in names if library.source[n] in trusted_files}
-        keys = {n: cache.key(profile_digest(library.hmms[n], library.source[n]), "tc" if n in trusted else self.CUTOFF,
+        keys = {n: cache.key(profile_digest(library.hmms[n], library.source[n]), "tc" if n in trusted else self.cutoff,
                              cfg.hmm_evalue, db_stamp) for n in names}
         todo: List[str] = []
         for n in names:
@@ -1227,11 +1228,11 @@ class CustomHmmSearch:
             searched_trusted = {n for n in todo if n in trusted}
             if searched_trusted:
                 log.info("%d antiSMASH profile(s) use antiSMASH's bit-score cutoffs instead of -he", len(searched_trusted))
-            log.info("Searching %d custom HMM profile(s) with pyhmmer (E-value %g, %d processes)", len(todo), cfg.hmm_evalue,
-                     cfg.threads)
+            how = f"{self.cutoff.upper()} cutoffs" if self.cutoff != "evalue" else f"E-value {cfg.hmm_evalue:g}"
+            log.info("Searching %d custom HMM profile(s) with pyhmmer (%s, %d processes)", len(todo), how, cfg.threads)
             log.info("  not in the cache: %s", ", ".join(todo))
             extra = {"trusted": searched_trusted} if searched_trusted else {}
-            rows = search_db([library.hmms[n] for n in todo], db, cfg.hmm_evalue, self.CUTOFF, cfg.threads, **extra)
+            rows = search_db([library.hmms[n] for n in todo], db, cfg.hmm_evalue, self.cutoff, cfg.threads, **extra)
             new, new_doms = rep_arrays(rows)
             del rows
             for n in todo:                           # one file per profile, also without hits, before any filtering
