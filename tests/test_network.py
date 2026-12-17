@@ -491,3 +491,90 @@ def test_cytoscape_files_written_in_blocks_match_one_dump(monkeypatch):
         assert texts[0][0] == json.dumps(doc, separators=(",", ":"))
         assert [e["data"]["id"] for e in doc["elements"]["edges"]] == [f"e{k}" for k in range(5)]
         assert len(ET.fromstring(texts[0][1]).findall(".//{http://graphml.graphdrawing.org/xmlns}edge")) == 5
+
+
+def _metadata_page(tmp_path, double_extension=True):
+    """A small page whose first node stands for three more genomes, two of them a genus the representative is not."""
+    from gator_gc.analysis.network import Network, describe, load_metadata
+    from gator_gc.output.network_html import family_colors, write_html
+    n = 6
+    sim = np.full(5, 0.9, np.float32)
+    net = Network([f"window_{i}--G{i}" for i in range(n)], np.array([0, 0, 1, 3, 4], np.int32),
+                  np.array([1, 2, 2, 4, 5], np.int32), sim, sim, sim)
+    net.copies = {"window_0--G0": ["window_0--G100", "window_0--G101", "window_0--G102"]}
+    labels = np.array([0, 0, 0, 1, 1, 1])
+    ext = ".gbff.xz" if double_extension else ""
+    table = tmp_path / "meta.tsv"
+    table.write_text("genome\tgenus\n" + "".join(
+        f"{g}{ext}\t{v}\n" for g, v in [("G0", "Enterococcus"), ("G1", "Enterococcus"), ("G2", "Enterococcus"),
+                                        ("G3", "Streptococcus"), ("G4", "Streptococcus"), ("G100", "Enterococcus"),
+                                        ("G101", "Listeria"), ("G102", "Listeria")]))
+    cols = load_metadata(net, str(table))
+    fams = describe(net, labels)
+    page = tmp_path / "net.html"
+    write_html(net, [0.5], {0.5: labels}, {0.5: fams}, {0.5: family_colors(fams)},
+               np.arange(2 * n, dtype=float).reshape(n, 2), cols, str(page), "test: run1")
+    return net, page.read_text()
+
+
+def test_grouped_windows_are_counted_with_their_own_metadata_row(tmp_path):
+    """The windows grouped under a node are other genomes: each is counted with its own row, not the representative's
+    (here two Listeria under an Enterococcus node), and a name is matched through both of its extensions."""
+    net, html = _metadata_page(tmp_path)
+    assert len(net.meta_all) == 8                                   # every window matched, .gbff.xz stripped whole
+    data = json.loads(re.search(r"const D = (\{.*\});\n", html).group(1))
+    assert data["nodes"][0]["mc"]["genus"] == {"Enterococcus": 2, "Listeria": 2}
+    assert data["nodes"][0]["m"]["genus"] == "Enterococcus" and data["nodes"][0]["c"] == 4
+    assert all(not n["mc"] for n in data["nodes"][1:])              # nodes that stand for themselves carry no counts
+    assert len(net.meta_all) == 8 and len(_metadata_page(tmp_path, False)[0].meta_all) == 8
+
+
+def test_the_page_s_own_javascript_counts_the_metadata_values(tmp_path):
+    """Runs the shipped page script in node: its syntax, and the numbers the legend shows on both counting bases."""
+    import shutil
+    import subprocess
+    if not shutil.which("node"):
+        import pytest
+        pytest.skip("node is not installed")
+    _, html = _metadata_page(tmp_path)
+    (tmp_path / "page.mjs").write_text(re.search(r"<script(?: [^>]*)?>(.*?)</script>", html, re.S).group(1))
+    subprocess.run(["node", "--check", str(tmp_path / "page.mjs")], check=True, capture_output=True)
+    harness = r"""
+import fs from "fs";
+const html = fs.readFileSync(process.argv[2], "utf8");
+const D = JSON.parse(html.match(/const D = (\{.*?\});\n/s)[1]);
+function grab(sig) {                                   // the shipped function, brace-matched out of the page
+  const i = html.indexOf(sig);
+  if (sig.startsWith("const")) return html.slice(i, html.indexOf("\n", i));
+  let d = 0;
+  for (let k = html.indexOf("{", i); k < html.length; k++) {
+    if (html[k] === "{") d++; else if (html[k] === "}" && --d === 0) return html.slice(i, k + 1);
+  }
+}
+const src = ["const mkey", "const num", "const pct", "function mcount", "function tally", "function scope",
+             "function metaLegend"].map(grab).join("\n");
+const N = D.nodes, ALL = N.map((_, i) => i);
+const ctx = {N, ALL, metaCol: {}, catMap: {}, esc: String, hex6: c => c, fam: i => N[i].f[0],
+             famInfo: k => ({label: "F" + (k + 1)})};
+const build = (metaBasis, selFam) => new Function(...Object.keys(ctx), "metaBasis", "selFam", "found",
+  src + "; return {tally, metaLegend};")(...Object.values(ctx), metaBasis, selFam, new Set());
+const out = {};
+["unique", "all"].forEach(b => {
+  const t = build(b, null).tally("genus", ALL), k = b === "all" ? "a" : "u";
+  out[b] = Object.fromEntries(Object.entries(t.t).map(([v, c]) => [v, c[k]]));
+  out[b + "_with_value"] = b === "all" ? t.aVal : t.uVal;
+  out[b + "_total"] = b === "all" ? t.aTot : t.uTot;
+});
+out.family = build("unique", 0).metaLegend("genus").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+console.log(JSON.stringify(out));
+"""
+    (tmp_path / "harness.mjs").write_text(harness)
+    page = tmp_path / "page.html"
+    page.write_text(html)
+    got = json.loads(subprocess.run(["node", str(tmp_path / "harness.mjs"), str(page)],
+                                    check=True, capture_output=True, text=True).stdout)
+    assert got["unique"] == {"Enterococcus": 3, "Listeria": 0, "Streptococcus": 2}   # one node per unique window
+    assert got["unique_with_value"] == 5 and got["unique_total"] == 6                # the sixth has no row
+    assert got["all"] == {"Enterococcus": 4, "Listeria": 2, "Streptococcus": 2}      # the grouped genomes, each its own
+    assert got["all_with_value"] == 8 and got["all_total"] == 9
+    assert got["family"] == "genus F1 · 3 unique windows 100% Enterococcus 3/3 · 60% overall"   # scope, share, baseline

@@ -9,9 +9,33 @@ import numpy as np
 
 from ..analysis.network import Family, Network, genome_of, is_mibig
 
-PALETTE = ["#4e79a7", "#f28e2b", "#59a14f", "#e15759", "#76b7b2", "#edc948", "#b07aa1", "#ff9da7", "#9c755f", "#1f77b4",
-           "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#17becf", "#bcbd22", "#7f7f7f", "#aec7e8", "#ffbb78"]
+# Colour-blind-safe: the first eight are the Okabe-Ito set, the rest were grown from it by taking, each time, the
+# colour whose worst-case CIELAB distance to every colour already chosen is largest under normal vision and under
+# simulated protanopia, deuteranopia and tritanopia (lowest pair at twenty colours: 13.0).
+PALETTE = ["#e69f00", "#56b4e9", "#009e73", "#f0e442", "#0072b2", "#d55e00", "#cc79a7", "#332288", "#bd0936", "#87487e",
+           "#7548d8", "#87cf90", "#c6ab5a", "#b42451", "#8787f3", "#ab00a2", "#a26cab", "#f3366c", "#fc63e1", "#ab6324"]
 SINGLETON = "#c4c4c4"
+
+
+def _meta_counts(net: Network, w: str, cols: List[str]) -> Dict[str, Dict[str, int]]:
+    """How many of the windows grouped under ``w`` carry each metadata value, each from its own row of the table: the
+    grouped windows are different genomes, so the representative's genus is not theirs. Empty for a node that stands
+    for itself alone (the page then counts its own value) and in the grouped view, where the groups are not copies.
+    Values the table does not cover are left out, so a column's counts can add up to less than the node's windows."""
+    if not cols or net.group_of is not None or not net.meta_all:
+        return {}
+    names = net.copies.get(w, [])
+    if not names:
+        return {}
+    out: Dict[str, Dict[str, int]] = {}
+    for name in [w] + names:
+        row = net.meta_all.get(name)
+        for c in cols if row else ():
+            v = row.get(c)
+            if v:
+                d = out.setdefault(c, {})
+                d[v] = d.get(v, 0) + 1
+    return out
 
 
 def family_colors(fams: List[Family]) -> List[str]:
@@ -48,7 +72,7 @@ def write_html(net: Network, cutoffs: List[float], labels: Dict[float, np.ndarra
     for i, w in enumerate(net.windows):
         nodes.append({"n": w, "g": genome_of(w), "k": 1 if (not view and is_mibig(w)) else 0,
                       "c": net.size(i), "d": net.copies.get(w, [])[:200],
-                      "q": net.queries.get(w, {}), "m": net.meta.get(w, {}),
+                      "q": net.queries.get(w, {}), "m": net.meta.get(w, {}), "mc": _meta_counts(net, w, meta_cols),
                       "x": round(float(pos[i, 0]), 4), "y": round(float(pos[i, 1]), 4),
                       "px": round(float((packed if packed is not None else pos)[i, 0]), 4),
                       "py": round(float((packed if packed is not None else pos)[i, 1]), 4),
@@ -78,7 +102,7 @@ def write_page(path: str, template: str, title: str, data: Dict) -> None:
     payload = json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(template.replace("__SHARED_JS__", SHARED_JS).replace("__TITLE__", title.replace("<", "&lt;"))
-                 .replace("__DATA__", payload))
+                 .replace("__PALETTE__", json.dumps(PALETTE)).replace("__DATA__", payload))
 
 
 # Helpers of both pages. Family colour and label edits are kept per run in the browser, as {cutoff: {F#: {color, label}}}
@@ -143,11 +167,16 @@ select,input[type=text]{width:100%;padding:4px 6px;border:1px solid #bbb;border-
 #legend{padding:4px 8px 10px 14px;border-top:1px solid #e6e6e6}
 .lg{display:flex;align-items:center;gap:7px;padding:3px 4px;border-radius:4px;cursor:pointer}
 .lg:hover{background:#eee}.lg.on{background:#e3ecf7}.lg .sw{width:13px;height:13px;border-radius:50%;flex:none;border:1px solid #0003}
-.lg .tx{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.lg .nm{color:#777;font-size:11px}
+.lg .tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.lg .nm{color:#777;font-size:11px}
 .lg input.swc{width:16px;height:16px;padding:0;border:1px solid #0003;border-radius:50%;flex:none;cursor:pointer;background:none}
 .lg input.swc::-webkit-color-swatch-wrapper{padding:0}.lg input.swc::-webkit-color-swatch{border:none;border-radius:50%}
 .lg .ed{border:none;background:none;cursor:pointer;color:#888;padding:0 2px;font-size:12px;visibility:hidden}.lg:hover .ed{visibility:visible}
 .lg input.lbl{flex:1;font-size:12px;padding:1px 3px}
+.lg.pb{position:relative;overflow:hidden}.lg .bar{position:absolute;left:0;top:0;bottom:0;opacity:.16;pointer-events:none}
+.lg .pc{flex:none;width:34px;text-align:right;color:#333;font-variant-numeric:tabular-nums}
+.lg .nm{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
+.lg.pb>*:not(.bar){position:relative}.lg.hd{cursor:default;font-weight:600;color:#444;margin:6px 0 2px;border-bottom:1px solid #ececec;padding-bottom:4px}
+.lg.hd:hover{background:none}.lg.hd .nm{font-weight:400}.k2{color:#9d9d9d}
 #main{flex:1;position:relative;overflow:hidden}canvas{display:block;width:100%;height:100%;cursor:grab}
 #tip{position:absolute;pointer-events:none;background:#222;color:#fff;padding:7px 9px;border-radius:5px;font-size:12px;max-width:440px;display:none;z-index:5;box-shadow:0 2px 8px #0004}
 #tip b{color:#fff}#tip .k{color:#bbb}
@@ -165,7 +194,9 @@ select,input[type=text]{width:100%;padding:4px 6px;border:1px solid #bbb;border-
 <div id="side">
  <h1>__TITLE__</h1><div class="sub" id="sub"></div>
  <div class="box"><label class="t">Family cutoff</label><div class="cuts" id="cuts"></div></div>
- <div class="box"><label class="t">Colour by</label><select id="colorby"></select></div>
+ <div class="box"><label class="t">Colour by</label><select id="colorby"></select>
+  <div id="basisBox" style="margin-top:6px"><label class="t" style="font-weight:400;color:#666">Count</label>
+   <select id="basis"><option value="unique">unique windows</option><option value="all">all windows (grouped included)</option></select></div></div>
  <div class="box"><label class="t">Arrange families</label><select id="layout" title="Only where families are drawn: the families themselves don't change"><option value="force">by similarity (related families near each other)</option><option value="rows">by size (in rows, largest first)</option></select></div>
  <div class="box"><label class="t">Style</label>
   <div class="sty"><span>node size</span><input type="range" id="nodeS" min="0.3" max="4" step="0.1" value="1"><select id="sizeBy" style="flex:none;width:96px"><option value="grouped">by grouped</option><option value="same">all same</option></select></div>
@@ -187,8 +218,8 @@ select,input[type=text]{width:100%;padding:4px 6px;border:1px solid #bbb;border-
   <label><input type="checkbox" id="single" checked> singletons</label>
  </div>
  <div class="box btns"><button id="fit">Fit</button><button id="png">PNG</button><button id="svg">SVG</button><button id="csv">Table (CSV)</button><button id="clear">Clear selection</button></div>
- <div class="box btns" id="famtools"><label class="t">Families: click a colour dot to recolour, ✎ to rename</label>
-  <button id="famExport">Export colours/labels</button><button id="famImport">Import</button><button id="famReset">Reset families</button>
+ <div class="box btns" id="famtools"><label class="t">Click a colour dot to recolour, ✎ to rename a family</label>
+  <button id="famExport">Export colours/labels</button><button id="famImport">Import</button><button id="famReset">Reset colours</button>
   <input type="file" id="famFile" accept=".json" style="display:none"></div>
  <div class="box" id="bench" style="display:none"></div>
  <div id="legend"></div>
@@ -200,6 +231,7 @@ const D = __DATA__;
 __SHARED_JS__
 const N = D.nodes, E = D.edges;
 let cut = D.start, colorBy = "family", selFam = null, selNode = null, hover = -1, found = new Set();
+const ALL = N.map((_, i) => i);
 const cv = document.getElementById("cv"), tip = document.getElementById("tip"), panel = document.getElementById("panel");
 let W = 0, H = 0, dpr = 1, sc = 1, ox = 0, oy = 0;
 N.forEach(n => { n.fx = n.x; n.fy = n.y; });
@@ -241,7 +273,7 @@ function sizeLegend() {
 }
 const UNIT = D.view ? "windows in this group" : "grouped windows";
 const GROUPED = `Grouped (GFS \u2265 ${(+D.grouped || 1).toFixed(2).replace(/0$/, "")})`;
-const CAT = ["#4e79a7","#f28e2b","#59a14f","#e15759","#76b7b2","#edc948","#b07aa1","#ff9da7","#9c755f","#1f77b4","#2ca02c","#d62728","#9467bd","#8c564b","#e377c2","#17becf","#bcbd22","#aec7e8","#ffbb78","#98df8a"];
+const CAT = __PALETTE__;
 let catMap = {};
 function color(i) {
   if (colorBy === "family") return D.colors[cut][fam(i)];
@@ -250,6 +282,7 @@ function color(i) {
   if (colorBy.startsWith("qs:")) { const [role, names] = splitCombo(colorBy);
     return names.every(q => (N[i].q || {})[q] === role) ? (role === "req" ? "#5b4fb0" : "#d9822b") : "#d6d6d6"; }
   const v = (N[i].m || {})[colorBy.slice(2)] || "";
+  if (metaCol[mkey(colorBy.slice(2), v)]) return metaCol[mkey(colorBy.slice(2), v)];
   return v ? (catMap[v] || "#9a9a9a") : "#e0e0e0";
 }
 const maxCopies = Math.max(...N.map(n => n.c));
@@ -263,11 +296,33 @@ function combos(role) {
   N.forEach((x, i) => { const k = combo(i, role); if (k.includes(" + ")) n[k] = (n[k] || 0) + x.c; });
   return Object.entries(n).sort((a, b) => b[1] - a[1]);
 }
+// ---- metadata counts. A node stands for one unique window and for the windows grouped under it; those are other
+// genomes, so each one is counted with its own metadata row (n.mc) and never with the representative's.
+let metaBasis = "unique";                              // what the legend counts: "unique" nodes or "all" windows
+const metaCol = {};                                    // user colours: column + "\u0000" + value -> hex
+const mkey = (col, v) => col + "\u0000" + v;
+function mcount(n, col) { return (n.mc || {})[col] || (((n.m || {})[col]) ? {[n.m[col]]: n.c} : {}); }
+function tally(col, idx) {
+  const t = {}; let uTot = 0, aTot = 0, uVal = 0, aVal = 0;
+  idx.forEach(i => {
+    const n = N[i], own = (n.m || {})[col];
+    uTot++; aTot += n.c;
+    if (own) { (t[own] = t[own] || {u: 0, a: 0}).u++; uVal++; }
+    Object.entries(mcount(n, col)).forEach(([v, k]) => { (t[v] = t[v] || {u: 0, a: 0}).a += k; aVal += k; });
+  });
+  return {t, uTot, aTot, uVal, aVal};
+}
+function scope() {                                     // what the legend counts over: a clicked family, a search, or all
+  if (selFam !== null) { const l = famInfo(selFam).label; return {idx: ALL.filter(i => fam(i) === selFam), what: l.split(":")[0], full: l}; }
+  if (found.size) return {idx: [...found].filter(i => i >= 0 && i < N.length), what: "search"};
+  return {idx: ALL, what: ""};
+}
 function setColorBy(v) {
   colorBy = v; catMap = {};
-  if (v.startsWith("m:")) {
-    const counts = {}; N.forEach(n => { const x = (n.m || {})[v.slice(2)]; if (x) counts[x] = (counts[x] || 0) + n.c; });
-    Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, CAT.length).forEach(([k], j) => catMap[k] = CAT[j]);
+  if (v.startsWith("m:")) {   // by the windows of the whole network, so a value keeps its colour whatever is selected or counted
+    const {t} = tally(v.slice(2), ALL);
+    Object.entries(t).sort((a, b) => b[1].a - a[1].a || (a[0] < b[0] ? -1 : 1))
+      .slice(0, CAT.length).forEach(([k], j) => catMap[k] = CAT[j]);
   }
   legend(); draw();
 }
@@ -447,6 +502,23 @@ function exportSVG() {
 const ORIG = {colors: D.colors.map(c => c.slice()), labels: D.fams.map(fs => fs.map(f => f.label))};
 // colour/label edits: one key per run, linkage and score type, shared with the heatmap page (same browser)
 const STORE = `gator-gc-families:${D.run}:${D.linkage || "average"}:${D.baseline || "v1"}`, OLD_STORE = "gator-gc-network:" + document.title;
+const META_STORE = `gator-gc-meta:${D.run}`;                  // colours chosen for metadata values, per run
+function metaChanged() {
+  try { localStorage.setItem(META_STORE, JSON.stringify(metaPack())); } catch (e) { /* storage may be unavailable */ }
+  legend(); draw();
+}
+function metaPack() {                                          // {column: {value: colour}}, what the user changed
+  const out = {};
+  Object.entries(metaCol).forEach(([k, v]) => { const [c, val] = k.split("\u0000"); (out[c] = out[c] || {})[val] = v; });
+  return out;
+}
+function metaApply(m) {                                        // returns the number of colours applied
+  let n = 0;
+  Object.entries(m || {}).forEach(([c, vals]) => Object.entries(vals || {}).forEach(([val, col]) => {
+    if (/^#[0-9a-f]{6}$/i.test(col)) { metaCol[mkey(c, val)] = col; n++; }
+  }));
+  return n;
+}
 function famEdits() { return famDiff(D.cutoffs, D.colors, ORIG.colors, (ci, k) => D.fams[ci][k].label, ORIG.labels); }
 function applyEdits(edits) { return famApply(D.cutoffs, D.colors, (ci, k, v) => { D.fams[ci][k].label = v; }, edits); }
 function famChanged() {
@@ -461,25 +533,54 @@ function editLabel(row, k) {
   inp.onkeydown = e => { e.stopPropagation(); if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); };
   inp.onblur = () => finish(true); inp.onclick = e => e.stopPropagation(); inp.ondblclick = e => e.stopPropagation();
 }
+const num = x => x.toLocaleString();
+const pct = (x, n) => n ? (x / n >= 0.995 && x < n ? ">99%" : x && x / n < 0.005 ? "<1%" : Math.round(100 * x / n) + "%") : "-";
+function metaLegend(col) {
+  const all = metaBasis === "all", sc = scope(), now = tally(col, sc.idx), base = tally(col, ALL);
+  const val = all ? "a" : "u", tot = now[all ? "aVal" : "uVal"], btot = base[all ? "aVal" : "uVal"];
+  const rows = Object.entries(now.t).filter(([, v]) => v[val]).sort((a, b) => b[1][val] - a[1][val]);
+  const blank = now[all ? "aTot" : "uTot"] - tot;
+  let h = `<div class="lg hd" title="${esc(sc.full || col)}"><span class="tx">${esc(col)}</span><span class="nm">${sc.what ? esc(sc.what) + " · " : ""}`
+        + `${num(tot)}${blank ? " of " + num(tot + blank) : ""} ${all ? "windows" : "unique windows"}</span></div>`;
+  rows.forEach(([k, v]) => {
+    const colour = metaCol[mkey(col, k)] || catMap[k] || "#9a9a9a", b = base.t[k] ? base.t[k][val] : 0;
+    h += `<div class="lg pb" data-mv="${esc(k)}" title="${esc(k)}\n${num(v.u)} unique windows · ${num(v.a)} windows in total`
+       + (sc.what ? `\n${pct(b, btot)} of the whole network (${num(b)}/${num(btot)})` : "") + `">`
+       + `<span class="bar" style="width:${(100 * (tot ? v[val] / tot : 0)).toFixed(1)}%;background:${colour}"></span>`
+       + `<input type="color" class="swc" value="${hex6(colour)}" title="change this colour">`
+       + `<span class="pc">${pct(v[val], tot)}</span><span class="tx">${esc(k)}</span>`
+       + `<span class="nm">${num(v[val])}/${num(tot)}${sc.what && btot ? " · " + pct(b, btot) + " overall" : ""}</span></div>`;
+  });
+  if (blank) h += `<div class="lg"><span class="sw" style="background:#e0e0e0"></span><span class="tx">no value</span>`
+                + `<span class="nm">${num(blank)}</span></div>`;
+  return h;
+}
 function legend() {
   const el = document.getElementById("legend"); let h = "";
   // the families, always listed (click: highlight one, the others fade; double-click: zoom to it)
   let famList = "";
+  const all = metaBasis === "all", famTot = all ? N.reduce((a, n) => a + n.c, 0) : N.length;
   D.fams[cut].forEach((f, k) => {
     if (f.size < 2 && !document.getElementById("single").checked) return;
-    famList += `<div class="lg${selFam === k ? " on" : ""}" data-f="${k}" title="${esc(f.label)}\nmean similarity ${f.mean}${f.var.length ? "\nalso in some: " + esc(f.var.join(", ")) : ""}"><input type="color" class="swc" value="${hex6(D.colors[cut][k])}" title="change this family's colour"><span class="tx">${esc(f.label)}</span><button class="ed" title="rename this family">✎</button><span class="nm">${f.size}${f.all > f.size ? " (" + f.all + ")" : ""}</span></div>`;
+    const v = all ? (f.all || f.size) : f.size;
+    famList += `<div class="lg pb${selFam === k ? " on" : ""}" data-f="${k}" title="${esc(f.label)}\nmean similarity ${f.mean}`
+      + `\n${num(f.size)} unique windows · ${num(f.all || f.size)} windows in total`
+      + `${f.var.length ? "\nalso in some: " + esc(f.var.join(", ")) : ""}">`
+      + `<span class="bar" style="width:${(100 * v / (famTot || 1)).toFixed(1)}%;background:${D.colors[cut][k]}"></span>`
+      + `<input type="color" class="swc" value="${hex6(D.colors[cut][k])}" title="change this family's colour">`
+      + `<span class="pc">${pct(v, famTot)}</span><span class="tx">${esc(f.label)}</span>`
+      + `<button class="ed" title="rename this family">✎</button><span class="nm">${num(v)}/${num(famTot)}</span></div>`;
   });
   if (colorBy === "family") {
   } else if (colorBy.startsWith("m:")) {
-    Object.entries(catMap).forEach(([k, c]) => h += `<div class="lg"><span class="sw" style="background:${c}"></span><span class="tx">${esc(k)}</span></div>`);
-    h += `<div class="lg"><span class="sw" style="background:#9a9a9a"></span><span class="tx">other</span></div><div class="lg"><span class="sw" style="background:#e0e0e0"></span><span class="tx">no value</span></div>`;
+    h = metaLegend(colorBy.slice(2));
   } else if (colorBy.startsWith("qs:")) {
     const [role, names] = splitCombo(colorBy), col = role === "req" ? "#5b4fb0" : "#d9822b";
     h = `<div class="lg"><span class="sw" style="background:${col}"></span><span class="tx">${esc(names.join(" + "))}</span></div><div class="lg"><span class="sw" style="background:#d6d6d6"></span><span class="tx">not all of them</span></div>`;
   } else if (colorBy.startsWith("q:")) {
     h = `<div class="lg"><span class="sw" style="background:#5b4fb0"></span><span class="tx">${esc(colorBy.slice(2))} as required</span></div><div class="lg"><span class="sw" style="background:#d9822b"></span><span class="tx">${esc(colorBy.slice(2))} as optional</span></div><div class="lg"><span class="sw" style="background:#d6d6d6"></span><span class="tx">absent</span></div>`;
   } else h = `<div class="lg"><span class="tx">light: 1 window · dark: ${maxCopies} grouped windows</span></div>`;
-  if (colorBy !== "family") h += `<div class="lg"><span class="tx" style="font-weight:600;margin-top:6px">Families (click to highlight)</span></div>`;
+  if (colorBy !== "family") h += `<div class="lg hd"><span class="tx">Families (click to highlight)</span></div>`;
   h += famList;
   if (HAS_REF) { const st = style(), sh = st.refShape === "same" ? st.nodeShape : st.refShape;
     h = `<div class="lg"><span class="tx">${GLYPH[sh] || "●"} MIBiG reference clusters (BGC…): ${N.filter(n => n.k).length}</span></div>` + h; }
@@ -490,6 +591,12 @@ function legend() {
     const sw = d.querySelector("input.swc"), ed = d.querySelector(".ed"), k = +d.dataset.f;
     if (sw) { sw.onclick = e => e.stopPropagation(); sw.oninput = () => { D.colors[cut][k] = sw.value; edgeKey = ""; draw(); }; sw.onchange = () => famChanged(); }
     if (ed) ed.onclick = e => { e.stopPropagation(); editLabel(d, k); };
+  });
+  el.querySelectorAll(".lg[data-mv]").forEach(d => {
+    const sw = d.querySelector("input.swc"), k = mkey(colorBy.slice(2), d.dataset.mv);
+    sw.onclick = e => e.stopPropagation();
+    sw.oninput = () => { metaCol[k] = sw.value; d.querySelector(".bar").style.background = sw.value; draw(); };
+    sw.onchange = () => metaChanged();
   });
 }
 function nearest(mx, my) {
@@ -579,17 +686,20 @@ function buildControls() {
   });
   document.getElementById("famExport").onclick = () => {
     const a = document.createElement("a"); a.download = "gator_gc_network_families.json";
-    a.href = URL.createObjectURL(new Blob([JSON.stringify({version: 1, families: famEdits()}, null, 1)], {type: "application/json"})); a.click();
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({version: 1, families: famEdits(), meta: metaPack()}, null, 1)], {type: "application/json"})); a.click();
   };
+  try { metaApply(JSON.parse(localStorage.getItem(META_STORE) || "{}")); } catch (e) { /* storage may be unavailable */ }
+  document.getElementById("basis").onchange = e => { metaBasis = e.target.value; setColorBy(colorBy); legend(); };
   const ff = document.getElementById("famFile");
   document.getElementById("famImport").onclick = () => ff.click();
   ff.onchange = () => { const f = ff.files[0]; if (!f) return; f.text().then(t => {
-    let n = 0; try { const j = JSON.parse(t); n = applyEdits(j.families || j); } catch (e) { n = -1; }
-    document.getElementById("stats").textContent = n < 0 ? "Import: not a GATOR-GC families file" : `Import: ${n} colour/label changes applied`;
-    if (n > 0) famChanged(); ff.value = ""; }); };
+    let n = 0; try { const j = JSON.parse(t); n = applyEdits(j.families || j) + metaApply(j.meta); } catch (e) { n = -1; }
+    document.getElementById("stats").textContent = n < 0 ? "Import: not a GATOR-GC colours file" : `Import: ${n} colour/label changes applied`;
+    if (n > 0) { metaChanged(); famChanged(); } ff.value = ""; }); };
   document.getElementById("famReset").onclick = () => {
     D.cutoffs.forEach((c, ci) => D.fams[ci].forEach((f, k) => { D.colors[ci][k] = ORIG.colors[ci][k]; f.label = ORIG.labels[ci][k]; }));
-    famChanged();
+    Object.keys(metaCol).forEach(k => delete metaCol[k]);
+    metaChanged(); famChanged();
   };
   document.getElementById("png").onclick = () => { const a = document.createElement("a"); a.download = "gator_gc_network.png"; a.href = cv.toDataURL("image/png"); a.click(); };
   document.getElementById("csv").onclick = () => {

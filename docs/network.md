@@ -35,7 +35,11 @@ gator-gc-network results -m meta.tsv --truth curated_family
 A single offline file.
 
 - **Cutoff buttons** switch families; with `--truth`, the best cutoff is marked ★.
-- **Colour by** family, grouped windows, a metadata column or a query.
+- **Colour by** family, grouped windows, a metadata column or a query. Coloured by a metadata column, the legend
+  lists its values with their share and counts, as the family list does. **Count** switches both lists between unique
+  windows (one per node) and all windows (the grouped ones included, each counted with its own row of the table).
+  Click a family or search, and the metadata counts follow that selection with the whole network's share beside them;
+  windows the table does not cover are listed as *no value* and left out of the percentages.
 - **Arrange families:** by similarity (related families close together) or by size (in rows, largest first). The
   families are the same either way.
 - **Hover** a node for its family, grouped windows, queries and metadata; **click** it for its most similar windows
@@ -43,8 +47,9 @@ A single offline file.
 - **Search** a window, genome or metadata value (Enter zooms to it).
 - **Style:** node size (by grouped windows, with a size legend, or all the same), shape (MIBiG reference clusters, genomes named `BGC…`, are triangles), outline, edge width,
   opacity and colour (each by similarity or all the same), edges between families on or off.
-- **Family colours and names:** click a legend dot to recolour a family, ✎ to rename it. Edits are kept in the browser,
-  shared with the heatmap of the same run, and can be exported and imported as a JSON file.
+- **Colours and names:** click a legend dot to recolour a family or a metadata value, ✎ to rename a family. Edits are
+  kept in the browser, shared with the heatmap of the same run, and can be exported and imported as a JSON file. The
+  default colours are the Okabe-Ito colour-blind-safe set, extended with colours chosen for the same separation.
 - **Export:** PNG, SVG and the node table (CSV).
 
 ## Files (`gator_network/`)
@@ -85,7 +90,9 @@ v1 scores, small windows look alike just for sharing the query.
 ## Metadata and curated labels (`--network-metadata`, `--truth`)
 
 `gator-gc --network-metadata` or `gator-gc-network -m`: a TSV or CSV with a header; the first column is a genome file
-name (extension optional) or a window name.
+name (extension optional, `.gbff.xz` and the like stripped whole) or a window name. Give a row for every genome, not
+only the ones that end up as unique windows: the grouped windows are other genomes, and the page counts each with its
+own row.
 
 ```
 genome	genus	curated_family

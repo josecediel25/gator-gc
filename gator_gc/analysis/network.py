@@ -384,9 +384,12 @@ def load_metadata(net: Network, path: str) -> List[str]:
     cols = header[1:]
 
     def key(x: str) -> str:
-        for ext in (".gbff", ".gbk", ".gb", ".genbank", ".gz", ".xz"):
-            if x.endswith(ext):
-                x = x[: -len(ext)]
+        changed = True
+        while changed:                           # compressed GenBank ends in two of them (SAMD00013333.gbff.xz)
+            changed = False
+            for ext in (".gbff", ".gbk", ".gb", ".genbank", ".gz", ".xz"):
+                if x.endswith(ext):
+                    x, changed = x[: -len(ext)], True
         return x
     table = {key(r[0]): dict(zip(cols, r[1:])) for r in body if r}
     matched = 0
