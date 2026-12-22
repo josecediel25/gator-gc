@@ -32,6 +32,7 @@ TRACK_LINE = dict(color="#333333", lw=2)       # track backbone line (pygenomevi
 # whereas font.family = "Arial" logs "findfont: Font family 'Arial' not found." for every text element when it is missing.
 plt.rcParams["font.family"] = "sans-serif"
 plt.rcParams["font.sans-serif"] = ["Arial", "Helvetica", "Liberation Sans", "Nimbus Sans", "DejaVu Sans"]
+plt.rcParams["svg.hashsalt"] = "gator-gc"      # fixed SVG ids: the same run writes the same figure files
 logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
 
 HEATMAP_MAX = 4000          # default --max-heatmap: interactive heatmap (measured: 43 MB page, opens in ~4 s)
@@ -684,16 +685,28 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
         html = re.sub(r'(targetFieldList = \[[^\]]*?)"segment",\s*', r"\1", html)          # the table's filter menu
         return re.sub(r'(title:\s*"segment",\s*field:\s*"segment",)(?!\s*visible)', r"\1 visible: false,", html)
 
+    _RANDOM_ID = re.compile(r"\b(Feature|Link)-[0-9a-f]{32}\b")
+    _SVG_DATE = re.compile(r"<dc:date>[^<]*</dc:date>")
+
+    @classmethod
+    def _stable(cls, html: str) -> str:
+        """Reproducible figures: pygenomeviz's random feature/link ids numbered in order of appearance (every use of an
+        id gets the same number) and no creation date in the SVG."""
+        ids: Dict[str, str] = {}
+
+        def number(m) -> str:
+            return ids.setdefault(m.group(0), f"{m.group(1)}-{len(ids) + 1}")
+        return cls._SVG_DATE.sub("", cls._RANDOM_ID.sub(number, html))
+
     @staticmethod
-    def _widen_tooltips(path: str, seqs: Optional[Dict[str, str]] = None, gfs: Optional[Dict[str, str]] = None,
-                        conservation_title: str = "conservation", shown: Optional[int] = None) -> None:
-        """Post-process a saved HTML figure: (1) tooltips (Tippy.js) are capped at 350 px, so long names overflow the dark
-        box; let it grow to the longest string. (2) click a row of the features table to copy that protein as FASTA.
-        (3) no 'segment' rows or column. (4) the features table shows query, role, hit statistics, NRPS/PKS,
-        conservation and contig edge instead of gene/type/pseudo; ``gfs`` (track -> text) labels each window's group."""
+    def _finish_html(path: str, seqs: Optional[Dict[str, str]] = None, gfs: Optional[Dict[str, str]] = None,
+                     conservation_title: str = "conservation", shown: Optional[int] = None) -> None:
+        """Finish a saved figure page (safe to run twice): stable ids, no 'segment' rows, tooltips as wide as their text,
+        click a table row to copy its protein (``seqs``), GATOR-GC columns in the table, ``gfs`` (track -> text) on each
+        window's group, and the "show N windows" menu (``shown``)."""
         with open(path, encoding="utf-8") as fh:
             html = fh.read()
-        html = FigureMaker._drop_segment(html)
+        html = FigureMaker._stable(FigureMaker._drop_segment(html))
         extra = ""
         if "gator-tooltip-fix" not in html:                     # each addition only once (safe to run again)
             extra += FigureMaker.TOOLTIP_CSS
@@ -738,7 +751,7 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
                    shown: Optional[int] = None) -> None:
         try:
             gv.savefig_html(path)
-            self._widen_tooltips(path, seqs, gfs, f"conservation ({self.cfg.conservation_plot}) %", shown)
+            self._finish_html(path, seqs, gfs, f"conservation ({self.cfg.conservation_plot}) %", shown)
         except Exception as e:  # noqa: BLE001 - e.g. a pygenomeviz without savefig_html (needs 1.x)
             log.warning("Interactive HTML not written for %s: %s", os.path.basename(path), e)
         finally:
@@ -761,25 +774,24 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
                            strand=-c.strand if c.strand else c.strand) for c in cds], True
 
     @staticmethod
-    def _aa_to_nt(aa_start: int, aa_end: int, g_start: int, g_end: int, strand: int) -> Tuple[int, int]:
+    def _aa_to_nt(aa_start: int, aa_end: int, g_start: int, g_end: int, strand: Optional[int]) -> Tuple[int, int]:
+        """Protein alignment positions -> positions on the window (a gene without a strand is drawn as forward)."""
         n = aa_end - aa_start + 1
-        if strand == 1:
-            s = g_start + (aa_start - 1) * 3
-            e = s + n * 3 - 1
-        elif strand == -1:
+        if strand == -1:
             e = g_end - (aa_start - 1) * 3
             s = e - n * 3 + 1
         else:
-            raise ValueError("Strand must be 1 or -1")
+            s = g_start + (aa_start - 1) * 3
+            e = s + n * 3 - 1
         return max(0, s), e
 
     def _best_items(self, current: str, nxt: str) -> Dict[str, Homology]:
+        """One link per gene of ``current``: its highest-scoring alignment in ``nxt`` (the first one on ties)."""
         best: Dict[str, Homology] = {}
         for item in self.store.links(current, nxt):
             prev = best.get(item.locus_query)
-            if (item.query_nrps or item.query_pks) and prev is not None and item.bit_score <= prev.bit_score:
-                continue
-            best[item.locus_query] = item
+            if prev is None or item.bit_score > prev.bit_score:
+                best[item.locus_query] = item
         return best
 
     def _add_link(self, gv, item: Homology, i: int, flips: List[bool], tracks: Tuple[str, str]) -> None:

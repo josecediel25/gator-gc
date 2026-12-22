@@ -163,8 +163,8 @@ class QueryOverlapChecker:
 
         cfg = self.cfg
         seen = set()
-        for hmm_name, protein in iter_hits(list(self.library.hmms.values()), merged_faa,
-                                           cfg.hmm_evalue, "evalue", cfg.threads):
+        for hmm_name, protein in iter_hits(list(self.library.hmms.values()), merged_faa,       # same cutoff as the search (-hc)
+                                           cfg.hmm_evalue, getattr(cfg, "hmm_cutoff", "evalue") or "evalue", cfg.threads):
             if (hmm_name, protein) in seen or protein not in self.queries.proteins:
                 continue
             seen.add((hmm_name, protein))

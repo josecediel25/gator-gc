@@ -51,18 +51,12 @@ def _statements(text: str) -> List[List[str]]:
 
 
 class AntismashRules:
-    """antiSMASH's own rules and profiles, read from a data folder (default: the antiSMASH 8 copy in gator_gc/flat/antismash,
-    built by tools/build_antismash_data.py; --antismash-rules DIR for another one)::
+    """antiSMASH rules and profiles from a data folder (default: the bundled antiSMASH 8; tools/build_antismash_data.py
+    makes others): hmmdetails.txt (profiles, bit-score cutoffs), antismash.hmm(.gz) (cutoffs stored as TC2),
+    strict/relaxed/loose.txt (rules), filterhmmdetails.txt (equivalence groups), VERSION.
 
-        hmmdetails.txt                      profile name, description, bit-score cutoff, file (antiSMASH's format)
-        antismash.hmm(.gz)                  every profile, its bit-score cutoff stored as the domain trusted cutoff (TC2)
-        strict.txt relaxed.txt loose.txt    the rule files (relaxed adds rules to strict, loose to relaxed)
-        filterhmmdetails.txt                groups of related profiles: where they overlap on a protein only the best counts
-        VERSION                             the antiSMASH version they come from
-
-    A rule's CONDITIONS become a GATOR-GC rule (DEFINE names are expanded), checked within the rule's CUTOFF. Rules using
-    minscore() or repeatable() cannot be checked here and are refused when named. CATEGORY, NEIGHBOURHOOD, SUPERIORS,
-    RELATED and EXTENDERS are not used (they shape antiSMASH regions, not what matches)."""
+    A rule's CONDITIONS (DEFINEs expanded) become a GATOR-GC rule checked within its CUTOFF; rules using minscore() or
+    repeatable() are refused. CATEGORY, NEIGHBOURHOOD, SUPERIORS, RELATED and EXTENDERS shape regions, so are ignored."""
 
     def __init__(self, directory: Optional[str] = None) -> None:
         self.dir = os.path.abspath(directory or default_dir())

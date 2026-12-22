@@ -86,6 +86,9 @@ def doctor_report() -> Tuple[str, bool]:
     exe = find_diamond()
     if exe:
         lines.append(f"[ ok ] {'diamond':<12} {diamond_version(exe) or 'version unknown'}  ({exe})")
+    elif os.environ.get(ENV_DIAMOND):
+        ok = False
+        lines.append(f"[FAIL] diamond      {ENV_DIAMOND}={os.environ[ENV_DIAMOND]} is not an executable file")
     else:
         ok = False
         lines.append("[FAIL] diamond      not found")
@@ -107,7 +110,8 @@ def doctor_report() -> Tuple[str, bool]:
         lines.append(f"[FAIL] could not locate the bundled HMMs: {e}")
     asm = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "flat", "antismash")
     if os.path.isfile(os.path.join(asm, "VERSION")):
-        lines.append(f"[ ok ] antiSMASH rules        {open(os.path.join(asm, 'VERSION')).read().strip()} ({asm})")
+        with open(os.path.join(asm, "VERSION")) as fh:
+            lines.append(f"[ ok ] antiSMASH rules        {fh.read().strip()} ({asm})")
     else:
         lines.append(f"[ -- ] antiSMASH rules        not bundled (only -rule @name needs them): {asm}")
     lines += ["", "Everything needed is installed." if ok else "Something is missing: fix the [FAIL] lines above, then run --doctor again."]

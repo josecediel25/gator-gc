@@ -72,6 +72,12 @@ def _main(argv: Optional[List[str]] = None) -> int:
         parser.error("-g is required (except with --merge-shards)")
     if a.update and not a.g:
         parser.error("--update needs -g with the new genomes")
+    if a.t < 1:
+        parser.error("-t must be at least 1")
+    if a.b < 0:
+        parser.error("-b must be 0 (default: 1000) or more")
+    if a.e <= 0:
+        parser.error("-e must be above 0")
     setup_logging(a.v)
     print(DESCRIPTION)
     clock = Stopwatch()

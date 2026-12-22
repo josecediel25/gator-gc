@@ -44,7 +44,10 @@ def list_genomes(patterns: Iterable[str]) -> List[str]:
             if not matched:
                 log.warning("No genome files found in %s (patterns: %s)", d, globs)
             found.extend(matched)
-    genomes = list(dict.fromkeys(sorted(found)))
+    by_file: Dict[str, str] = {}                         # one entry per real file ('g/x' and './g/x' are the same)
+    for f in sorted(found):
+        by_file.setdefault(os.path.realpath(f), f)
+    genomes = list(by_file.values())
     log.info("Total genome files found: %d", len(genomes))
     return genomes
 

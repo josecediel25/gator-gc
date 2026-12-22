@@ -201,6 +201,28 @@ def _same_block(blocks: List[Tuple[int, int]], starts: List[int], a: Hit, b: Hit
     return k >= 0 and a.end_position <= blocks[k][1] and b.start_position <= blocks[k][1]
 
 
+def each_on_own_gene(run: List[Hit], terms) -> bool:
+    """Can every term be given a different gene among its hits? (A matching: two queries found only on one gene fail,
+    even when other genes carry extra copies of a third query.)"""
+    genes: Dict[str, Set[str]] = {}
+    for h in run:
+        if h.query_protein in terms:
+            genes.setdefault(h.query_protein, set()).add(h.locus)
+    if len(set().union(*genes.values()) if genes else ()) < len(terms):
+        return False                                     # quick answer for most runs
+    owner: Dict[str, str] = {}                           # gene -> term using it
+
+    def place(term: str, seen: Set[str]) -> bool:
+        for gene in genes.get(term, ()):
+            if gene not in seen:
+                seen.add(gene)
+                if gene not in owner or place(owner[gene], seen):
+                    owner[gene] = term
+                    return True
+        return False
+    return all(place(t, set()) for t in terms)
+
+
 class WindowFinder:
     """Splits each contig's hits wherever the gap exceeds ``max_gap_bp`` and keeps the runs that
     satisfy the window rule (a boolean expression over query/HMM names; default: all required)."""
@@ -235,14 +257,15 @@ class WindowFinder:
                 starts = [h.start_position for h in others]
                 reach = max(h.end_position - h.start_position for h in others)
             run: List[Hit] = []
-            prev = None
-            for hit in hits:
-                if prev is not None and (hit.start_position - prev.end_position <= self.max_gap_bp
+            prev, run_end = None, 0
+            for hit in hits:                  # the gap is measured from the furthest end so far (a long gene spans short ones)
+                if prev is not None and (hit.start_position - run_end <= self.max_gap_bp
                                          or _same_block(blocks, block_starts, prev, hit)):
                     run.append(hit)
+                    run_end = max(run_end, hit.end_position)
                 else:
                     self._check(run, windows, others, starts, reach)
-                    run = [hit]
+                    run, run_end = [hit], hit.end_position
                 prev = hit
             self._check(run, windows, others, starts, reach)
         self._log_dropped()
@@ -282,7 +305,7 @@ class WindowFinder:
             spans = [where[k] for k in by_gene]
         ok = self.rule.evaluate(present, genes, spans)
         if ok and self.rule.is_conjunction:      # classic mode: each required feature on its own gene
-            ok = len({h.locus for h in run}) >= len(self.rule.terms)
+            ok = each_on_own_gene(run, self.rule.terms)
         if ok:
             out.append(list(run))
         else:

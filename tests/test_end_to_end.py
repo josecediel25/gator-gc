@@ -471,7 +471,7 @@ def test_stop_after_windows_then_resume_gives_the_results_of_one_run(world, tool
     _same_results(one, two)
 
 
-@pytest.mark.parametrize("stage", ["deduplicate", "write_scores", "make_figures", "search_custom_hmms"])
+@pytest.mark.parametrize("stage", ["deduplicate", "make_figures", "search_custom_hmms"])   # (write_scores resumes as make_figures)
 def test_a_run_that_fails_midway_continues_with_resume_to_the_results_of_one_run(world, tools_, tmp_path, stage):
     import gator_gc.workflow.pipeline as pl
     args = RESUME["asm"](world)

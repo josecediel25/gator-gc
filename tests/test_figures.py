@@ -51,7 +51,7 @@ def test_figures_use_the_pygenomeviz_1x_api_and_font_fallback():
         assert "link" in kinds and "colorbar" in kinds and "sublabel" in kinds and kinds.count("scale_bar") == 3       # conservation + two neighborhood figures
         assert plotting.FigureMaker._blend("#008423", 0) == "#ffffff" and plotting.FigureMaker._blend("#008423", 1) == "#008423"
         html = os.path.join(tempfile.mkdtemp(), "f.html"); open(html, "w").write("<html><head></head><body></body></html>")
-        plotting.FigureMaker._widen_tooltips(html); plotting.FigureMaker._widen_tooltips(html)
+        plotting.FigureMaker._finish_html(html); plotting.FigureMaker._finish_html(html)
         text = open(html).read(); assert text.count("gator-tooltip-fix") == 1 and "max-width:none" in text and text.index("</style>") < text.index("</head>")
         FM = plotting.FigureMaker
         gv_calls_ok = not any(c[0] == "feature" and c[1] in (" ", "  ") for c in calls)      # spacer tracks stay empty
@@ -68,7 +68,7 @@ def test_figures_use_the_pygenomeviz_1x_api_and_font_fallback():
         seqs = fm2._sequences([(wa.track_name, wa.cds)])
         assert seqs[f"{wa.track_name}|l1"].startswith(">l1 prod") and seqs[f"{wa.track_name}|l1"].endswith("SEQ1\n")
         open(html, "w").write("<html><head></head><body></body></html>"); text = ""
-        plotting.FigureMaker._widen_tooltips(html, seqs); text = open(html).read()
+        plotting.FigureMaker._finish_html(html, seqs); text = open(html).read()
         assert "gator-copy" in text and "SEQ1" in text and "tabulator-field" in text
         assert any(c[0] == "feature" and c[2] == "" for c in calls)         # unlabeled features get "" (never None)
         feats = [c for c in calls if c[0] == "feature" and "qualifiers" in c[3]]
@@ -195,8 +195,8 @@ const cols = [
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "f.html")
         open(path, "w").write(page)
-        FigureMaker._widen_tooltips(path)
-        FigureMaker._widen_tooltips(path)                                       # (twice: nothing changes the second time)
+        FigureMaker._finish_html(path)
+        FigureMaker._finish_html(path)                                       # (twice: nothing changes the second time)
         html = open(path).read()
     assert "<b>segment </b>" not in html and "<b>location </b>" in html and "<b>track </b>" in html
     assert 'targetFieldList = ["track", "type", "gene", "product"]' in html
@@ -287,8 +287,8 @@ def test_tooltips_and_features_table_show_query_role_and_hit_statistics():
         assert fm._role(cds("L6|_|g.gbk", "opt", "a, kr")) == "req"                  # a passing rule hit wins
         page = os.path.join(d, "f.html")
         open(page, "w").write("<html><head></head><body></body></html>")
-        FigureMaker._widen_tooltips(page, None, {"window_1--A": "GFS 0.72"}, "conservation (weighted) %")
-        FigureMaker._widen_tooltips(page, None, {"window_1--A": "GFS 0.72"}, "conservation (weighted) %")
+        FigureMaker._finish_html(page, None, {"window_1--A": "GFS 0.72"}, "conservation (weighted) %")
+        FigureMaker._finish_html(page, None, {"window_1--A": "GFS 0.72"}, "conservation (weighted) %")
         html = open(page).read()
     assert html.count('id="gator-table"') == 1 and html.count("gator-tooltip-fix") == 1
     assert '"window_1--A": "GFS 0.72"' in html and '"conservation (weighted) %"' in html
@@ -333,13 +333,13 @@ def test_neighborhood_figures_get_the_windows_shown_menu_and_custom_figures_open
     for shown, want in ((FigureMaker.SHOWN_NEIGHBORS, "var SHOWN = 5;"), (0, "var SHOWN = 0;")):
         p = tmp_path / f"f{shown}.html"
         p.write_text(page)
-        FigureMaker._widen_tooltips(str(p), None, {}, "conservation", shown)
-        FigureMaker._widen_tooltips(str(p), None, {}, "conservation", shown)       # safe to run again: added once
+        FigureMaker._finish_html(str(p), None, {}, "conservation", shown)
+        FigureMaker._finish_html(str(p), None, {}, "conservation", shown)       # safe to run again: added once
         html = p.read_text()
         assert html.count('id="gator-tracks"') == 1 and want in html
     q = tmp_path / "cons.html"                                                     # conservation figures: no menu
     q.write_text(page)
-    FigureMaker._widen_tooltips(str(q), None, {}, "conservation")
+    FigureMaker._finish_html(str(q), None, {}, "conservation")
     assert "gator-tracks" not in q.read_text()
     if shutil.which("node"):                                                       # the script parses
         js = re.search(r'<script id="gator-tracks">(.*?)</script>', html, re.S).group(1)

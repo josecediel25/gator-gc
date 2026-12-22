@@ -31,6 +31,7 @@ Same method, faster and able to handle far larger searches. **Databases built wi
 - Database: `<name>.gatordb` (SQLite index) and `<name>.dmnd`; GenBank files are parsed once. Each distinct protein
   sequence and product name is stored once, and each distinct protein is searched once.
 - Conservation of required and optional genes counts the query or HMM hit that found them.
+- Figures are reproducible: the same run writes the same files (apart from the date shown on each page).
 - Faster throughout: vectorised scoring, fewer DIAMOND calls, parallel figures and HMM searches (worker processes that
   read, parse and search their own blocks of proteins, so even a one-profile search uses every core).
 - Package layout (`core/`, `data/`, `search/`, `analysis/`, `output/`, `workflow/`); `pyproject.toml` replaces `setup.py`.

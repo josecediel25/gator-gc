@@ -73,14 +73,12 @@ class Network:
 
 def load_results(results_dir: str, similarity: str = "mean", min_cutoff: float = 0.3, max_pairs: int = MAX_PAIRS,
                  tmp_dir: Optional[str] = None, part_bytes: int = PART_BYTES, baseline: Optional[str] = None) -> Network:
-    """Read a gator-gc results folder: concatenated_scores/concatenated_gfs.csv (the scores), deduplication_data/unq_comp.tsv
-    (the windows grouped under each unique window) and windows_genbanks/gator_hits.tsv (which queries each window holds). ``similarity`` turns the two
-    directed scores of a pair into one: their mean (default), min (both windows must explain each other) or max.
+    """The network of a results folder: scores (concatenated_gfs.csv, or neighbor_pairs.npz), grouped windows
+    (unq_comp.tsv) and each window's queries (gator_hits.tsv). ``similarity``: mean, min or max of a pair's two scores.
 
-    Kept pairs: every pair >= ``min_cutoff`` and, inside each group of windows linked by such pairs, every weaker pair
-    (needed for exact averages). Pairs between groups are never needed: their average stays below every cutoff. If that
-    is more than ``max_pairs``, the weak pairs of the largest groups are left out (their families become approximate), and if the strong pairs alone are too many, the lowest pair kept is raised; both are
-    logged and recorded in ``exact_from`` / ``approx_windows``."""
+    Kept: every pair >= ``min_cutoff`` and the weaker pairs inside each group they link (exact averages; pairs between
+    groups never matter). Above ``max_pairs`` the largest groups lose their weak pairs, or the lowest pair kept is
+    raised: both logged and recorded in ``exact_from`` / ``approx_windows``."""
     if similarity not in SIMILARITY:
         raise ValueError(f"similarity must be one of {SIMILARITY}")
     gfs_csv = os.path.join(results_dir, "concatenated_scores", "concatenated_gfs.csv")
@@ -415,15 +413,11 @@ LINKAGES = ("average", "complete", "single")
 
 def average_linkage(n: int, a: np.ndarray, b: np.ndarray, sim: np.ndarray, stop: float,
                     method: str = "average") -> np.ndarray:
-    """Average- (or complete-) linkage merges on a sparse similarity (missing pairs = 0), down to similarity ``stop``.
+    """Average- or complete-linkage merges (u, v, similarity) on a sparse similarity (missing pairs = 0), down to ``stop``.
 
-    Between two groups: average = mean over all their window pairs; complete = the LOWEST of them (so a family at cutoff
-    c has every pair >= c). Rounds of reciprocal nearest neighbours: every group picks the group with the highest
-    similarity (ties: the lowest id), and every two groups that pick each other merge. Both linkages are reducible, so
-    such a pair stays mutual whatever else merges: the same tree as merging one pair at a time (as scipy does), in memory
-    proportional to the pairs. A group whose best similarity is below ``stop`` can never merge again, so its pairs are
-    dropped on the way. Returns the merges (u, v, avg): windows u and v were in the two groups that merged, at
-    similarity avg. For big inputs use :func:`cluster`, which runs this per connected group."""
+    average: mean of all pairs between two groups; complete: their lowest (a family at cutoff c has every pair >= c).
+    Each round, groups that are each other's best match (ties: lowest id) merge. Both linkages are reducible, so this
+    gives scipy's tree, in memory proportional to the pairs. Big inputs: use :func:`cluster` (one connected group at a time)."""
     complete = method == "complete"
     ca, cb = a.astype(np.int64), b.astype(np.int64)
     w = sim.astype(np.float64)                                          # average: sum of the pairs; complete: their minimum

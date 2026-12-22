@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections import Counter
 from collections.abc import Mapping, Set as AbstractSet
 from dataclasses import dataclass, field
@@ -14,6 +15,7 @@ from ..core.config import NRPS, PKS
 from ..core.exceptions import GatorError
 
 log = logging.getLogger(__name__)
+_WHITESPACE = re.compile(r"\s")
 
 
 @dataclass
@@ -180,11 +182,17 @@ class QuerySet:
         if header is None:
             return
         raw = header.strip()
-        name = raw.replace(" ", "_")                      # full header with '_' keeps every output name as before
+        name = _WHITESPACE.sub("_", raw)                  # every blank (tabs too: DIAMOND cuts names at any) becomes '_'
         first = raw.split()[0] if raw else ""
-        protein = self.proteins.setdefault(name, QueryProtein(name, query_type, source=source,
-                                                              alias=first if first != name else ""))
-        protein.seq = "".join(chunks)
+        seq = "".join("".join(c.split()) for c in chunks)  # no stray '\r' (Windows files) or spaces in the sequence
+        if not seq:
+            raise GatorError(f"Query '{name}' in {source} has no sequence")
+        old = self.proteins.get(name)
+        if old is not None:
+            if old.seq == seq and old.query_type == query_type:
+                return                                    # the same query given twice
+            raise GatorError(f"Two query proteins are named '{name}' ({old.source}, {source}): names must be unique")
+        self.proteins[name] = QueryProtein(name, query_type, seq=seq, source=source, alias=first if first != name else "")
 
     def aliases(self) -> Dict[str, str]:
         """Short names usable in -rule: the first word of a FASTA header, when it is unique and not itself a name."""

@@ -22,10 +22,6 @@ class CounterFormatter(logging.Formatter):
         import multiprocessing
         self._n = multiprocessing.Value("q", 0)
 
-    @property
-    def counter(self) -> int:
-        return self._n.value
-
     def format(self, record):
         with self._n.get_lock():
             self._n.value += 1

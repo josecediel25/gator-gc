@@ -22,6 +22,8 @@ log = logging.getLogger(__name__)
 class TableWriter:
     def __init__(self, cfg: GatorConfig) -> None:
         self.cfg = cfg
+        self.copies: Dict[str, List[str]] = {}         # stand-in window -> windows with exactly the same proteins
+        self.copies_done = None                         # stand-in -> True once its copies would have been grouped (gone)
 
     # ---- gator_hits.tsv ----
     def write_hits(self, hits: List[Hit], locus_to_window: Dict[str, int]) -> None:
@@ -71,9 +73,6 @@ class TableWriter:
         return [locus.split(GENOME_SEP, 1)[0] for locus in loci]
 
     # ---- windows grouped before aligning (identical proteins): their rows are those of the window standing in ----
-    copies: Dict[str, List[str]] = {}               # stand-in window -> windows with exactly the same proteins
-    copies_done = None                              # stand-in -> True once its copies would have been grouped (gone)
-
     def _names(self, name: str) -> List[str]:
         """A window's name, then the windows grouped with it for having the same proteins: their rows are identical, for
         as long as they would still be compared (until the focal window that groups them)."""

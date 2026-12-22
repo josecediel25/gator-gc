@@ -50,25 +50,38 @@ def _human_size(n: float) -> str:
 
 
 
-def expand_diamond_hits(path: str, db, max_targets: int) -> int:
-    """The DIAMOND database holds one protein of each group of identical proteins: give every copy the same hit (same
-    identity, coverage, E-value: the search used --dbsize of the whole collection). A -k limit is applied after copying,
-    to the best hits per query (stable on E-value, then bit score). Rewrites ``path``; returns the number of hits added.
-    The copies are written as they are made, never held in memory."""
+def _diamond_rows(path: str):
     with open(path) as fh:
-        rows = [line.rstrip("\n").split("\t") for line in fh if line.strip()]
-    copies = db.copies_of(int(r[1]) for r in rows if len(r) > 1 and r[1].isdigit())
-    added = sum(len(copies.get(int(r[1]), ())) for r in rows if len(r) > 1 and r[1].isdigit())
-    limit = max_targets < 10 ** 15 and added > 0 and all(len(r) >= 6 for r in rows)
+        for line in fh:
+            if line.strip():
+                yield line.rstrip("\n").split("\t")
+
+
+def expand_diamond_hits(path: str, db, max_targets: int) -> int:
+    """Give every copy of a hit protein the same hit (the .dmnd holds one protein of each identical group, searched with
+    the whole collection's --dbsize). A -k limit applies after copying, to each query's best hits (E-value, then bit
+    score). Rewrites ``path``; returns the hits added. Without -k the table is streamed, never held in memory."""
+    subjects, short = set(), False
+    for r in _diamond_rows(path):                # pass 1: the hit proteins only
+        short = short or len(r) < 6
+        if len(r) > 1 and r[1].isdigit():
+            subjects.add(int(r[1]))
+    copies = db.copies_of(subjects)
+    del subjects
+    if not copies:
+        return 0
+    limit = max_targets < 10 ** 15 and not short
+    rows = _diamond_rows(path)
     if limit:                                    # per query, in order of first appearance, best first; copies follow their row
         by_query: Dict[str, list] = {}
         for r in rows:
             by_query.setdefault(r[0], []).append(r)
         rows = [r for q in by_query.values() for r in sorted(q, key=lambda r: (float(r[4]), -float(r[5])))]
-    written, kept = 0, defaultdict(int)
+    written, n_rows, kept = 0, 0, defaultdict(int)
     tmp = path + ".part"
     with open(tmp, "w") as fh:
         for r in rows:
+            n_rows += 1
             if len(r) < 2:
                 fh.write(r[0] + "\n")
                 written += 1
@@ -81,7 +94,7 @@ def expand_diamond_hits(path: str, db, max_targets: int) -> int:
             fh.write("".join(head + subject + tail for subject in subjects))
             written += len(subjects)
     os.replace(tmp, path)
-    return written - len(rows)
+    return written - n_rows
 
 
 class GatorPipeline:
@@ -377,7 +390,7 @@ class GatorPipeline:
         merged = os.path.join(cfg.tmp_dir, "all_merged_queries.faa")
         q.write_fasta(merged)
         log.info("Classifying %d query proteins (NRPS/PKS domains)", len(q.proteins))
-        q.classify_modular(modular_domain_hits(merged, cfg.evalue, cfg.threads, cfg.tmp_dir))
+        q.classify_modular(modular_domain_hits(merged, cfg.evalue, cfg.threads))
 
     def search_genome_database(self) -> None:
         """Collect genome hits: HMM-based for NRPS/PKS queries, DIAMOND for the other query proteins."""

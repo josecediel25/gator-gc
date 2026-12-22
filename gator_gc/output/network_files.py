@@ -5,11 +5,16 @@ import csv
 import json
 import os
 from typing import Dict, List, Optional
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape as _escape
 
 import numpy as np
 
 from ..analysis.network import Family, Network, genome_of, is_mibig
+
+
+def escape(text: str) -> str:
+    """XML text or attribute value (double quotes too: metadata column names go into attributes)."""
+    return _escape(text, {'"': "&quot;"})
 
 
 def _cut(c: float) -> str:

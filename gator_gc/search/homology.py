@@ -111,9 +111,9 @@ class AllVsAllParser:
             out[int(f)] = (rows_, wins_)
         return out
 
-    def parse(self, dmnd_out: str) -> HomologyResult:
+    def parse(self, dmnd_out: str, presence: bool = True) -> HomologyResult:
         with open(dmnd_out) as fh:
-            return self.parse_rows(line.rstrip("\n").split("\t") for line in fh)
+            return self.parse_rows((line.rstrip("\n").split("\t") for line in fh), presence)
 
     def parse_rows(self, rows, presence: bool = True) -> HomologyResult:
         """Rows of a DIAMOND table (lists of columns; ids '<window>|<cds id>'). ``presence=False``: links and hits only

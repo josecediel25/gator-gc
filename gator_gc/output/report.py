@@ -265,8 +265,10 @@ def pre_results_text(pipe, status: str) -> str:
     _kv(lines, "Status", status)
     _kv(lines, "Genomes indexed", getattr(pipe, "n_indexed", "?"))
     _kv(lines, "Genomes skipped", len(pipe.failed))
-    for name in pipe.failed:
+    for name in pipe.failed[:20]:
         _kv(lines, "  skipped", name)
+    if len(pipe.failed) > 20:
+        _kv(lines, "  skipped", f"... and {len(pipe.failed) - 20} more (all, with the error: skipped_genomes.tsv)")
     if cfg.update:
         _kv(lines, "Genomes already in the database (skipped)", getattr(pipe, "n_skipped_existing", 0))
         _kv(lines, "Delta DIAMOND database", getattr(pipe, "shard_name", "") if getattr(pipe, "n_proteins", 0)

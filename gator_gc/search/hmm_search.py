@@ -165,18 +165,13 @@ def _domain_cover(d) -> float:
 
 
 def _search_block(groups, block, total: int, weights: Optional[Dict[int, int]] = None) -> list:
-    """Search every profile group against one block of target sequences (single-threaded; the C code releases the GIL).
+    """Search every profile group against one block (one thread; the C code releases the GIL).
 
-    Bit-score-cutoff groups return final rows ``(profile, protein, full-sequence E-value, % of profile covered)``.
-    E-value groups return intermediate records, because HMMER's conditional domain E-value (what ``-he``/``-e`` filter on)
-    is p-value x domZ, where domZ = the number of reported sequences in the WHOLE search. That count is not known inside
-    one block, so using the per-block count would make results depend on how the database was cut. Instead a block returns
-    its reported-sequence count and, for each reported sequence, its domains' p-values (independent E-value / Z); the
-    filter is applied by :func:`_resolve` once all blocks are done. Sequences that cannot pass (even with the smallest
-    possible domZ, the block's own count) are dropped here to keep memory small.
-
-    ``weights``: protein id -> number of identical proteins it stands for (when only one of each is searched); the count
-    of reported sequences then counts every copy, so domZ - and the result - is the same as searching all of them."""
+    Bit-score groups return final rows (profile, protein, sequence E-value, % profile covered, domains). E-value groups
+    return intermediate records: the conditional domain E-value that -he/-e filter on is p-value x domZ, and domZ (the
+    reported sequences of the WHOLE search) is only known once every block is done, so _resolve applies the filter.
+    A block sends its reported count and each reported sequence's domain p-values, dropping those that fail even with
+    its own count. ``weights``: protein -> identical copies it stands for, counted in domZ as if all were searched."""
     import pyhmmer
 
     found: list = []
@@ -414,21 +409,12 @@ AHEAD = 2                              # lazy blocks (id ranges, nothing in memo
 def _search_parallel(groups, blocks: Iterable[Callable], total: int, cpus: int, markers: bool = False,
                      tally: Optional[_Tally] = None, tick: Optional[Callable[[], None]] = None,
                      path: Optional[str] = None) -> Iterator[tuple]:
-    """Search ``blocks`` on ``cpus`` worker processes (one: a thread of this process).
+    """Search ``blocks`` (see _DbBlock, _TextBlock) on ``cpus`` worker processes; results come back in block order.
 
-    A block is a callable returning a digital block (searched in this process) with a ``task()`` giving what a worker
-    process needs (see :class:`_DbBlock`, :class:`_TextBlock`); ``path``: the database that workers read id ranges from.
-    Blocks run in threads of this process when ``cpus`` is 1, there is a single block (nothing to share; no process
-    started), the blocks are plain callables, or the search / parse functions are stand-ins that a worker process cannot
-    import (tests).
-    Parallelism is over blocks of targets, so all cores stay busy even with a single profile. Blocks that hold their data are
-    limited to cpus + 1 in flight (memory); lazy blocks (``lazy = True``) are queued ahead so that no worker waits for the
-    oldest block to finish. Results come back in block order (deterministic).
-    With ``markers`` a ``(_MARK, last protein id, number of proteins)`` record follows the records of every block that
-    carries those attributes (see :class:`_DbBlock`): everything before it belongs to blocks that are completely searched.
-    ``tally`` collects the residues searched (see :class:`_Tally`); ``tick()`` is called in this thread every
-    TICK_SECONDS while it waits, to show them.
-    """
+    Threads of this process are used instead for one cpu, one block, plain callables or test stand-ins. Blocks holding
+    their data are limited to cpus + 1 in flight; lazy ones are queued ahead. ``path``: the database workers read.
+    ``markers``: a (_MARK, last id, proteins) record after each finished block (checkpoints). ``tally``/``tick``: the
+    residues searched, shown every TICK_SECONDS."""
     workers = max(1, cpus)
     blocks = iter(blocks)
     head = list(itertools.islice(blocks, 2))
@@ -635,11 +621,8 @@ def _residue_bar(label: str, residues: int, initial: int = 0):
 
 
 def iter_hits(hmms: List, fasta: str, evalue: float, cutoff: str, cpus: int) -> Iterator[Tuple[str, str]]:
-    """Yield (hmm name, protein id) for every protein of ``fasta`` with at least one reported domain.
-
-    Z is fixed to the total record count, so sequence E-values match a single hmmsearch run (domain
-    i-Evalues can differ marginally on multi-block runs).
-    """
+    """(profile, protein id) for every protein of ``fasta`` that passes the cutoff. Z is the record count and domZ is
+    summed over all blocks (see _resolve), so hits match one hmmsearch run over the whole file."""
     total = count_records(fasta)
     if total == 0 or not hmms:
         return

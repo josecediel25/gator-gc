@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
 import subprocess
 from collections import deque
 from typing import Callable, List, Optional, Sequence, Tuple
 
-from ..core.doctor import DIAMOND_HELP, diamond_command, find_diamond
+from ..core.doctor import DIAMOND_HELP, ENV_DIAMOND, diamond_command, find_diamond
 from ..core.exceptions import ExternalToolError
 
 log = logging.getLogger(__name__)
@@ -17,6 +18,9 @@ log = logging.getLogger(__name__)
 def check_binaries(names=("diamond",)) -> None:
     """Fail fast, with one clear message, if a required binary is not on PATH."""
     missing = [n for n in names if (find_diamond() if n == "diamond" else shutil.which(n)) is None]
+    custom = os.environ.get(ENV_DIAMOND)
+    if "diamond" in missing and custom:                # say what is wrong, not "install DIAMOND"
+        raise ExternalToolError(f"{ENV_DIAMOND}={custom} is not an executable file. Fix or unset {ENV_DIAMOND}.")
     if missing:
         hint = f"\n{DIAMOND_HELP}" if "diamond" in missing else ""
         raise ExternalToolError(f"Required program(s) not found: {', '.join(missing)}.{hint}")

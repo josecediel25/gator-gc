@@ -263,8 +263,8 @@ class Deduplicator:
             info = self.windows.info[u + WINDOW_EXT]
             p = pos[entry[1]]
             ok = p >= 0
-            matrix = np.zeros((len(info.loci), len(unique)))          # only the unique windows' columns
-            matrix[entry[0][ok], p[ok]] = 1
+            matrix = np.zeros((len(info.loci), len(unique)), dtype=bool)   # only the unique windows' columns (1 byte each)
+            matrix[entry[0][ok], p[ok]] = True
             for i, locus in enumerate(info.loci):
                 for f in self._gene_features(info.by_locus[locus], self.roles):
                     if f in with_feature:

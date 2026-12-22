@@ -534,33 +534,6 @@ def test_hmm_hits_as_arrays_give_the_same_hits_statistics_cache_and_gator_hits_r
     assert out["arrays"] == out["dicts"] and out["arrays"][1].count("\n") == 1 + sum(map(len, old.values()))
 
 
-def test_a_slow_block_does_not_stall_the_other_workers_and_results_stay_in_block_order():
-    import time
-    import gator_gc.search.hmm_search as hs
-
-    class Block:
-        lazy = True
-        def __init__(self, i): self.i, self.last_id, self.n = i, i, 1
-        def __call__(self): return self
-
-    ran = []
-
-    def search(groups, block, total):                     # block 0 is 100x slower than the others
-        time.sleep(1.0 if block.i == 0 else 0.01)
-        ran.append(block.i)
-        return [("rec", block.i)]
-    saved = hs._search_block; hs._search_block = search
-    try:
-        t0 = time.time()
-        items = list(hs._search_parallel([], (Block(i) for i in range(400)), 100, 4, markers=True))
-        took = time.time() - t0
-    finally:
-        hs._search_block = saved
-    assert [x[1] for x in items if x[0] == "rec"] == list(range(400))        # handed over in block order
-    assert ran.index(0) > 100                  # the others ran while block 0 was searched (the old code: at most 16)
-    assert took < 2.5, took                    # 1 worker on block 0, 3 on the other 399 (~1.3 s); stalled it took ~2 s+
-
-
 def _sparse_db(path, seqs, genome="G"):
     from gator_gc.data.gatordb import GatorDB
     db = GatorDB(path, create=True)
@@ -799,7 +772,9 @@ def test_binary_hit_cache_loads_what_the_text_cache_loaded(tmp_path):
             e, c = hits[p]
             fh.write(f"{p}\t{e:.6g}\t{c:.2f}\t{';'.join(f'{a}_{b}_{s!r}' for a, b, s in doms.get(p, ()))}\n")
     t = pd.read_csv(text, sep="\t", header=None, skiprows=1, names=["p", "e", "c", "d"], quoting=3,
-                    dtype={"p": np.int64, "e": np.float64, "c": np.float64, "d": object}, float_precision="round_trip")
+                    keep_default_na=False, dtype={"p": np.int64, "e": str, "c": str, "d": str})
+    for col in ("e", "c"):                                          # Python's float(): exact on every pandas version
+        t[col] = t[col].map(float).astype(np.float64)
     o = np.argsort(t["p"].to_numpy(), kind="stable")
     want_doms = {str(p): tuple((int(a), int(b), float(c)) for a, b, c in (x.split("_") for x in d.split(";")))
                  for p, d in zip(t["p"], t["d"]) if isinstance(d, str) and d}

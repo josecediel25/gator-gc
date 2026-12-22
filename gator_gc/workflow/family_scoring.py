@@ -350,8 +350,9 @@ class FamilyScoring:
     # ------------------------------------------------------------------ conservation
     def _conservation(self, B, reps: np.ndarray, dup_to_focal: Dict[str, str], res) -> None:
         """One table for all unique windows: share of the unique windows (and of all windows, each unique window counted
-        once per window it groups) holding a gene of the same family; query genes also count windows hit by the same
-        query, as in 1.x. Compared windows: all of them (every window holds the query genes)."""
+        once per window it groups) holding a gene of the same family. A query gene takes the larger of that count and the
+        windows hit by the same query: a lower bound of windows with either (exact for required genes, which every window
+        holds; the union per gene would cost windows squared). Compared windows: all of them."""
         from collections import Counter
         from .dedup import Deduplicator
 

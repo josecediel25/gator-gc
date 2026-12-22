@@ -44,6 +44,9 @@ def iter_genbank_records(path: str) -> Iterator[Tuple[int, int, str]]:
                     yield start, offset + len(line) - start, b"".join(buf).decode("utf-8", errors="replace")
                     start, buf = None, []
             offset += len(line)
+        if start is not None:                      # a cut-off file must not silently lose its last contig
+            raise GatorError(f"the file ends inside the record starting at byte {start} (no closing '//'): "
+                             "truncated or incomplete download?")
 
 
 def cds_locus(feat) -> Optional[str]:
@@ -56,7 +59,7 @@ def cds_locus(feat) -> Optional[str]:
 
 
 def translate_cds(feat, rec, skip_compound: bool = False) -> Optional[str]:
-    """Protein sequence of a CDS: its /translation, else translate it (strand-aware)."""
+    """Protein of a CDS: its /translation, else translated in its /codon_start frame with its /transl_table."""
     from Bio.Seq import Seq
     from Bio.SeqFeature import CompoundLocation
 
@@ -69,9 +72,11 @@ def translate_cds(feat, rec, skip_compound: bool = False) -> Optional[str]:
     if compound:
         return None
     try:
-        nt = str(feat.extract(rec.seq))
+        frame = int((feat.qualifiers.get("codon_start") or ["1"])[0]) - 1
+        table = int((feat.qualifiers.get("transl_table") or ["1"])[0])
+        nt = str(feat.extract(rec.seq))[frame if 0 <= frame <= 2 else 0:]
         nt += "N" * (-len(nt) % 3)
-        return str(Seq(nt).translate(to_stop=True)) or None
+        return str(Seq(nt).translate(table=table, to_stop=True)) or None
     except Exception:  # noqa: BLE001 - undefined sequence, bad coordinates, ...
         return None
 

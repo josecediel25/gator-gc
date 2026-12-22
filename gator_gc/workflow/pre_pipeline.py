@@ -10,6 +10,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import List
 
+from .. import __version__
 from ..core.config import NRPS, PKS, genome_id, modular_domains_hmmdb
 from ..core.exceptions import ExternalToolError, GatorError
 from ..data.fileio import create_directory, list_genomes
@@ -179,11 +180,7 @@ class PreGatorPipeline:
                 shard = {"file": os.path.basename(dmnd), "first_id": first_id, "last_id": db._next_id - 1,
                          "n_cds": n_cds, "n_genomes": self.n_indexed, "added": time.strftime("%Y-%m-%d %H:%M:%S")}
                 n_shards += 1
-            db.finish_update(shard, self.n_indexed, n_cds, self.n_residues)
-            with self.timer.stage("update the files searches read (genome ranges, block cuts)"):
-                done = GatorDB(cfg.gatordb)             # cuts: only the new proteins are read
-                done.save_search_files()
-                done.close()
+            db.finish_update(shard, self.n_indexed, n_cds, self.n_residues)     # committed: no rollback from here on
         except BaseException:
             db.rollback()
             db.close()
@@ -193,6 +190,7 @@ class PreGatorPipeline:
         finally:
             if not cfg.keep_faa and os.path.exists(self.faa_path):
                 os.remove(self.faa_path)
+        self._save_search_files("update the files searches read (genome ranges, block cuts)")   # cuts: new proteins only
         log.info("Update complete: %d genomes, %d proteins (%d new sequences%s; %d delta shard(s) in total)",
                  self.n_indexed, self.n_cds, self.n_proteins,
                  f" in {os.path.basename(dmnd)}" if self.n_proteins else ", no delta needed", n_shards)
@@ -318,15 +316,10 @@ class PreGatorPipeline:
                 raise
             db.con.execute("DELETE FROM meta WHERE key LIKE 'build_n_%'")          # the running totals are only for --resume
             with self.timer.stage("finalize the database (indexes, statistics)"):
-                db.finalize(version="1.0.0", evalue=cfg.evalue, skip_compound=int(cfg.skip_compound),
+                db.finalize(version=__version__, evalue=cfg.evalue, skip_compound=int(cfg.skip_compound),
                             hmmdb_sha256=file_digest(modular_domains_hmmdb()), n_cds=self.n_cds, n_genomes=db.genome_count(),
                             n_residues=self.n_residues, shards="[]", n_proteins=self.n_proteins,
                             n_protein_residues=self.n_protein_residues, n_dup=self.n_dup, n_dup_residues=self.dup_residues)
-            with self.timer.stage("save the files searches read (genome ranges, block cuts)"):
-                done = GatorDB(cfg.gatordb)             # finalize closed the writer; the cuts computed above are reused
-                done._cut_state = getattr(db, "_cut_state", None)
-                done.save_search_files()
-                done.close()
         except BaseException:
             log.info("Stopping: closing the database (the unfinished batch is rolled back)...")
             try:
@@ -354,8 +347,25 @@ class PreGatorPipeline:
         finally:
             if not cfg.keep_faa and os.path.exists(cfg.faa):
                 os.remove(cfg.faa)
+        self._save_search_files("save the files searches read (genome ranges, block cuts)",
+                                getattr(db, "_cut_state", None))        # finalize closed the writer; its cuts are reused
         self._warn_failed()
         log.info("Database ready: %s and %s", cfg.dmnd, cfg.gatordb)
+
+    def _save_search_files(self, stage: str, cut_state=None) -> None:
+        """Save the caches searches read, after the database is committed. They are only caches: if this fails, the
+        database stays valid and the first search computes them."""
+        try:
+            with self.timer.stage(stage):
+                done = GatorDB(self.cfg.gatordb)
+                try:
+                    done._cut_state = cut_state
+                    done.save_search_files()
+                finally:
+                    done.close()
+        except Exception as e:  # noqa: BLE001
+            log.warning("The database is complete, but its search caches were not saved (%s: %s); the first search "
+                        "will compute them", type(e).__name__, e)
 
     def _warn_failed(self) -> None:
         if self.failed:

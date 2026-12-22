@@ -225,7 +225,7 @@ def _aligned(run, order: List[str], tmp: str):
         table = os.path.join(tmp, "links.tsv")
         diamond.blastp(proteome.path, dmnd, table, cfg.query_cover, cfg.identity, columns=parser.columns,
                        dbsize=run.window_protein_residues or None)
-        hom = parser.parse(table)
+        hom = parser.parse(table, presence=False)               # links only: no windows x windows matrices
         links, hits = hom.links, hom.hits
         remove_files([dmnd, table])
     return ws, links, hits

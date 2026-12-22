@@ -11,7 +11,7 @@ from .hmm_search import classify_modular, classify_modular_proteins
 log = logging.getLogger(__name__)
 
 
-def modular_domain_hits(faa: str, evalue: float, threads: int, tmp_dir: str = "") -> Dict[str, Set[str]]:
+def modular_domain_hits(faa: str, evalue: float, threads: int) -> Dict[str, Set[str]]:
     """protein id -> {NRPS-C, NRPS-A, PKS-KS, PKS-AT}, searched in-process with pyhmmer."""
     return classify_modular(faa, modular_domains_hmmdb(), evalue, threads)
 
